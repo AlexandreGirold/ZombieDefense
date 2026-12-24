@@ -281,6 +281,8 @@ pub struct Hazard {
 pub enum Fx {
     Shot(P, P),
     Boom(P, f32),
+    /// A shell or rocket leaving; only heard.
+    Launch(P),
 }
 
 /// Behind a lock rather than a `RefCell` so that threads can share the game while zombies walk.
@@ -2645,6 +2647,7 @@ impl Game {
                             Kind::GasMortar => Effect::Gas(w.lasts),
                             _ => Effect::Damage,
                         };
+                        self.fx.push(Fx::Launch(u.pos));
                         // The rocket launcher empties itself in one salvo.
                         let salvo = if u.kind == Kind::Mlrs { u.ammo } else { 1 };
                         let structure = if u.kind == Kind::Howitzer { damage } else { 0.0 };
@@ -3175,7 +3178,7 @@ pub fn segment_dist(q: P, a: P, b: P) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// 600 m square, a river down the middle with one bridge, one building.

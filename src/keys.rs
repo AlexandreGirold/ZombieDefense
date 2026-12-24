@@ -231,30 +231,30 @@ impl Keys {
     }
 
     pub fn load() -> Keys {
-        Keys::from_text(&store::read().unwrap_or_default(), WEB)
+        Keys::from_text(&store::read("keys").unwrap_or_default(), WEB)
     }
 
     pub fn save(&self) -> Result<(), &'static str> {
-        store::write(&self.to_text()).ok_or("Could not save the keys")
+        store::write("keys", &self.to_text()).ok_or("Could not save the keys")
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod store {
+pub(crate) mod store {
     use std::path::PathBuf;
 
-    fn path() -> Option<PathBuf> {
+    fn path(name: &str) -> Option<PathBuf> {
         let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
         let base = base.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("zombiedefense/keys.conf"))
+        Some(base.join(format!("zombiedefense/{name}.conf")))
     }
 
-    pub fn read() -> Option<String> {
-        std::fs::read_to_string(path()?).ok()
+    pub fn read(name: &str) -> Option<String> {
+        std::fs::read_to_string(path(name)?).ok()
     }
 
-    pub fn write(s: &str) -> Option<()> {
-        let p = path()?;
+    pub fn write(name: &str, s: &str) -> Option<()> {
+        let p = path(name)?;
         std::fs::create_dir_all(p.parent()?).ok()?;
         std::fs::write(p, s).ok()
     }
@@ -262,24 +262,24 @@ mod store {
 
 /// localStorage, through the plugin in web/index.html.
 #[cfg(target_arch = "wasm32")]
-mod store {
+pub(crate) mod store {
     #[link(wasm_import_module = "env")]
     extern "C" {
-        fn keys_read(ptr: *mut u8, cap: u32) -> u32;
-        fn keys_write(ptr: *const u8, len: u32) -> u32;
+        fn store_read(name: *const u8, name_len: u32, ptr: *mut u8, cap: u32) -> u32;
+        fn store_write(name: *const u8, name_len: u32, ptr: *const u8, len: u32) -> u32;
     }
 
-    pub fn read() -> Option<String> {
+    pub fn read(name: &str) -> Option<String> {
         let mut buf = vec![0; 4096];
         // SAFETY: the plugin writes at most `cap` bytes into the buffer.
-        let n = unsafe { keys_read(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let n = unsafe { store_read(name.as_ptr(), name.len() as u32, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         buf.truncate(n);
         String::from_utf8(buf).ok()
     }
 
-    pub fn write(s: &str) -> Option<()> {
+    pub fn write(name: &str, s: &str) -> Option<()> {
         // SAFETY: the plugin only reads `len` bytes.
-        (unsafe { keys_write(s.as_ptr(), s.len() as u32) } == 1).then_some(())
+        (unsafe { store_write(name.as_ptr(), name.len() as u32, s.as_ptr(), s.len() as u32) } == 1).then_some(())
     }
 }
 

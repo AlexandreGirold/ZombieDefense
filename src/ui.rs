@@ -424,6 +424,10 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let tool = |t: Tool| (Action::Pick(t), app.tool == t);
     let k = |a: Act, what: &str| format!("[{}] {what}", app.keys.label(a));
     out.push(button(8.0, 134.0, 118.0, 22.0, "Keys...", "", Action::Keys, false));
+    let volume = if app.sound.muted { "Sound off".into() } else { format!("Sound {}%", app.sound.volume) };
+    out.push(button(130.0, 134.0, 34.0, 22.0, "-", "", Action::Volume(-1), false));
+    out.push(button(168.0, 134.0, 110.0, 22.0, volume, "", Action::Mute, app.sound.muted));
+    out.push(button(282.0, 134.0, 34.0, 22.0, "+", "", Action::Volume(1), false));
     // The view selector, on the left under the loadout hint.
     if matches!(g.phase, Phase::Planning | Phase::Battle) {
         for (i, label) in ["Normal".into(), k(Act::View, "Buildings"), "Ground".into()].into_iter().enumerate() {
@@ -513,7 +517,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
     if list_shown(app) {
         for (n, i) in top_units(g).into_iter().enumerate() {
             let u = &g.units[i];
-            out.push(button(w - 200.0, 176.0 + n as f32 * 23.0, 200.0, 21.0, format!("{} {}", u.kind.name(), u.level + 1), u.kills.to_string(), Action::Look(i), false));
+            out.push(button(w - 200.0, 176.0 + n as f32 * 23.0, 200.0, 21.0, format!("{}  lvl {}", u.kind.name(), u.level + 1), u.kills.to_string(), Action::Look(i), false));
         }
     }
     if let Some(Sel::Special(i)) = app.selected {

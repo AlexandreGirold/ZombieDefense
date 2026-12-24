@@ -43,24 +43,26 @@
   else if (!document.createElement("canvas").getContext("webgl")) fail("WebGL is not available.");
 </script>
 <script src="mq_js_bundle.js"></script>
+<script src="audio.js"></script>
 <script>
   // runs after the wasm is instantiated; main() follows synchronously, so the timeout fires once it has started
   miniquad_add_plugin({ name: "page", version: 0, on_init: function () {
     setTimeout(function () { if (!failed) document.getElementById("status").hidden = true; });
   } });
-  // the key bindings, kept between visits (src/keys.rs)
-  miniquad_add_plugin({ name: "keys", version: 0, register_plugin: function (imports) {
-    imports.env.keys_read = function (ptr, cap) {
+  // key bindings and volume, kept between visits (src/keys.rs)
+  miniquad_add_plugin({ name: "store", version: 0, register_plugin: function (imports) {
+    function text(ptr, len) { return new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len)); }
+    imports.env.store_read = function (name, nameLen, ptr, cap) {
       try {
-        var bytes = new TextEncoder().encode(localStorage.getItem("lastblock.keys") || "");
+        var bytes = new TextEncoder().encode(localStorage.getItem("lastblock." + text(name, nameLen)) || "");
         if (bytes.length > cap) return 0;
         new Uint8Array(wasm_memory.buffer, ptr, bytes.length).set(bytes);
         return bytes.length;
       } catch (e) { return 0; } // storage blocked
     };
-    imports.env.keys_write = function (ptr, len) {
+    imports.env.store_write = function (name, nameLen, ptr, len) {
       try {
-        localStorage.setItem("lastblock.keys", new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len)));
+        localStorage.setItem("lastblock." + text(name, nameLen), text(ptr, len));
         return 1;
       } catch (e) { return 0; }
     };
