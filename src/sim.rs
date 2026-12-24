@@ -19,6 +19,7 @@ pub const MAX_ZONES: usize = 4;
 pub const MAX_COVERAGE: f32 = 0.30;
 pub const MAX_LINE_WALL: f32 = 300.0;
 pub const GATE_COST: i32 = 50;
+pub const CORRIDOR_WIDTH: f32 = 150.0;
 pub const MIN_GATE_WALL: f32 = 20.0;
 const OUTBREAK_GAP: f32 = 60.0;
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
@@ -144,6 +145,7 @@ pub enum Mutant {
     Explosive,
     Shielded,
     Swimmer,
+    Giant,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1407,14 +1409,53 @@ impl Game {
         Ok(())
     }
 
+    /// Corridor cost: $30 plus $7 a hectare of strip.
+    pub fn corridor_cost(length: f32, width: f32) -> i32 {
+        (30.0 + 7.0 * length * width / 10_000.0).round() as i32
+    }
+
+    /// Drag-paint placing: traps with a blast keep half a radius apart, so a sweep does not empty the purse.
+    pub fn paint_place(&mut self, kind: Kind, at: P) -> Result<(), &'static str> {
+        let gap = if matches!(kind, Kind::Mine | Kind::ChemMine | Kind::C4 | Kind::Napalm) { self.tune.weapons[kind as usize].radius * 0.5 } else { 0.0 };
+        if self.units.iter().any(|u| u.kind == kind && u.pos.dist(at) < gap) {
+            return Err("Too close to the last one");
+        }
+        self.place(kind, at)
+    }
+
+    /// Drag-paint upgrading: units only, each once per stroke (`done` holds their indices).
+    pub fn paint_upgrade(&mut self, at: P, done: &mut Vec<usize>) -> Result<(), &'static str> {
+        match self.unit_near(at) {
+            Some(i) if !done.contains(&i) => {
+                done.push(i);
+                self.upgrade(at)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Drag-paint refunding: units only, so a sweep never takes down walls.
+    pub fn paint_refund(&mut self, at: P) -> Result<(), &'static str> {
+        if self.unit_near(at).is_some() {
+            self.refund(at)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn add_goal(&mut self, order: Order, from: P, to: P) -> Result<(), &'static str> {
+        self.add_order(order, from, to, CORRIDOR_WIDTH)
+    }
+
+    /// `width` is the corridor's strip width; a Hold ignores it.
+    pub fn add_order(&mut self, order: Order, from: P, to: P, width: f32) -> Result<(), &'static str> {
         self.planning()?;
         let (radius, cost) = match order {
             Order::Hold => {
                 let r = from.dist(to).clamp(10.0, 200.0);
                 (r, (r * 3.2).round() as i32)
             }
-            Order::Corridor => (75.0, (30.0 + 7.0 * from.dist(to) * 150.0 / 10_000.0).round() as i32),
+            Order::Corridor => (width * 0.5, Self::corridor_cost(from.dist(to), width)),
         };
         let (from, to) = (self.into_stage(from), self.into_stage(to));
         let dest = if order == Order::Hold { from } else { to };
@@ -1636,7 +1677,16 @@ impl Game {
     }
 
     pub fn max_hp(&self, z: &Zombie) -> f32 {
-        self.zombie_hp() * if z.kind == Mutant::Plain { 1.0 } else { self.tune.mutant_hp_multiplier }
+        self.zombie_hp() * self.hp_factor(z.kind)
+    }
+
+    fn hp_factor(&self, kind: Mutant) -> f32 {
+        match kind {
+            Mutant::Plain => 1.0,
+            // 9x with the default multiplier of 3.
+            Mutant::Giant => 3.0 * self.tune.mutant_hp_multiplier,
+            _ => self.tune.mutant_hp_multiplier,
+        }
     }
 
     /// Small-arms damage after a shield; snipers and blasts pierce it.
@@ -1832,7 +1882,7 @@ impl Game {
                 for &i in &self.bucket_items[self.bucket_start[b] as usize..self.bucket_start[b + 1] as usize] {
                     let z = &self.zombies[i as usize];
                     let d = z.pos.dist(at);
-                    let hp = if z.kind == Mutant::Plain { hp } else { hp * self.tune.mutant_hp_multiplier };
+                    let hp = hp * self.hp_factor(z.kind);
                     if d <= radius && z.damage < hp && !f(i as usize, d) {
                         return;
                     }
@@ -2035,6 +2085,8 @@ impl Game {
             }
         }
         let mut pits = std::mem::take(&mut self.pits);
+        // Zombies that merged into a giant, removed once every pit is done with the indices.
+        let mut merged = Vec::new();
         pits.retain_mut(|pit| {
             let mut caught = Vec::new();
             self.zombies_near(pit.pos, PIT_RADIUS, |i, _| {
@@ -2045,6 +2097,15 @@ impl Game {
             });
             pit.left -= DT;
             let done = pit.left <= DT * 0.5;
+            if done {
+                // The share of the trapped that goes into giants, ten bodies each.
+                let n = caught.len();
+                let giants = ((n as f32 * self.tune.giant_share.clamp(0.0, 1.0) / 10.0).round() as usize).min(n / 10);
+                for ten in caught.drain(..giants * 10).collect::<Vec<_>>().chunks(10) {
+                    self.zombies[ten[0]].kind = Mutant::Giant;
+                    merged.extend_from_slice(&ten[1..]);
+                }
+            }
             for i in caught {
                 let z = self.zombies[i];
                 if done {
@@ -2058,6 +2119,14 @@ impl Game {
             !done
         });
         self.pits = pits;
+        if !merged.is_empty() {
+            merged.sort_unstable_by(|a, b| b.cmp(a));
+            merged.dedup();
+            for i in merged {
+                self.zombies.swap_remove(i);
+            }
+            self.index_zombies();
+        }
     }
 
     /// Shares are fractions; whatever is left under 1 stays plain.
@@ -2224,16 +2293,19 @@ impl Game {
         // Guns on roofs never move, so their view is kept; vehicles look as they go.
         let sight = (need_sight && u.building.is_some()).then(|| self.sight(u.pos, u.building));
         // Search close first so dense hordes do not cost a full-range scan.
-        let mut r = (min + 40.0).min(max);
+        // Snipers look over their whole cone at once: any mutant beats a nearer plain zombie.
+        let sniper = u.kind == Kind::Sniper;
+        let mut r = if sniper { max } else { (min + 40.0).min(max) };
         loop {
             let mut found: [(f32, usize); 8] = [(f32::MAX, usize::MAX); 8];
             self.zombies_near(u.pos, r, |i, d| {
                 let z = self.zombies[i].pos;
-                if d >= min && d < found[7].0 && cone.map_or(true, |half| angle_between((z.y - u.pos.y).atan2(z.x - u.pos.x), u.aim) <= half)
+                let key = if sniper && self.zombies[i].kind == Mutant::Plain { d + 1e7 } else { d };
+                if d >= min && key < found[7].0 && cone.map_or(true, |half| angle_between((z.y - u.pos.y).atan2(z.x - u.pos.x), u.aim) <= half)
                     // Checked here, or eight zombies behind a house would hide the one in the street.
                     && (u.kind != Kind::Railgun || self.bolt_clear(u.pos, z, u.building))
                 {
-                    found[7] = (d, i);
+                    found[7] = (key, i);
                     found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
                 }
                 true
@@ -2622,6 +2694,8 @@ impl Game {
             self.officers = officers;
             if b.heavy {
                 self.damage_structures(&b);
+            } else if b.structure > 0.0 && self.damage_bridges(&b) {
+                self.walls_changed();
             }
             self.light_fuel(&b);
         }
@@ -2654,6 +2728,16 @@ impl Game {
                 }
             }
         }
+        broke |= self.damage_bridges(b);
+        if broke {
+            self.walls_changed();
+        }
+        self.damage_buildings(b);
+    }
+
+    /// True if one came down.
+    fn damage_bridges(&mut self, b: &Blast) -> bool {
+        let mut broke = false;
         for i in 0..self.bridges.len() {
             let br = &self.bridges[i];
             if br.down || !br.cells.iter().any(|&c| self.center(c).dist(b.at) <= b.radius) {
@@ -2665,10 +2749,7 @@ impl Game {
                 broke = true;
             }
         }
-        if broke {
-            self.walls_changed();
-        }
-        self.damage_buildings(b);
+        broke
     }
 
     /// A fallen bridge turns into water and drowns whoever stood on it.
@@ -3789,6 +3870,10 @@ pub use loadout::{starting_sp, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIU
 #[path = "vehicles.rs"]
 mod vehicles;
 pub use vehicles::{Stance, VKind, Vehicle, HULL};
+
+#[cfg(test)]
+#[path = "gap_tests.rs"]
+mod gap_tests;
 
 #[cfg(test)]
 #[path = "navbench.rs"]

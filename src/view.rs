@@ -1325,6 +1325,7 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, view: u8, walls: &[(usize, f
             Mutant::Explosive => (Color::from_rgba(190, 100, 255, 255), 1.3),
             Mutant::Shielded => (Color::from_rgba(255, 220, 40, 255), 1.3),
             Mutant::Swimmer => (Color::from_rgba(255, 70, 170, 255), 1.3),
+            Mutant::Giant => (Color::from_rgba(255, 60, 40, 255), 3.0),
         };
         put(trail.at(&trail.zombies, i, z.pos), 1.7 * size, 3.4 * size, color);
     }
