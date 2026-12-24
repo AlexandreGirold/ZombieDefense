@@ -20,6 +20,7 @@ pub const MAX_COVERAGE: f32 = 0.30;
 pub const MAX_LINE_WALL: f32 = 300.0;
 pub const GATE_COST: i32 = 50;
 pub const MIN_GATE_WALL: f32 = 20.0;
+const OUTBREAK_GAP: f32 = 60.0;
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
 const UNREACHED: u32 = u32::MAX;
 const BUCKET: f32 = 30.0;
@@ -1240,6 +1241,15 @@ impl Game {
 
     pub fn add_gate(&mut self, at: P) -> Result<(), &'static str> {
         self.planning()?;
+        let c = self.gate_spot(at)?;
+        self.pay(GATE_COST)?;
+        self.gates.push(self.center(c));
+        self.rebuild_walls();
+        Ok(())
+    }
+
+    /// The wall cell a gate clicked at `at` would sit on, or why there can't be one.
+    pub fn gate_spot(&self, at: P) -> Result<usize, &'static str> {
         let cells = self.gate_cells(at);
         let Some(&c) = cells.iter().min_by(|a, b| self.center(**a).dist(at).total_cmp(&self.center(**b).dist(at))) else {
             return Err("Click on a wall");
@@ -1249,16 +1259,34 @@ impl Game {
         }
         let q = self.center(c);
         let zone = &self.zones[self.wall_zone[c] as usize];
-        let long = Self::edges(&zone.poly, zone.closed)
-            .min_by(|a, b| segment_dist(q, a.0, a.1).total_cmp(&segment_dist(q, b.0, b.1)))
-            .map_or(0.0, |(a, b)| a.dist(b));
+        let Some((a, b)) = Self::edges(&zone.poly, zone.closed).min_by(|a, b| segment_dist(q, a.0, a.1).total_cmp(&segment_dist(q, b.0, b.1))) else {
+            return Err("Click on a wall");
+        };
+        let long = a.dist(b);
         if long < MIN_GATE_WALL {
             return Err("Gates need a wall at least 20 m long");
         }
-        self.pay(GATE_COST)?;
-        self.gates.push(self.center(c));
-        self.rebuild_walls();
-        Ok(())
+        // Open ground across the gate's whole width (3 cells), on the wall and on both sides of it.
+        let (dx, dy) = ((b.x - a.x) / long, (b.y - a.y) / long);
+        let along = (q.x - a.x) * dx + (q.y - a.y) * dy;
+        for t in [-1.5, -0.5, 0.5, 1.5].map(|k| along + k * CELL) {
+            for side in [-5.0, 0.0, 5.0] {
+                let s = p(a.x + dx * t - dy * side, a.y + dy * t + dx * side);
+                let n = self.cell(s);
+                if t < 0.0 || t > long {
+                    return Err("Too close to a corner");
+                }
+                match self.terrain[n] {
+                    Terrain::Building => return Err("A building is in the way"),
+                    Terrain::Water => return Err("No gates on water"),
+                    _ => {}
+                }
+                if !self.play[n] || side != 0.0 && self.wall_hp[n] > 0.0 && !self.gate[n] {
+                    return Err("No open ground on both sides");
+                }
+            }
+        }
+        Ok(c)
     }
 
     fn zone_at_wall(&self, at: P) -> Option<usize> {
@@ -1505,6 +1533,32 @@ impl Game {
         self.outbreaks = picks;
     }
 
+    /// Hordes never rise inside a safe zone or against its walls: move those somewhere else.
+    fn clear_outbreaks(&mut self) {
+        let clear = |g: &Game, q: P, gap: f32| {
+            g.inside[g.cell(q)] == 0 && g.zones.iter().filter(|z| z.closed).all(|z| Self::edges(&z.poly, true).all(|(a, b)| segment_dist(q, a, b) >= gap))
+        };
+        for i in 0..self.outbreaks.len() {
+            if clear(self, self.outbreaks[i], OUTBREAK_GAP) {
+                continue;
+            }
+            // Relax the distance only when the stage has no room for it.
+            for gap in [OUTBREAK_GAP, OUTBREAK_GAP / 3.0, 0.0] {
+                let spots: Vec<P> = self.civs.iter().map(|c| c.pos).filter(|&q| clear(self, q, gap)).collect();
+                if spots.is_empty() {
+                    continue;
+                }
+                // Of a few random spots, the one furthest from the other hordes.
+                let apart = |q: P| self.outbreaks.iter().enumerate().filter(|o| o.0 != i).map(|o| o.1.dist(q)).fold(f32::MAX, f32::min);
+                let picks: Vec<P> = (0..20).map(|_| spots[(self.rng.f() * spots.len() as f32) as usize % spots.len()]).collect();
+                if let Some(best) = picks.into_iter().max_by(|&a, &b| apart(a).total_cmp(&apart(b))) {
+                    self.outbreaks[i] = best;
+                }
+                break;
+            }
+        }
+    }
+
     pub fn start(&mut self) {
         if self.phase != Phase::Planning || self.cash < 0 {
             return;
@@ -1522,6 +1576,7 @@ impl Game {
         }
         self.units = units;
         self.delay_ships();
+        self.clear_outbreaks();
         for o in self.outbreaks.clone() {
             let mut made = 0;
             // The search widens, so walling in a ring only pushes the outbreak outwards.
@@ -2807,6 +2862,32 @@ mod tests {
         for q in [p(300.0, 90.0), p(340.0, 130.0), p(300.0, 170.0), p(260.0, 130.0)] {
             assert!(g.gate_cells(q).iter().any(|&c| g.wall_hp[c] > 0.0), "no wall at {} {}", q.x, q.y);
         }
+    }
+
+    #[test]
+    fn gates_need_open_ground() {
+        let mut g = Game::new(test_map(), 500, 1);
+        g.cash = 100_000;
+        // The wall's left edge runs along x = 115, through the building (100..130).
+        g.add_wall(square(115.0, 80.0, 100.0), true).unwrap();
+        assert_eq!(g.add_gate(p(115.0, 101.0)), Err("A building is in the way"));
+        assert_eq!(g.add_gate(p(115.0, 98.0)), Err("A building is in the way"), "half the gate on it");
+        g.add_gate(p(115.0, 160.0)).unwrap();
+    }
+
+    #[test]
+    fn no_horde_starts_in_a_safe_zone() {
+        let mut g = Game::new(test_map(), 2000, 1);
+        g.cash = 100_000;
+        let zone = square(60.0, 200.0, 100.0);
+        g.add_wall(zone.clone(), true).unwrap();
+        g.outbreaks = vec![p(110.0, 250.0), p(175.0, 250.0)];
+        g.start();
+        for &o in &g.outbreaks {
+            assert!(!point_in(&zone, o));
+            assert!(Game::edges(&zone, true).all(|(a, b)| segment_dist(o, a, b) >= OUTBREAK_GAP));
+        }
+        assert!(g.zombies.iter().all(|z| !point_in(&zone, z.pos)));
     }
 
     #[test]

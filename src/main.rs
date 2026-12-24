@@ -825,11 +825,8 @@ impl App {
 
     pub fn gate_quote(&self, at: P) -> Result<i32, &'static str> {
         let g = &self.game;
-        let c = g.cell(at) as isize;
-        let near = (-1..=1).any(|dy| (-1..=1).any(|dx| g.wall_hp.get((c + dy * g.gw as isize + dx) as usize).is_some_and(|&h| h > 0.0)));
-        if !near {
-            Err("Click on a wall")
-        } else if g.cash < GATE_COST {
+        g.gate_spot(at)?;
+        if g.cash < GATE_COST {
             Err("Not enough cash")
         } else {
             Ok(GATE_COST)
