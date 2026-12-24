@@ -1658,8 +1658,8 @@ impl Game {
             let i = i as u64;
             let c = self.cell(civ.pos);
             let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
-            // Looking around is staggered: each one checks every fourth step.
-            if (self.tick + i) % 4 == 0 && self.scare(civ.pos).is_some() {
+            // Looking around is staggered: each one checks every eighth step (0.4 s).
+            if (self.tick + i) % 8 == 0 && self.scare(civ.pos).is_some() {
                 // A moment of shock the first time (panic above 4 means not moving yet).
                 let shock = if civ.panic == 0.0 { civ.off.x.abs() * self.tune.civ_reaction } else { 0.0 };
                 civ.panic = civ.panic.max(4.0 + shock);
