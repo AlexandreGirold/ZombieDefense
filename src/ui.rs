@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{PARA_ARRIVAL, Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{badge_steps, hit_damage, BADGES, PARA_ARRIVAL, Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::keys::{Act, TABLE};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
@@ -217,8 +217,12 @@ fn key_menu(app: &App, warning: &str) {
 pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
     let g = &app.game;
     let at = app.cam.to_world(s);
-    let sniper = g.units.iter().position(|u| u.kind.cone().is_some() && !u.dead && view::unit_screen(&app.cam, g, u).distance(s) <= view::unit_size(&app.cam).max(12.0));
-    if let Some(i) = sniper {
+    let icon = (0..g.units.len())
+        .filter(|&i| !g.units[i].dead)
+        .map(|i| (i, view::unit_screen(&app.cam, g, &g.units[i]).distance(s)))
+        .filter(|&(_, d)| d <= view::unit_size(&app.cam).max(12.0))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((i, _)) = icon {
         return Some(Sel::Unit(i));
     }
     let special = g.specials.iter().position(|x| {
@@ -229,8 +233,8 @@ pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
     if let Some(i) = special {
         return Some(Sel::Special(i));
     }
-    // Anywhere else on a sniper's roof.
-    g.units.iter().position(|u| u.kind.cone().is_some() && !u.dead && u.building.is_some() && u.building == g.building_under(at)).map(Sel::Unit)
+    // Anywhere else on a gun's roof.
+    g.units.iter().position(|u| !u.dead && u.building.is_some() && u.building == g.building_under(at)).map(Sel::Unit)
 }
 
 /// The 30 degree field of fire of a cone weapon.
@@ -297,6 +301,50 @@ fn info_rect(app: &App, i: usize) -> Rect {
     Rect::new(screen_width() - 312.0, 162.0, 300.0, 160.0 + if rows > 0.0 { rows * 26.0 + 8.0 } else { 0.0 })
 }
 
+fn unit_stats(g: &Game, u: &Unit) -> Vec<(&'static str, String)> {
+    let w = g.tune.weapons[u.kind as usize];
+    let mut out = vec![("Damage", format!("{:.0}", hit_damage(&g.tune, u.kind, u.level)))];
+    if u.kind.on_roof() {
+        out.push(("Fire rate", if w.rate < 1.0 { format!("{:.0} a minute", w.rate * 60.0) } else { format!("{:.1} a second", w.rate) }));
+        let (lo, hi) = g.reach(u).unwrap_or((0.0, 0.0));
+        out.push(("Range", if lo > 0.0 { format!("{lo:.0}-{hi:.0} m") } else { format!("{hi:.0} m") }));
+    }
+    if w.radius > 0.0 {
+        out.push(("Blast", format!("{:.0} m", w.radius)));
+    }
+    if u.kind.on_roof() {
+        out.push(("Ammo", format!("{}/{}", u.ammo.min(magazine(&g.tune, u.kind, u.level)), magazine(&g.tune, u.kind, u.level))));
+        out.push(("Reload", format!("{:.0} s", w.reload)));
+        out.push(("Reloads left", match u.kind {
+            Kind::Turret => "none".into(),
+            _ if view::supplied(g, u) => "unlimited".into(),
+            _ => u.reloads.to_string(),
+        }));
+        out.push(("Kills", u.kills.to_string()));
+    }
+    out.push(("Value", format!("${}", u.paid)));
+    out
+}
+
+/// Where the unit panel sits, its two buttons included.
+fn unit_rect(app: &App, i: usize) -> Rect {
+    let rows = app.game.units.get(i).map_or(0, |u| unit_stats(&app.game, u).len());
+    let buttons = if app.game.phase == Phase::Planning { 58.0 } else { 0.0 };
+    Rect::new(screen_width() - 312.0, 162.0, 300.0, 42.0 + rows as f32 * 19.0 + buttons)
+}
+
+/// Guns with a kill to show, best first.
+fn top_units(g: &Game) -> Vec<usize> {
+    let mut list: Vec<usize> = (0..g.units.len()).filter(|&i| g.units[i].kills > 0).collect();
+    list.sort_by_key(|&i| std::cmp::Reverse(g.units[i].kills));
+    list.truncate(8);
+    list
+}
+
+fn list_shown(app: &App) -> bool {
+    app.game.phase == Phase::Battle && app.selected.is_none() && !top_units(&app.game).is_empty()
+}
+
 fn selection(app: &App) {
     let g = &app.game;
     // A working Broadcast shows its reach; one that is partly walled in says why it is off.
@@ -312,7 +360,22 @@ fn selection(app: &App) {
     match app.selected {
         Some(Sel::Unit(i)) => {
             if let Some(u) = g.units.get(i).filter(|u| !u.dead) {
-                cone(app, u);
+                range_of(app, u);
+                let q = unit_rect(app, i);
+                panel(q);
+                draw_rectangle_lines(q.x, q.y, q.w, q.h, 2.0, SKYBLUE);
+                text(&format!("{}  level {}", u.kind.name(), u.level + 1), q.x + 10.0, q.y + 24.0, 22.0, INK);
+                let now = unit_stats(g, u);
+                // What one more level would change, shown beside what it is now.
+                let next = (g.phase == Phase::Planning && Game::upgrade_cost(u).is_some()).then(|| unit_stats(g, &Unit { level: u.level + 1, ..u.clone() }));
+                for (k, (label, value)) in now.iter().enumerate() {
+                    let y = q.y + 50.0 + k as f32 * 19.0;
+                    text(label, q.x + 10.0, y, 17.0, DIM);
+                    text(value, q.x + 110.0, y, 17.0, INK);
+                    if let Some(better) = next.as_ref().map(|n| &n[k].1).filter(|&b| b != value) {
+                        text(&format!("-> {better}"), q.x + 118.0 + width(value, 17.0), y, 17.0, Color::new(0.45, 1.0, 0.55, 1.0));
+                    }
+                }
             }
         }
         Some(Sel::Special(i)) => {
@@ -383,8 +446,8 @@ pub fn buttons(app: &App) -> Vec<Button> {
             });
             let columns: [Vec<(String, String, Tool)>; 3] = [
                 deploy.collect(),
-                vec![(k(Act::Corridor, "Corridor"), "$/len".into(), Tool::Corridor), (k(Act::Hold, "Hold"), "$/rad".into(), Tool::Hold)],
-                vec![(k(Act::Zone, "Safe Zone"), "$100+".into(), Tool::Zone), (k(Act::Wall, "Wall"), "$25+".into(), Tool::Wall), (k(Act::Gate, "Gate"), gate, Tool::Gate), (k(Act::Upgrade, "Upgrade"), String::new(), Tool::Upgrade), (k(Act::Refund, "Refund"), String::new(), Tool::Refund)],
+                vec![(k(Act::Corridor, "Corridor"), "from $30".into(), Tool::Corridor), (k(Act::Hold, "Hold"), "from $32".into(), Tool::Hold)],
+                vec![(k(Act::Zone, "Safe Zone"), "from $100".into(), Tool::Zone), (k(Act::Wall, "Wall"), "from $25".into(), Tool::Wall), (k(Act::Gate, "Gate"), gate, Tool::Gate), (k(Act::Upgrade, "Upgrade"), String::new(), Tool::Upgrade), (k(Act::Refund, "Refund"), String::new(), Tool::Refund)],
             ];
             for (col, rows) in columns.iter().enumerate() {
                 // DEPLOY and BUILD wrap into a second sub-column after four rows.
@@ -428,11 +491,26 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, "Retry"), "", Action::Retry, false));
         }
         Phase::Won | Phase::Lost => {
-            out.push(button(w * 0.5 - 210.0, h * 0.5 + 40.0, 200.0, 44.0, k(Act::Retry, "Retry"), "", Action::Retry, true));
-            out.push(button(w * 0.5 + 10.0, h * 0.5 + 40.0, 200.0, 44.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
+            let y = end_rect().y + 440.0;
+            out.push(button(w * 0.5 - 210.0, y, 200.0, 40.0, k(Act::Retry, "Retry"), "", Action::Retry, true));
+            out.push(button(w * 0.5 + 10.0, y, 200.0, 40.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
             if g.phase == Phase::Won && g.stage < g.stage_count() {
-                out.push(button(w * 0.5 - 210.0, h * 0.5 + 96.0, 420.0, 40.0, k(Act::Confirm, "Next stage"), "", Action::NextStage, true));
+                out.push(button(w * 0.5 - 210.0, y + 48.0, 420.0, 40.0, k(Act::Confirm, "Next stage"), "", Action::NextStage, true));
             }
+        }
+    }
+    if let Some(Sel::Unit(i)) = app.selected {
+        if let Some(u) = g.units.get(i).filter(|u| !u.dead && g.phase == Phase::Planning) {
+            let q = unit_rect(app, i);
+            let up = Game::upgrade_cost(u).map_or("top level".into(), |c| format!("${c}"));
+            out.push(button(q.x + 10.0, q.y + q.h - 56.0, q.w - 20.0, 23.0, "Level up", up, Action::LevelUp(i), false));
+            out.push(button(q.x + 10.0, q.y + q.h - 30.0, q.w - 20.0, 23.0, "Refund", format!("${}", u.paid), Action::SellUnit(i), false));
+        }
+    }
+    if list_shown(app) {
+        for (n, i) in top_units(g).into_iter().enumerate() {
+            let u = &g.units[i];
+            out.push(button(w - 200.0, 176.0 + n as f32 * 23.0, 200.0, 21.0, format!("{} {}", u.kind.name(), u.level + 1), u.kills.to_string(), Action::Look(i), false));
         }
     }
     if let Some(Sel::Special(i)) = app.selected {
@@ -448,6 +526,87 @@ pub fn buttons(app: &App) -> Vec<Button> {
         }
     }
     out
+}
+
+fn ticks_shown(app: &App) -> bool {
+    app.game.stage == 1 && app.game.phase == Phase::Planning && !app.loadout
+}
+
+fn ticks_rect() -> Rect {
+    Rect::new(8.0, 164.0, 250.0, 112.0)
+}
+
+/// The first stage, step by step.
+fn ticks(app: &App) {
+    let r = ticks_rect();
+    panel(r);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, GOLD);
+    text("How to start", r.x + 10.0, r.y + 20.0, 19.0, GOLD);
+    let [zone, gate, gun] = app.game.starter_ticks();
+    let steps = [(zone, "Draw a safe zone", Act::Zone), (gate, "Add a gate to its wall", Act::Gate), (gun, "Put a garrison on a roof", Act::Slot1), (false, "Press Ready", Act::Ready)];
+    for (i, (done, what, a)) in steps.into_iter().enumerate() {
+        let y = r.y + 42.0 + i as f32 * 20.0;
+        draw_rectangle_lines(r.x + 10.0, y - 11.0, 12.0, 12.0, 1.0, INK);
+        if done {
+            draw_rectangle(r.x + 12.0, y - 9.0, 8.0, 8.0, GREEN);
+        }
+        text(&format!("{what}  [{}]", app.keys.label(a)), r.x + 30.0, y, 16.0, if done { DIM } else { INK });
+    }
+}
+
+fn end_rect() -> Rect {
+    Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - 270.0).max(0.0), 520.0, 540.0)
+}
+
+/// The badge reached, the next step, and what each kind of gun did for its price.
+fn end_screen(g: &Game) {
+    let r = end_rect();
+    let x = r.x + r.w * 0.5;
+    panel(r);
+    let (title, col) = if g.phase == Phase::Won { ("CITY SAVED", GREEN) } else { ("CITY LOST", RED) };
+    centered(title, x, r.y + 60.0, 60.0, col);
+    let score = g.saved_percent();
+    centered(&format!("{score:.1}% saved   Badge: {}", stage_badge(score, g.stage as usize)), x, r.y + 102.0, 28.0, INK);
+    let steps = badge_steps(g.stage as usize);
+    let full = (steps[6] * 1.25).min(100.0);
+    let (bx, by, bw) = (r.x + 30.0, r.y + 120.0, r.w - 60.0);
+    draw_rectangle(bx, by, bw, 12.0, Color::new(0.2, 0.2, 0.26, 1.0));
+    draw_rectangle(bx, by, bw * (score / full).min(1.0), 12.0, col);
+    for &t in &steps {
+        draw_rectangle(bx + bw * t / full - 1.0, by - 3.0, 2.0, 18.0, INK);
+    }
+    let next = steps.iter().position(|&t| score < t);
+    if let Some(n) = next {
+        draw_rectangle(bx + bw * steps[n] / full - 2.0, by - 6.0, 4.0, 24.0, GOLD);
+    }
+    let step = next.map_or("Highest badge reached".into(), |n| format!("Next: {} at {:.0}%", BADGES[n + 1], steps[n]));
+    centered(&step, x, r.y + 156.0, 18.0, GOLD);
+    let saved = g.civs.len() + (g.airlifted + g.riding()) as usize;
+    centered(&format!("{saved} of {} people saved   {} zombies killed   {}:{:02}", g.initial_civs, g.kills, g.time as u32 / 60, g.time as u32 % 60), x, r.y + 182.0, 18.0, DIM);
+    // One row per kind of gun or trap.
+    let mut rows: Vec<(&str, usize, u32, i32)> = Vec::new();
+    for u in &g.units {
+        match rows.iter_mut().find(|row| row.0 == u.kind.name()) {
+            Some(row) => (row.1, row.2, row.3) = (row.1 + 1, row.2 + u.kills, row.3 + u.paid),
+            None => rows.push((u.kind.name(), 1, u.kills, u.paid)),
+        }
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+    let other = g.kills.saturating_sub(rows.iter().map(|row| row.2).sum());
+    let columns = [r.x + 40.0, r.x + 260.0, r.x + 340.0, r.x + 430.0];
+    for (cx, head) in columns.into_iter().zip(["Unit", "Placed", "Kills", "Spent"]) {
+        text(head, cx, r.y + 214.0, 17.0, DIM);
+    }
+    // shortcut: eight kinds fit; more than that are left out of the table.
+    for (i, (name, n, kills, paid)) in rows.iter().take(8).enumerate() {
+        let y = r.y + 236.0 + i as f32 * 20.0;
+        for (cx, s) in columns.into_iter().zip([name.to_string(), n.to_string(), kills.to_string(), format!("${paid}")]) {
+            text(&s, cx, y, 18.0, INK);
+        }
+    }
+    let y = r.y + 236.0 + rows.len().min(8) as f32 * 20.0 + 6.0;
+    text("Cards, vehicles, officers, die-off", columns[0], y, 17.0, DIM);
+    text(&other.to_string(), columns[2], y, 17.0, DIM);
 }
 
 fn top_center(w: f32) -> Rect {
@@ -466,6 +625,8 @@ pub fn covers(app: &App, s: Vec2) -> bool {
         || stats_box(w).contains(s)
         || app.game.phase == Phase::Planning && s.y > h - BOTTOM
         || matches!(app.selected, Some(Sel::Special(i)) if info_rect(app, i).contains(s))
+        || matches!(app.selected, Some(Sel::Unit(i)) if unit_rect(app, i).contains(s))
+        || ticks_shown(app) && ticks_rect().contains(s)
         || buttons(app).iter().any(|b| b.rect.contains(s))
 }
 
@@ -839,14 +1000,15 @@ pub fn draw(app: &App) {
         centered("The last zombies are dying out", w * 0.5, 74.0, 24.0, GREEN);
     }
 
-    let end = matches!(g.phase, Phase::Won | Phase::Lost);
-    if end {
-        let x = w * 0.5;
-        panel(Rect::new(x - 260.0, h * 0.5 - 170.0, 520.0, 320.0));
-        let (title, col) = if g.phase == Phase::Won { ("CITY SAVED", GREEN) } else { ("CITY LOST", RED) };
-        centered(title, x, h * 0.5 - 110.0, 64.0, col);
-        centered(&format!("Score {:.1}%   Badge: {}", g.saved_percent(), stage_badge(g.saved_percent(), g.stage as usize)), x, h * 0.5 - 50.0, 32.0, INK);
-        centered(&format!("{} civilians left, {} zombies killed, {}:{:02}", g.civs.len(), g.kills, g.time as u32 / 60, g.time as u32 % 60), x, h * 0.5 - 5.0, 20.0, DIM);
+    if matches!(g.phase, Phase::Won | Phase::Lost) {
+        end_screen(g);
+    }
+    if ticks_shown(app) {
+        ticks(app);
+    }
+    if list_shown(app) {
+        panel(Rect::new(w - 200.0, 156.0, 200.0, 20.0));
+        text("Units            kills", w - 192.0, 171.0, 17.0, DIM);
     }
 
     if app.loadout {
@@ -866,6 +1028,18 @@ pub fn draw(app: &App) {
         }
         for b in buttons(app) {
             draw_button(app, &b);
+        }
+    }
+
+    // What the two civilian orders do, while the mouse is over their buttons.
+    if let Some(b) = buttons(app).into_iter().find(|b| b.rect.contains(app.mouse)) {
+        let hint = match b.action {
+            Action::Pick(Tool::Corridor) => Some(["Drag from a crowd to a safe zone gate:", "people on the strip walk there."]),
+            Action::Pick(Tool::Hold) => Some(["Drag out a circle: calm people around", "it walk in and wait there."]),
+            _ => None,
+        };
+        if let Some(lines) = hint {
+            tooltip(app.mouse, &lines.map(|l| (l.to_string(), INK)));
         }
     }
 
@@ -898,6 +1072,9 @@ fn draw_button(app: &App, b: &Button) {
     draw_rectangle(r.x, r.y, r.w, r.h, fill);
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if b.active { INK } else { DIM });
     let y = r.y + r.h * 0.5 + 5.0;
-    text(&b.label, r.x + 8.0, y, 18.0, if blocked { DIM } else { INK });
+    // A long name shrinks to stop short of its price or counter.
+    let room = r.w - 24.0 - width(&b.note, 18.0);
+    let size = (18.0 * room / width(&b.label, 18.0).max(room)).floor();
+    text(&b.label, r.x + 8.0, y, size, if blocked { DIM } else { INK });
     text(&b.note, r.x + r.w - 8.0 - width(&b.note, 18.0), y, 18.0, GOLD);
 }
