@@ -397,6 +397,7 @@ pub struct Game {
     prey: Vec<u32>,
     senses: nav::Senses,
     sweep: nav::Sweep,
+    swim_sweep: nav::Sweep,
     pub tune: Tuning,
     to_gate: Vec<u32>,
     /// Walk from the nearest gate into its zone.
@@ -535,6 +536,7 @@ impl Game {
         g.vehicles.iter_mut().for_each(|v| (v.ammo, v.rearm) = (self.tune.vehicles[VKind::Battleship as usize].ammo, 0.0));
         for u in &mut g.units {
             (u.ammo, u.reloads, u.cooldown, u.fuse) = (magazine(&g.tune, u.kind, u.level), g.tune.weapons[u.kind as usize].outside, 0.0, None);
+            u.kills = 0;
         }
         for i in 0..g.units.len() {
             if g.units[i].kind == Kind::Spikes {
@@ -720,6 +722,7 @@ impl Game {
             stage,
             play,
             swim: vec![UNREACHED; n],
+            swim_sweep: Default::default(),
             speeds: (tune.zombie_speed_min, tune.zombie_speed_max),
             civ_base,
             seed,
@@ -2055,9 +2058,7 @@ impl Game {
                 self.zombies[i].speed = self.speed_for(self.zombies[i].roll);
             }
         }
-        if self.tick % 40 == 8 {
-            self.update_swim();
-        }
+        self.update_swim();
         // Neighbours in the list share memory; without this a big horde spends its time on cache misses.
         if self.tick % 20 == 3 {
             let (w, gh) = (self.gw, self.gh);
@@ -2136,6 +2137,19 @@ impl Game {
     pub fn sheltered(&self, q: P) -> bool {
         let z = self.inside[self.cell(q)];
         z > 0 && !self.zones[z as usize - 1].breached
+    }
+
+    /// Whether a heavy strike here would hit (our walls, a roof with one of our guns).
+    pub fn strike_risk(&self, at: P, radius: f32) -> (bool, bool) {
+        let cell = |v: f32, n: usize| ((v / CELL).max(0.0) as usize).min(n - 1);
+        let walls = (cell(at.y - radius, self.gh)..=cell(at.y + radius, self.gh))
+            .flat_map(|y| (cell(at.x - radius, self.gw)..=cell(at.x + radius, self.gw)).map(move |x| y * self.gw + x))
+            .any(|c| self.wall_hp[c] > 0.0 && self.center(c).dist(at) <= radius);
+        let guns = self.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).any(|i| {
+            let house = &self.map.buildings[i];
+            !self.fallen(i) && (house.center.dist(at) <= radius || point_in(&house.poly, at))
+        });
+        (walls, guns)
     }
 
     /// The one friendly-fire rule, for every area weapon: it kills people outside intact safe zones.
@@ -2583,16 +2597,6 @@ impl Game {
     /// Land or water, whether or not a wall stands there.
     fn swim_open(&self, c: usize) -> bool {
         self.open_terrain(c) || self.play[c] && self.terrain[c] == Terrain::Water
-    }
-
-    fn update_swim(&mut self) {
-        if !self.zombies.iter().any(|z| z.kind == Mutant::Swimmer) {
-            return;
-        }
-        let mut swim = std::mem::take(&mut self.swim);
-        let sources: Vec<usize> = self.civs.iter().map(|c| self.cell(c.pos)).chain(self.officers.iter().map(|o| self.cell(o.pos))).filter(|&c| self.walkable(c)).collect();
-        self.flood_through_walls(&mut swim, sources.into_iter(), |g, b| g.swim_open(b));
-        self.swim = swim;
     }
 
     /// Swimmers take over from normal movement while in water or when water is the shorter way.
@@ -4639,7 +4643,11 @@ mod stage_and_tuning_tests {
         g.add_wall(vec![p(60.0, 60.0), p(180.0, 60.0), p(180.0, 180.0), p(60.0, 180.0)], true).unwrap();
         g.add_gate(p(120.0, 180.0)).unwrap();
         g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+        g.units[0].kills = 5;
+        assert!(g.strike_risk(p(60.0, 120.0), 10.0).0 && g.strike_risk(p(115.0, 115.0), 10.0).1);
+        assert_eq!(g.strike_risk(p(250.0, 500.0), 10.0), (false, false));
         let next = g.next_stage().unwrap();
+        assert_eq!(next.units[0].kills, 0);
         assert_eq!((next.stage, next.zones.len(), next.gates.len(), next.units.len(), next.max_zones()), (2, 1, 1, 1, MAX_ZONES + 1));
         assert!(next.civs.len() > 200 && next.next_stage().is_none());
         assert_eq!(next.cash, g.cash + starting_cash(next.initial_civs, &next.tune));
