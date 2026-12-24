@@ -27,7 +27,6 @@ const HELSINKI_ELEV: &str = include_str!("../maps/helsinki.elev");
 const KOTKA_ELEV: &str = include_str!("../maps/kotka.elev");
 const NORTH: &str = include_str!("../maps/paris-north.map");
 const NORTH_ELEV: &str = include_str!("../maps/paris-north.elev");
-const CIVILIANS: usize = 6000;
 const SEED: u64 = 7;
 const MAX_STEPS: u32 = 12;
 /// Real seconds a frame may spend stepping the battle, so fast speeds never freeze the window.
@@ -259,7 +258,7 @@ fn fresh_seed() -> u64 {
 
 impl App {
     fn new(map: Map, custom_map: bool) -> App {
-        let mut game = Game::new(map.clone(), CIVILIANS, SEED);
+        let mut game = Game::new(map.clone(), sim::civ_base(&map), SEED);
         game.randomize_outbreaks(fresh_seed());
         App {
             cam: start_cam(&game, (screen_width(), screen_height())),
@@ -435,7 +434,7 @@ impl App {
             }
             Action::NewPlan => {
                 self.snapshot = None;
-                self.restore(Game::new_stage(self.map.clone(), CIVILIANS, SEED, self.game.stage));
+                self.restore(Game::new_stage(self.map.clone(), sim::civ_base(&self.map), SEED, self.game.stage));
             }
             Action::NextStage => {
                 if let (Phase::Won, Some(g)) = (self.game.phase, self.game.next_stage()) {
@@ -501,7 +500,7 @@ impl App {
                     self.keys = keys;
                     self.mouse = mouse;
                     self.game.tune = tune;
-                    self.restore(Game::new_stage(map, CIVILIANS, SEED, stage));
+                    self.restore(Game::new_stage(map.clone(), sim::civ_base(&map), SEED, stage));
                 }
             }
         }

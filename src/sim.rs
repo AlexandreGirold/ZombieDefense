@@ -397,6 +397,15 @@ pub struct Game {
     granted_sp: u32,
 }
 
+/// People on stage 1, by its area: a tiny map would be lost at once under a big crowd.
+pub fn civ_base(map: &Map) -> usize {
+    let km2 = map.stages.first().map_or(map.w * map.h, |s| area(s)) / 1e6;
+    ((60_000.0 * km2) as usize).clamp(10_000, 28_000)
+}
+
+/// What later stages' crowds level off towards, so the biggest still steps fast enough.
+const MAX_CIVILIANS: f64 = 45_000.0;
+
 pub fn starting_cash(civs: usize) -> i32 {
     (1000.0 + 6000.0 * civs as f64 / (civs as f64 + 15000.0)).round() as i32
 }
@@ -584,7 +593,9 @@ impl Game {
         };
         let land = |m: &[bool]| (0..n).filter(|&c| m[c] && terrain[c] != Terrain::Water).count();
         let play = mask(stage);
-        let civs = (civ_base as f64 * land(&play) as f64 / land(&mask(1)).max(1) as f64).round() as usize;
+        // Grows with the land, more and more slowly.
+        let r = land(&play) as f64 / land(&mask(1)).max(1) as f64;
+        let civs = (civ_base as f64 * r / (1.0 + (r - 1.0) * (civ_base as f64 / MAX_CIVILIANS).min(1.0))).round() as usize;
         let walkable_land = land(&play) as f32 * CELL * CELL;
         let cash = grant(civs, &tune);
         let mut g = Game {
