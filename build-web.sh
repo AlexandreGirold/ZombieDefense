@@ -19,6 +19,9 @@ wasm = pathlib.Path(target) / "wasm32-unknown-unknown/release/zombiedefense.wasm
 dist = pathlib.Path("web/dist"); dist.mkdir(parents=True, exist_ok=True)
 shutil.copy("web/index.html", dist)
 shutil.copy(js, dist / "mq_js_bundle.js")
+quad_snd = next(p for p in meta["packages"] if p["name"] == "quad-snd")
+audio = pathlib.Path(quad_snd["manifest_path"]).parent / "js/audio.js"
+shutil.copy(audio, dist / "audio.js")
 shutil.copy(wasm, dist)
 
 def swap(s, old, new):
@@ -29,6 +32,7 @@ code = js.read_text()
 assert "</script" not in code.lower()
 html = pathlib.Path("web/index.html").read_text()
 html = swap(html, '<script src="mq_js_bundle.js"></script>', "<script>\n" + code + "</script>")
+html = swap(html, '<script src="audio.js"></script>', "<script>\n" + audio.read_text() + "</script>")
 # hand miniquad's fetch() the embedded bytes, so nothing is requested at all
 b64 = base64.b64encode(wasm.read_bytes()).decode()
 html = swap(html, 'load("zombiedefense.wasm");', '''var bytes = Uint8Array.from(atob("%s"), function (c) { return c.charCodeAt(0); });

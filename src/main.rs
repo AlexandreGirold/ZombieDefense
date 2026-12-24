@@ -9,6 +9,7 @@ mod progress;
 #[cfg(not(target_arch = "wasm32"))]
 mod shots;
 mod sim;
+mod sound;
 mod tuning;
 mod tuning_vehicles;
 mod ui;
@@ -83,6 +84,9 @@ pub enum Action {
     SellUnit(usize),
     /// Units list: select this unit and look at it.
     Look(usize),
+    /// Volume up or down a step.
+    Volume(i32),
+    Mute,
     /// Open the key menu.
     Keys,
     /// Key menu: wait for the new key of this action.
@@ -152,6 +156,7 @@ pub struct App {
     /// The control panel is open; holds whether the battle was already paused.
     pub panel: Option<bool>,
     pub keys: Keys,
+    pub sound: sound::Sounds,
     pub keys_page: Option<KeysPage>,
     pub progress: progress::Progress,
     /// The city screen is open.
@@ -296,6 +301,7 @@ impl App {
             view: 0,
             panel: None,
             keys: Keys::load(),
+            sound: sound::Sounds::new(),
             keys_page: None,
             progress: progress::Progress::load(),
             cities: None,
@@ -343,6 +349,12 @@ impl App {
 
     pub fn hit(&self, a: Act) -> bool {
         self.keys.get(a).iter().any(|k| self.pressed.contains(k))
+    }
+
+    fn save_sound(&mut self) {
+        if let Err(e) = self.sound.save() {
+            self.say(Err(e));
+        }
     }
 
     fn save_keys(&mut self) {
@@ -474,6 +486,14 @@ impl App {
                 self.keys_page = Some(KeysPage::default());
                 self.save_keys();
             }
+            Action::Volume(dir) => {
+                (self.sound.volume, self.sound.muted) = ((self.sound.volume as i32 + 10 * dir).clamp(0, 100) as u32, false);
+                self.save_sound();
+            }
+            Action::Mute => {
+                self.sound.muted = !self.sound.muted;
+                self.save_sound();
+            }
             Action::Turn(i, dir) => {
                 ui::turn(&mut self.game.tune, i, dir);
                 self.game.apply_tuning();
@@ -515,6 +535,9 @@ impl App {
         use city_ui::CityAct;
         let confirmed = std::mem::take(&mut page.confirm);
         self.cities = Some(page);
+        if act.is_some() {
+            self.sound.click();
+        }
         match act {
             Some(CityAct::Play(i, stage)) => self.play_city(i, stage),
             Some(CityAct::UnlockAll) => {
@@ -542,7 +565,10 @@ impl App {
         let (mouse, tune) = (self.mouse, self.game.tune.clone());
         let (keys, progress) = (self.keys.clone(), self.progress.clone());
         let (quality, auto) = (self.cam.quality, self.auto);
+        // The loaded clips come along, or the new city is silent.
+        let sound = std::mem::replace(&mut self.sound, sound::Sounds::new());
         *self = App::new(map.clone(), false);
+        self.sound = sound;
         (self.cam.quality, self.auto) = (quality, auto);
         (self.keys, self.progress) = (keys, progress);
         self.mouse = mouse;
@@ -655,11 +681,13 @@ impl App {
                 e.ttl > 0.0
             });
         }
+        self.sound.frame(&self.game, &self.cam, self.paused, dt);
         for fx in self.game.fx.drain(..) {
             let ttl = match fx {
                 sim::Fx::Shot(..) if self.effects.len() > 1500 => continue,
                 sim::Fx::Shot(..) => 0.08,
                 sim::Fx::Boom(..) => 0.4,
+                sim::Fx::Launch(..) => continue,
             };
             self.effects.push(Effect { fx, ttl });
         }
@@ -964,6 +992,7 @@ impl App {
             if loadout_ui::hint(self).is_some_and(|h| h.1.contains(self.mouse)) {
                 self.hint_closed = true;
             } else if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+                self.sound.click();
                 self.act(b.action);
             } else if !ui::covers(self, self.mouse) {
                 self.press();
@@ -1112,6 +1141,7 @@ fn main() {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (shots, models);
+        app.sound.load().await;
         loop {
             let dt = get_frame_time().min(0.1);
             app.input(dt);

@@ -49,6 +49,9 @@ pub fn input(app: &mut App) {
     let at = app.mouse;
     let left = is_mouse_button_pressed(MouseButton::Left);
     let right = is_mouse_button_pressed(MouseButton::Right);
+    if left {
+        app.sound.click();
+    }
     if let Some((row, i)) = app.picker {
         if left || right || app.hit(Act::Cancel) {
             let hit = choices(app, row).into_iter().find(|c| c.1.contains(at));

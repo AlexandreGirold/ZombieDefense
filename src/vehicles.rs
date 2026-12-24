@@ -506,6 +506,7 @@ impl Game {
             };
             v.aim = Some((aimed.y - v.pos.y).atan2(aimed.x - v.pos.x));
             v.cooldown = 1.0 / rate;
+            self.fx.push(Fx::Launch(v.pos));
             for n in 0..salvo {
                 let at = p(aimed.x + self.rng.range(-1.0, 1.0) * scatter, aimed.y + self.rng.range(-1.0, 1.0) * scatter);
                 // A salvo leaves one missile after another.

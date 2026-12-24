@@ -43,12 +43,13 @@
   else if (!document.createElement("canvas").getContext("webgl")) fail("WebGL is not available.");
 </script>
 <script src="mq_js_bundle.js"></script>
+<script src="audio.js"></script>
 <script>
   // runs after the wasm is instantiated; main() follows synchronously, so the timeout fires once it has started
   miniquad_add_plugin({ name: "page", version: 0, on_init: function () {
     setTimeout(function () { if (!failed) document.getElementById("status").hidden = true; });
   } });
-  // key bindings and progress, kept between visits (src/keys.rs, src/progress.rs)
+  // key bindings, volume and progress, kept between visits (src/keys.rs, sound.rs, progress.rs)
   miniquad_add_plugin({ name: "store", version: 0, register_plugin: function (imports) {
     function key(ptr, len) { return "lastblock." + new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len)); }
     imports.env.store_read = function (name, nameLen, ptr, cap) {
