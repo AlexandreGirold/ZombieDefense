@@ -1648,12 +1648,7 @@ impl Game {
         let (_, b) = best?;
         let (start, end) = (self.bucket_start[b] as usize, self.bucket_start[b + 1] as usize);
         let pick = start + (self.rng.f() * (end - start) as f32) as usize % (end - start);
-        let z = self.zombies[self.bucket_items[pick] as usize];
-        // Aim ahead of where the group is heading; gunners guess imperfectly.
-        let flight = z.pos.dist(from) / self.tune.mortar_shell_speed.max(1.0);
-        let len = z.dir.dist(p(0.0, 0.0));
-        let lead = if len > 0.0 { (z.speed * flight * self.rng.range(0.3, 1.0)).min(120.0) / len } else { 0.0 };
-        Some(self.clamp(p(z.pos.x + z.dir.x * lead, z.pos.y + z.dir.y * lead)))
+        Some(self.zombies[self.bucket_items[pick] as usize].pos)
     }
 
     /// Live zombies within `radius` of `at`.
