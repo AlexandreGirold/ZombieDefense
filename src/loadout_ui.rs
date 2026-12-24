@@ -39,7 +39,7 @@ fn under(at: Vec2) -> Option<(usize, usize)> {
 /// The list's entries with their boxes: everything for the row that is not in a slot already.
 fn choices(app: &App, row: usize) -> Vec<(Item, Rect)> {
     let items: Vec<Item> = Item::all(row).into_iter().filter(|&it| !app.game.equipped[row].contains(&Some(it))).collect();
-    let (w, h) = ((width() - GAP * 3.0) / LIST_COLUMNS as f32, 92.0);
+    let (w, h) = ((width() - GAP * 3.0) / LIST_COLUMNS as f32, 106.0);
     let lines = items.len().div_ceil(LIST_COLUMNS) as f32;
     let (x0, y0) = ((screen_width() - width()) * 0.5, ((screen_height() - lines * (h + GAP)) * 0.5).max(40.0));
     items.into_iter().enumerate().map(|(n, it)| (it, Rect::new(x0 + (n % LIST_COLUMNS) as f32 * (w + GAP), y0 + (n / LIST_COLUMNS) as f32 * (h + GAP), w, h))).collect()

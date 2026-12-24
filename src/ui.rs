@@ -360,7 +360,7 @@ fn selection(app: &App) {
                 text(&format!("{}  level {}", u.kind.name(), u.level + 1), q.x + 10.0, q.y + 24.0, 22.0, INK);
                 let now = unit_stats(g, u);
                 // What one more level would change, shown beside what it is now.
-                let next = (Game::upgrade_cost(u).is_some()).then(|| unit_stats(g, &Unit { level: u.level + 1, ..u.clone() }));
+                let next = (g.phase == Phase::Planning && Game::upgrade_cost(u).is_some()).then(|| unit_stats(g, &Unit { level: u.level + 1, ..u.clone() }));
                 for (k, (label, value)) in now.iter().enumerate() {
                     let y = q.y + 50.0 + k as f32 * 19.0;
                     text(label, q.x + 10.0, y, 17.0, DIM);

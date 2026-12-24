@@ -1720,8 +1720,10 @@ impl Game {
         }
     }
 
+    /// Cut to one decimal, so a lost 3.95% never reads "4.0%".
     pub fn saved_percent(&self) -> f32 {
-        100.0 * (self.civs.len() + (self.airlifted + self.riding()) as usize) as f32 / self.initial_civs.max(1) as f32
+        let saved = self.civs.len() + (self.airlifted + self.riding()) as usize;
+        (1000 * saved / self.initial_civs.max(1)) as f32 / 10.0
     }
 
     /// Sets off napalm drums at once and C4 once armed.
