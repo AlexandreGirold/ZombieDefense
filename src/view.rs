@@ -31,21 +31,22 @@ impl Cam {
     fn mid(&self) -> (f32, f32) {
         (self.screen.0 * 0.5, (TOP + self.screen.1 - BOTTOM) * 0.5)
     }
-    /// `min_zoom` zooms further in (to the current stage's width).
+    /// No margins: the map covers the window. `min_zoom` zooms further in (to the current stage's width).
     pub fn cover(map_w: f32, map_h: f32, screen: (f32, f32), center: P, min_zoom: f32) -> Cam {
-        let mut cam = Cam { center, zoom: min_zoom, screen, quality: 2 };
-        cam.clamp(map_w, map_h);
+        let zoom = min_zoom.max(screen.0 / map_w).max(screen.1 / map_h).min(14.0);
+        let mut cam = Cam { center, zoom, screen, quality: 2 };
+        let (x, y) = cam.mid();
+        let keep = |v: f32, before: f32, after: f32, len: f32| v.min(len - after / zoom).max(before / zoom);
+        cam.center = p(keep(center.x, x, screen.0 - x, map_w), keep(center.y, y, screen.1 - y, map_h));
         cam
     }
-    /// Never show anything beside the map: zoom at least to cover the window, centre kept inside.
+    /// The furthest zoom shows the whole map between the bars, with some air around it.
+    /// Map edges stay out of the part between the bars until the map is smaller than that; then it is centred.
     pub fn clamp(&mut self, map_w: f32, map_h: f32) {
-        let (w, h) = self.screen;
-        let cover = (w / map_w).max(h / map_h);
-        self.zoom = self.zoom.min(14.0).max(cover);
-        // `before`/`after`: metres visible either side of the centre (the battle view is the whole window).
-        let keep = |v: f32, before: f32, after: f32, len: f32| if before + after >= len { (len + before - after) * 0.5 } else { v.clamp(before, len - after) };
-        let (mid_x, mid_y) = self.mid();
-        self.center = p(keep(self.center.x, mid_x / self.zoom, (w - mid_x) / self.zoom, map_w), keep(self.center.y, mid_y / self.zoom, (h - mid_y) / self.zoom, map_h));
+        let (w, h) = (self.screen.0, (self.screen.1 - TOP - BOTTOM).max(1.0));
+        self.zoom = self.zoom.min(14.0).max((w / map_w).min(h / map_h) * 0.8);
+        let keep = |v: f32, half: f32, len: f32| if half * 2.0 >= len { len * 0.5 } else { v.clamp(half, len - half) };
+        self.center = p(keep(self.center.x, w * 0.5 / self.zoom, map_w), keep(self.center.y, h * 0.5 / self.zoom, map_h));
     }
     pub fn to_screen(&self, q: P) -> Vec2 {
         let m = self.mid();
@@ -71,6 +72,8 @@ impl Cam {
     }
 }
 
+/// Behind the map.
+pub const BACKGROUND: Color = Color::new(0.047, 0.047, 0.07, 1.0);
 const WATER: [u8; 4] = [24, 62, 118, 255];
 const GROUND: [u8; 4] = [47, 53, 76, 255];
 const ROAD: [u8; 4] = [66, 74, 101, 255];
@@ -246,8 +249,34 @@ fn edge(t: f32) -> f32 {
     ((t - 0.5) * 2.5 + 0.5).clamp(0.0, 1.0)
 }
 
+/// A city drawn but not shown yet, so the next stage can be prepared behind the old one.
+pub struct Raster {
+    city: Texture2D,
+    gfx: Gfx,
+    battle: bool,
+}
+
 /// The static city. `g.terrain` decides where water is, so fallen bridges disappear.
 pub fn raster(g: &Game) -> Texture2D {
+    install(prepare(g))
+}
+
+/// Show a prepared city; returns its texture.
+pub fn install(new: Raster) -> Texture2D {
+    let Raster { city, mut gfx, battle } = new;
+    GFX.with(|c| {
+        let mut slot = c.borrow_mut();
+        if let Some(old) = ManuallyDrop::into_inner(std::mem::replace(&mut *slot, ManuallyDrop::new(None))) {
+            if battle && old.live.size == gfx.live.size {
+                gfx.live = old.live;
+            }
+        }
+        *slot = ManuallyDrop::new(Some(gfx));
+    });
+    city
+}
+
+pub fn prepare(g: &Game) -> Raster {
     let map: &Map = &g.map;
     let s = city_scale(map);
     let (w, h) = ((map.w * s).ceil() as usize, (map.h * s).ceil() as usize);
@@ -390,19 +419,10 @@ pub fn raster(g: &Game) -> Texture2D {
             (triangulate(&b.poly), lo, hi, edge(mask[g.cell(b.center)]), open)
         })
         .collect();
-    GFX.with(|c| {
-        let mut slot = c.borrow_mut();
-        let live = match ManuallyDrop::into_inner(std::mem::replace(&mut *slot, ManuallyDrop::new(None))) {
-            Some(old) if g.phase == Phase::Battle && old.live.size == Live::cells(map) => old.live,
-            _ => Live::new(map),
-        };
-        let gfx = Gfx { bare, roofs, dot: sprite(|r| (1.0 - r) * 8.0), soft: sprite(|r| (1.0 - r * r).max(0.0).powi(2)), add: material(Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::One))), opaque: material(None), live, cache: None };
-        *slot = ManuallyDrop::new(Some(gfx));
-    });
-
-    let t = Texture2D::from_image(&full);
-    t.set_filter(FilterMode::Linear);
-    t
+    let gfx = Gfx { bare, roofs, dot: sprite(|r| (1.0 - r) * 8.0), soft: sprite(|r| (1.0 - r * r).max(0.0).powi(2)), add: material(Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::One))), opaque: material(None), live: Live::new(map), cache: None };
+    let city = Texture2D::from_image(&full);
+    city.set_filter(FilterMode::Linear);
+    Raster { city, gfx, battle: g.phase == Phase::Battle }
 }
 
 /// Roof colour of a building a unit holds.
@@ -520,6 +540,135 @@ impl Batch {
             self.0.indices.clear();
         }
     }
+}
+
+/// How soft the growing edge is, as a share of the way it goes.
+const SOFT_EDGE: f32 = 0.06;
+
+/// City limits growing from one stage's shape to the next.
+pub struct Reveal {
+    /// 0 = the old stage, 1 = the new.
+    pub grown: f32,
+    /// Light along the edge; 0 on low quality.
+    pub glow: f32,
+    /// Per cell, when the edge gets there: 0 in the old stage, SOFT_EDGE to 1 on the way out.
+    arrival: Vec<f32>,
+    grid: (usize, usize),
+    texture: Texture2D,
+    material: Material,
+}
+
+const REVEAL: &str = "#version 100
+precision mediump float;
+varying vec2 uv; varying vec4 color;
+uniform sampler2D Texture; uniform sampler2D Arrival;
+uniform vec2 Span; uniform float Grown; uniform float Glow;
+void main() {
+  vec3 c = texture2D(Texture, uv).rgb;
+  vec4 a = texture2D(Arrival, uv * Span);
+  float m = clamp((Grown * 1.06 - a.r) / 0.06 + 1.0, 0.0, 1.0);
+  m = m * m * (3.0 - 2.0 * m);
+  // The picture is already grey outside the new stage: undo that first, or it would be greyed twice.
+  float light = (dot(c, vec3(0.3, 0.55, 0.15)) - (1.0 - a.g) * 0.063) / mix(0.45, 1.0, a.g);
+  float v = light * 0.45 + 0.063;
+  float edge = 4.0 * m * (1.0 - m) * a.g * Glow;
+  c = mix(vec3(v), c, m) + vec3(0.25, 0.62, 1.0) * (edge * 0.35 + edge * edge * edge * 0.4);
+  gl_FragColor = vec4(c, 1.0);
+}";
+const REVEAL_VERTEX: &str = "#version 100
+precision highp float;
+attribute vec3 position; attribute vec2 texcoord; attribute vec4 color0;
+varying vec2 uv; varying vec4 color;
+uniform mat4 Model; uniform mat4 Projection;
+void main() { gl_Position = Projection * Model * vec4(position, 1); color = color0 / 255.0; uv = texcoord; }";
+
+/// Rough distance in cells from every cell to the nearest `true` one, or to the map edge if `rim`.
+fn distance(at: &[bool], w: usize, rim: bool) -> Vec<f32> {
+    let h = at.len() / w;
+    let far = (w + h) as f32;
+    let mut d: Vec<f32> = at.iter().map(|&b| if b { 0.0 } else { far }).collect();
+    let mut pass = |order: &mut dyn Iterator<Item = usize>, sign: isize| {
+        for i in order {
+            let (x, y) = ((i % w) as isize, (i / w) as isize);
+            for (dx, dy, len) in [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, 1.414), (1, -1, 1.414)] {
+                let (nx, ny) = (x + dx * sign, y + dy * sign);
+                let near = if nx >= 0 && ny >= 0 && nx < w as isize && ny < h as isize { d[ny as usize * w + nx as usize] } else if rim { 0.0 } else { far };
+                d[i] = d[i].min(near + len);
+            }
+        }
+    };
+    pass(&mut (0..w * h), 1);
+    pass(&mut (0..w * h).rev(), -1);
+    d
+}
+
+/// When the edge passes each cell of `to`: spread between the old limits and the new, whatever their shapes.
+fn arrival(from: Option<&Game>, to: &Game) -> Vec<f32> {
+    let outside: Vec<bool> = (0..to.gw * to.gh).map(|c| !to.playable(c)).collect();
+    let left = distance(&outside, to.gw, true);
+    let done: Vec<f32> = match from {
+        Some(old) => {
+            let inside: Vec<bool> = (0..outside.len()).map(|c| old.playable(c)).collect();
+            distance(&inside, to.gw, false).iter().zip(&left).map(|(d, l)| d / (d + l).max(1e-3)).collect()
+        }
+        // No old stage: out from the middle.
+        None => {
+            let most = left.iter().fold(1.0f32, |m, &l| m.max(l));
+            left.iter().map(|l| 1.0 - l / most).collect()
+        }
+    };
+    let mut at: Vec<f32> = done.iter().map(|&t| if t <= 0.0 && from.is_some() { 0.0 } else { SOFT_EDGE + (1.0 - SOFT_EDGE) * t }).collect();
+    // Or the first line would show the cells as steps.
+    blur(&mut at, to.gw, 2);
+    at
+}
+
+impl Reveal {
+    pub fn new(from: Option<&Game>, to: &Game) -> Reveal {
+        let (w, h) = (to.gw, to.gh);
+        let arrival = arrival(from, to);
+        let mut inside: Vec<f32> = (0..w * h).map(|c| to.playable(c) as u8 as f32).collect();
+        if to.stage_poly().is_some() {
+            blur(&mut inside, w, 7);
+            blur(&mut inside, w, 3);
+        }
+        let mut bytes = vec![255u8; w * h * 4];
+        for (i, px) in bytes.chunks_exact_mut(4).enumerate() {
+            // Scattered rounding, or slow stretches of the edge would move in steps.
+            let grain = ((i % w * 7 + i / w * 13) % 16) as f32 / 16.0;
+            px[0] = (arrival[i] * 255.0 + grain).min(255.0) as u8;
+            px[1] = (edge(inside[i]) * 255.0) as u8;
+        }
+        let texture = Texture2D::from_rgba8(w as u16, h as u16, &bytes);
+        texture.set_filter(FilterMode::Linear);
+        let material = load_material(
+            ShaderSource::Glsl { vertex: REVEAL_VERTEX, fragment: REVEAL },
+            MaterialParams {
+                textures: vec!["Arrival".into()],
+                uniforms: vec![UniformDesc::new("Span", UniformType::Float2), UniformDesc::new("Grown", UniformType::Float1), UniformDesc::new("Glow", UniformType::Float1)],
+                ..Default::default()
+            },
+        )
+        .expect("reveal shader");
+        Reveal { grown: 0.0, glow: 1.0, arrival, grid: (w, h), texture, material }
+    }
+
+    /// 0 = still grey at `q`, 1 = fully in the stage.
+    fn shown(&self, q: P) -> f32 {
+        let cell = |v: f32, len: usize| ((v / CELL).max(0.0) as usize).min(len - 1);
+        let at = self.arrival[cell(q.y, self.grid.1) * self.grid.0 + cell(q.x, self.grid.0)];
+        ((self.grown * (1.0 + SOFT_EDGE) - at) / SOFT_EDGE + 1.0).clamp(0.0, 1.0)
+    }
+}
+
+/// A copy of the frame just drawn. Call before `next_frame`.
+pub fn snapshot() -> Texture2D {
+    // SAFETY: called between draws on the one drawing thread; it only sends the queued draw calls.
+    unsafe { get_internal_gl().flush() };
+    let (w, h) = (screen_width() as u16, screen_height() as u16);
+    let t = Texture2D::from_rgba8(w, h, &vec![0; w as usize * h as usize * 4]);
+    t.grab_screen();
+    t
 }
 
 /// Which `map.bridges` entry each `g.bridges` entry came from (only those over water have one).
@@ -649,7 +798,6 @@ pub fn unit_size(cam: &Cam) -> f32 {
 /// Model of a roof gun; traps have none.
 fn gun_model(kind: Kind) -> Option<Model> {
     Some(match kind {
-        Kind::Garrison => Model::Garrison,
         Kind::Mortar => Model::Mortar,
         Kind::Sniper => Model::Sniper,
         Kind::Turret => Model::Turret,
@@ -658,7 +806,7 @@ fn gun_model(kind: Kind) -> Option<Model> {
         Kind::Mlrs => Model::Mlrs,
         Kind::FireMortar => Model::FireMortar,
         Kind::GasMortar => Model::GasMortar,
-        Kind::Spikes | Kind::Mine | Kind::C4 | Kind::ChemMine | Kind::Napalm | Kind::Oil => return None,
+        Kind::Garrison | Kind::Spikes | Kind::Mine | Kind::C4 | Kind::ChemMine | Kind::Napalm | Kind::Oil => return None,
     })
 }
 
@@ -681,6 +829,8 @@ pub fn guns(cam: &Cam, g: &Game) -> Vec<(Model, Pose)> {
 pub fn unit_ghost(cam: &Cam, g: &Game, fleet: &Fleet, u: &Unit, ok: bool) {
     match gun(cam, g, u) {
         Some((model, pose)) => fleet.ghost(cam, model, &pose, ok),
+        // A garrison is just its coloured roof; the icon only marks a spot with no building.
+        None if u.kind == Kind::Garrison && u.building.is_some() => {}
         None => unit_icon(cam, u.kind, u.pos, if ok { 0.8 } else { 0.35 }),
     }
 }
@@ -958,7 +1108,7 @@ pub fn enclosure(cam: &Cam, g: &Game, zones: &[&[P]]) -> Vec<(usize, P, usize)> 
             continue;
         }
         let at = |k: usize| lift(cam, cam.to_screen(pts[k % pts.len()]), building.height);
-        let all = count == pts.len();
+        let all = Game::enclosed(count, pts.len());
         if all {
             // A roof with a gun on it keeps the gun's colour and only gets the edge.
             if !held.contains(&s.building) {
@@ -1234,14 +1384,52 @@ pub struct Effect {
     pub ttl: f32,
 }
 
+/// Beyond the map: the city mirrored at its edge, darker and fading into the background.
+fn surroundings(cam: &Cam, city: &Texture2D, o: Vec2, size: Vec2, strength: f32) {
+    let end = o + size;
+    if o.x >= 0.0 || o.y >= 0.0 || end.x <= cam.screen.0 || end.y <= cam.screen.1 {
+        let wide = size.y * 0.16;
+        // Per axis: the strip before the map, the map itself, the strip after it, as (from, to) in pixels.
+        let strips = |o: f32, len: f32| [(o, o - wide), (o, o + len), (o + len, o + len + wide)];
+        // Mirrored at both ends.
+        let uv = |v: f32, o: f32, len: f32| { let t = ((v - o) / len).abs(); if t > 1.0 { 2.0 - t } else { t } };
+        let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: Some(city.clone()) };
+        for (i, (x0, x1)) in strips(o.x, size.x).into_iter().enumerate() {
+            for (j, (y0, y1)) in strips(o.y, size.y).into_iter().enumerate() {
+                if (i, j) == (1, 1) {
+                    continue;
+                }
+                let base = mesh.vertices.len() as u16;
+                for (x, y, faded) in [(x0, y0, false), (x1, y0, i != 1), (x1, y1, true), (x0, y1, j != 1)] {
+                    let color = Color::new(0.45, 0.45, 0.5, if faded { 0.0 } else { strength });
+                    mesh.vertices.push(Vertex::new(x, y, 0.0, uv(x, o.x, size.x), uv(y, o.y, size.y), color));
+                }
+                // Split from the map's corner outwards, so the fade is even round the corners.
+                mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|k| base + k));
+            }
+        }
+        draw_mesh(&mesh);
+    }
+}
+
 /// Everything that changes rarely: city, bodies, buildings, stain, zones, gun reach, glows, terrain view.
-fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: &Handles, held: &[usize], tinted: &HashMap<usize, [u8; 3]>) {
+fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: &Handles, held: &[usize], tinted: &HashMap<usize, [u8; 3]>, reveal: Option<&Reveal>) {
     let o = cam.to_screen(p(0.0, 0.0));
     let stretched = |t: &Texture2D, size: Vec2| draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
     let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
-    gl_use_material(&h.opaque);
+    match reveal {
+        Some(r) => {
+            r.material.set_texture("Arrival", r.texture.clone());
+            r.material.set_uniform("Span", vec2(g.map.w / (g.gw as f32 * CELL), g.map.h / (g.gh as f32 * CELL)));
+            r.material.set_uniform("Grown", r.grown);
+            r.material.set_uniform("Glow", r.glow);
+            gl_use_material(&r.material);
+        }
+        None => gl_use_material(&h.opaque),
+    }
     stretched(if cam.zoom < cam.close() { city } else { &h.bare }, size);
     gl_use_default_material();
+    surroundings(cam, city, o, size, reveal.map_or(1.0, |r| r.grown));
     if cam.quality == 2 {
         stretched(&h.bodies, vec2(h.bodies.width(), h.bodies.height()) * cam.zoom);
     }
@@ -1254,8 +1442,9 @@ fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: 
     }
     if cam.zoom < cam.close() {
         for (&b, &[r, gr, bl]) in tinted {
-            if !held.contains(&b) && g.playable(g.cell(g.map.buildings[b].center)) {
-                fill_building(cam, g, b, Color::from_rgba(r, gr, bl, 240));
+            let shown = reveal.map_or(1.0, |r| r.shown(g.map.buildings[b].center));
+            if !held.contains(&b) && shown > 0.0 && g.playable(g.cell(g.map.buildings[b].center)) {
+                fill_building(cam, g, b, Color::from_rgba(r, gr, bl, (240.0 * shown) as u8));
             }
         }
     }
@@ -1359,7 +1548,7 @@ fn layer_key(cam: &Cam, g: &Game, view: u8, show_ranges: bool, range_key: &[[f32
     h.finish()
 }
 
-pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, show_ranges: bool, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
+pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, show_ranges: bool, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32, reveal: Option<&Reveal>) {
     // Special buildings keep their class colour; buildings a unit sits in are dark teal.
     let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
     let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
@@ -1400,6 +1589,9 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     // Seconds between redraws for bodies, stain and horde glow.
     let every = [1.0, 0.5, 0.25][cam.quality as usize];
     let (rt, stale) = GFX.with(|c| {
+        if reveal.is_some() {
+            return (None, true);
+        }
         let mut slot = c.borrow_mut();
         let Some(gfx) = slot.as_mut() else { return (None, true) };
         let size = (cam.screen.0.max(1.0) as u32, cam.screen.1.max(1.0) as u32);
@@ -1421,7 +1613,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
             }
         }
     });
-    let ground = || layer(cam, g, city, view, show_ranges, &h, &held, &tinted);
+    let ground = || layer(cam, g, city, view, show_ranges, &h, &held, &tinted, reveal);
     match rt {
         None => ground(),
         Some(rt) => {
@@ -1429,6 +1621,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
                 let mut into = Camera2D::from_display_rect(Rect::new(0.0, 0.0, cam.screen.0, cam.screen.1));
                 into.render_target = Some(rt.clone());
                 set_camera(&into);
+                clear_background(BACKGROUND);
                 ground();
                 set_default_camera();
             }
@@ -1495,6 +1688,8 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     // Before the battle people stroll on screen only, so plans, prices and places do not change.
     let planning = g.phase == crate::sim::Phase::Planning;
     let clock = macroquad::time::get_time() as f32;
+    // Far out people shrink, or a crowd is one white blot; zombies do not.
+    let crowd = (cam.zoom / 0.55).clamp(0.65, 1.0);
     for (i, c) in g.civs.iter().enumerate() {
         let mut q = trail.at(&trail.civs, i, c.pos);
         if planning {
@@ -1502,7 +1697,11 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
             q.x += 3.0 * turn.cos();
             q.y += 3.0 * (turn * 0.7).sin();
         }
-        put(q, 1.3, 3.0, WHITE);
+        // New streets fill with people a moment after the edge has passed.
+        let size = reveal.map_or(1.0, |r| r.shown(c.pos));
+        if size > 0.0 {
+            put(q, 1.3 * size, 3.0 * size * crowd, WHITE);
+        }
     }
     for (i, z) in g.zombies.iter().enumerate() {
         let (color, size) = match z.kind {
@@ -1527,7 +1726,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     fleet.draw(cam, &guns(cam, g));
     for u in g.units.iter().filter(|u| !u.dead) {
         let top = unit_screen(cam, g, u);
-        if gun_model(u.kind).is_none() {
+        if gun_model(u.kind).is_none() && !(u.kind == Kind::Garrison && u.building.is_some()) {
             unit_icon(cam, u.kind, u.pos, 1.0);
         }
         if cam.zoom >= cam.close() && u.kind.on_roof() && u.kind != Kind::Turret {
@@ -1672,6 +1871,24 @@ mod tests {
         let poly = vec![p(40.0, 200.0), p(131.0, 37.0), p(260.0, 111.0), p(150.0, 190.0), p(233.0, 287.0), p(97.0, 341.0)];
         let filled: f32 = triangulate(&poly).iter().map(|t| crate::map::area(t)).sum();
         assert!((filled - crate::map::area(&poly)).abs() < 1.0);
+    }
+
+    #[test]
+    fn city_limits_start_at_the_old_stage_and_reach_the_new_one_last() {
+        let mut map = Map::parse("zmap 1\nname T\nsize 600 600\nB 20 100 100 130 100 130 130 100 130\n").unwrap();
+        let square = |a: f32, b: f32| vec![p(a, a), p(b, a), p(b, b), p(a, b)];
+        map.stages = vec![square(90.0, 210.0), square(30.0, 450.0)];
+        let mut old = Game::new(map, 0, 1);
+        old.phase = Phase::Won;
+        let new = old.next_stage().unwrap();
+        let grown = arrival(Some(&old), &new);
+        let at = |x: f32| grown[new.cell(p(x, 150.0))];
+        assert!(at(150.0) < 1e-3, "the old stage is there from the start");
+        assert!(at(222.0) > 0.0 && at(222.0) < at(330.0) && at(330.0) < at(440.0), "outward: {} {} {}", at(222.0), at(330.0), at(440.0));
+        // The near side and the far side get there together.
+        assert!(at(39.0) > 0.7 && at(440.0) > 0.7);
+        let first = arrival(None, &old);
+        assert!(first[old.cell(p(150.0, 150.0))] < 0.2 && first[old.cell(p(198.0, 150.0))] > 0.7);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 mod city_ui;
 mod keys;
+mod growth;
 mod loadout_ui;
 mod map;
 #[cfg(not(target_arch = "wasm32"))]
@@ -187,7 +188,25 @@ pub struct App {
     /// Real seconds the last sim step took, and all the steps of the last frame.
     step_cost: f64,
     sim_time: f64,
+    /// The next stage, prepared while the result screen shows.
+    next: Option<Next>,
+    /// The way to the next stage was chosen: goes once this frame is drawn.
+    leaving: bool,
+    shown_result: bool,
+    pub growth: Option<growth::Growth>,
+    /// The last picture before a cut, fading out over the new one.
+    fade: Option<(Texture2D, f32)>,
 }
+
+/// Each part takes a moment to make, so they are made in separate frames.
+struct Next {
+    game: Game,
+    raster: Option<view::Raster>,
+    reveal: Option<view::Reveal>,
+}
+
+/// Seconds one picture takes to fade into the next.
+const FADE: f32 = 0.35;
 
 pub const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 
@@ -325,6 +344,11 @@ impl App {
             auto: AutoQuality::default(),
             step_cost: 0.0,
             sim_time: 0.0,
+            next: None,
+            leaving: false,
+            shown_result: false,
+            growth: None,
+            fade: None,
         }
     }
 
@@ -485,11 +509,7 @@ impl App {
                 self.restore(Game::ruled(self.map.clone(), sim::civ_base(&self.map), SEED, self.game.stage, rules));
             }
             Action::NextStage => {
-                self.game.rules.streak = self.streak();
-                if let (Phase::Won, Some(g)) = (self.game.phase, self.game.next_stage()) {
-                    self.snapshot = None;
-                    self.restore(g);
-                }
+                self.leaving = self.game.phase == Phase::Won && self.game.stage < self.game.stage_count();
             }
             Action::Panel => match self.panel.take() {
                 Some(was_paused) => {
@@ -525,10 +545,12 @@ impl App {
                 self.save_sound();
             }
             Action::Turn(i, dir) => {
+                self.next = None;
                 ui::turn(&mut self.game.tune, i, dir);
                 self.game.apply_tuning();
             }
             Action::ResetTuning => {
+                self.next = None;
                 self.game.tune = Default::default();
                 self.game.apply_tuning();
             }
@@ -620,6 +642,7 @@ impl App {
         // A Hardcore run starts at the beginning.
         let stage = if rules.mode.wipes() { 1 } else { stage };
         self.restore(Game::ruled(map.clone(), sim::civ_base(&map), SEED, stage, Rules { streak, ..rules }));
+        self.open_city();
     }
 
     pub fn hardcore_open(&self) -> bool {
@@ -628,6 +651,69 @@ impl App {
 
     fn streak(&self) -> i32 {
         self.city_id().map_or(0, |c| self.progress.streak(c))
+    }
+
+    /// First look at a city.
+    fn open_city(&mut self) {
+        self.growth = Some(growth::Growth::opening(view::Reveal::new(None, &self.game), self.cam));
+        self.grow(0.0);
+    }
+
+    /// Make one missing part of the next stage; false once all are there.
+    fn prepare_next(&mut self) -> bool {
+        let streak = self.streak();
+        match &mut self.next {
+            None => {
+                self.game.rules.streak = streak;
+                let Some(game) = self.game.next_stage() else { return false };
+                self.next = Some(Next { game, raster: None, reveal: None });
+            }
+            Some(n) if n.raster.is_none() => n.raster = Some(view::prepare(&n.game)),
+            Some(n) if n.reveal.is_none() => n.reveal = Some(view::Reveal::new(Some(&self.game), &n.game)),
+            Some(_) => return false,
+        }
+        true
+    }
+
+    /// Call after drawing: starts and ends the growth of the city, with the picture just drawn fading out.
+    fn turn_page(&mut self, dt: f32) {
+        if std::mem::take(&mut self.leaving) {
+            self.fade = Some((view::snapshot(), 0.0));
+            while self.prepare_next() {}
+            let Some(Next { game, raster, reveal: Some(reveal) }) = self.next.take() else { return };
+            let from = self.cam;
+            self.snapshot = None;
+            self.restore_as(game, raster);
+            self.growth = Some(growth::Growth::new(reveal, from, self.cam));
+            self.grow(0.0);
+            self.sound.rise();
+        } else if let Some(g) = self.growth.take_if(|g| g.over) {
+            self.fade = Some((view::snapshot(), 0.0));
+            self.cam = g.to;
+        } else if self.game.phase == Phase::Won && self.growth.is_none() {
+            // Not in the frame of the win itself, so the result shows at once.
+            if self.shown_result {
+                self.prepare_next();
+            }
+            self.shown_result = true;
+        } else {
+            self.shown_result = false;
+        }
+        if let Some((_, age)) = &mut self.fade {
+            *age += dt.min(0.05);
+        }
+        self.fade.take_if(|f| f.1 >= FADE);
+    }
+
+    /// Move the growth on by `dt`.
+    fn grow(&mut self, dt: f32) {
+        if let Some(g) = &mut self.growth {
+            g.reveal.glow = (self.cam.quality > 0) as u8 as f32;
+            match g.step(dt) {
+                Some(cam) => self.cam = Cam { screen: self.cam.screen, ..cam },
+                None => g.over = true,
+            }
+        }
     }
 
     pub fn perk_open(&self, perk: sim::Perk) -> bool {
@@ -655,7 +741,13 @@ impl App {
         }
     }
 
-    fn restore(&mut self, mut g: Game) {
+    fn restore(&mut self, g: Game) {
+        self.restore_as(g, None);
+    }
+
+    /// With `raster` the city is already drawn.
+    fn restore_as(&mut self, mut g: Game, raster: Option<view::Raster>) {
+        (self.next, self.growth) = (None, None);
         // The control panel's values survive retry, new plan and the next stage.
         g.tune = self.game.tune.clone();
         g.apply_tuning();
@@ -666,7 +758,10 @@ impl App {
         // Fallen bridges stand again: redraw the city from the restored terrain.
         let redraw = new_stage || down_count(&g) != self.bridges_down;
         self.game = g;
-        if redraw {
+        if let Some(r) = raster {
+            self.city = view::install(r);
+            self.bridges_down = down_count(&self.game);
+        } else if redraw {
             self.bridges_down = usize::MAX;
         }
         self.effects.clear();
@@ -899,6 +994,15 @@ impl App {
             self.cam.zoom *= screen.0 / self.cam.screen.0;
         }
         self.cam.screen = screen;
+        if self.growth.is_some() {
+            while get_char_pressed().is_some() {}
+            let click = [MouseButton::Left, MouseButton::Right, MouseButton::Middle].into_iter().any(is_mouse_button_pressed);
+            if let Some(g) = self.growth.as_mut().filter(|_| click || !get_keys_pressed().is_empty()) {
+                g.over = true;
+            }
+            self.grow(dt);
+            return;
+        }
         let planning = self.game.phase == Phase::Planning;
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         // Drained every frame, or typed characters pile up.
@@ -1100,9 +1204,11 @@ impl App {
     }
 
     pub fn draw(&self) {
-        clear_background(Color::from_rgba(12, 12, 18, 255));
+        clear_background(view::BACKGROUND);
         let ranges = self.ranges || matches!(self.tool, Tool::Place(_) | Tool::Ship);
-        view::world(&self.cam, &self.game, &self.fleet, &self.city, self.view, ranges, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
+        // Roofs lie flat while the city grows, whatever the zoom.
+        let cam = if self.growth.is_some() { Cam { quality: 0, ..self.cam } } else { self.cam };
+        view::world(&cam, &self.game, &self.fleet, &self.city, self.view, ranges, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32, self.growth.as_ref().map(|g| &g.reveal));
         if self.view > 0 {
             view::legend(&self.cam, &self.game, self.view);
         }
@@ -1111,10 +1217,23 @@ impl App {
         }
         let time = self.game.time + if self.game.phase == Phase::Planning { get_time() as f32 } else { 0.0 };
         vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.vehicle, time);
+        if let Some(g) = &self.growth {
+            g.title(self);
+            self.draw_fade();
+            return;
+        }
         self.draw_corners();
         ui::draw(self);
         if let Some(page) = &self.cities {
             city_ui::screen(self, page);
+        }
+        self.draw_fade();
+    }
+
+    fn draw_fade(&self) {
+        if let Some((old, age)) = &self.fade {
+            let alpha = 1.0 - (age / FADE).min(1.0);
+            draw_texture_ex(old, 0.0, 0.0, Color::new(1.0, 1.0, 1.0, alpha), DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), flip_y: true, ..Default::default() });
         }
     }
 }
@@ -1140,18 +1259,19 @@ fn load_map(arg: &str) -> Result<(Map, bool), String> {
     Map::parse(&text).and_then(with_ground).map_err(|e| format!("cannot load map '{arg}': {e}"))
 }
 
-fn parse_args() -> Result<((Map, bool), Option<String>, Option<String>), String> {
+fn parse_args() -> Result<((Map, bool), Option<String>, Option<String>, Option<String>), String> {
     let mut args = std::env::args().skip(1);
-    let (mut map, mut shots, mut models) = ("paris".to_string(), None, None);
+    let (mut map, mut shots, mut models, mut growth) = ("paris".to_string(), None, None, None);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--map" => map = args.next().ok_or("--map needs a name or a path")?,
             "--shots" => shots = Some(args.next().ok_or("--shots needs a directory")?),
             "--models" => models = Some(args.next().ok_or("--models needs a directory")?),
-            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|paris-north|FILE, --shots DIR, --models DIR)")),
+            "--growth" => growth = Some(args.next().ok_or("--growth needs a directory")?),
+            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|paris-north|FILE, --shots DIR, --models DIR, --growth DIR)")),
         }
     }
-    Ok((load_map(&map)?, shots, models))
+    Ok((load_map(&map)?, shots, models, growth))
 }
 
 fn fail() {
@@ -1160,7 +1280,7 @@ fn fail() {
 }
 
 fn main() {
-    let ((map, custom), shots, models) = match parse_args() {
+    let ((map, custom), shots, models, growth) = match parse_args() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("zombiedefense: {e}");
@@ -1169,7 +1289,7 @@ fn main() {
     };
     let chose_map = std::env::args().any(|a| a == "--map");
     let mut window = macroquad::miniquad::conf::Conf { window_title: "Last Block".into(), window_width: 1600, window_height: 900, ..Default::default() };
-    if shots.is_some() || models.is_some() {
+    if shots.is_some() || models.is_some() || growth.is_some() {
         window.platform.swap_interval = Some(0);
     }
     // Bigger batches: thousands of dots in a handful of draw calls.
@@ -1177,7 +1297,7 @@ fn main() {
     macroquad::Window::from_config(conf, async move {
         let mut app = App::new(map, custom);
         // Scripted runs neither read nor write the player's progress.
-        if shots.is_some() || models.is_some() {
+        if shots.is_some() || models.is_some() || growth.is_some() {
             app.progress.locked = true;
         } else if !chose_map {
             app.open_cities();
@@ -1198,17 +1318,28 @@ fn main() {
             }
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = growth {
+            if let Err(e) = shots::growth(&mut app, &dir).await {
+                eprintln!("zombiedefense: {e}");
+                fail();
+            }
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
-        let _ = (shots, models);
+        let _ = (shots, models, growth);
         app.sound.load().await;
+        if app.cities.is_none() {
+            app.open_city();
+        }
         loop {
             let dt = get_frame_time().min(0.1);
             app.input(dt);
             // The last frame's length included its sim steps: what is left was drawing.
             let draw = get_frame_time() - app.sim_time as f32;
             app.update(dt);
-            // The first seconds load textures and are no measure.
-            if get_time() > 2.0 {
+            // The first seconds load textures, a won stage prepares the next: no measure.
+            if get_time() > 2.0 && app.growth.is_none() && app.game.phase != Phase::Won {
                 let quality = app.auto.judge(app.cam.quality, get_frame_time(), draw);
                 if quality < app.cam.quality {
                     app.message = Some((["Slow frames: graphics now Low", "Slow frames: graphics now Medium"][quality as usize], get_time()));
@@ -1216,6 +1347,7 @@ fn main() {
                 app.cam.quality = quality;
             }
             app.draw();
+            app.turn_page(dt);
             next_frame().await;
         }
     });
@@ -1270,6 +1402,22 @@ mod app_tests {
             let cam = Cam::cover(2930.0, 1648.0, (1600.0, 900.0), center, 0.0);
             let (a, b) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(1600.0, 900.0)));
             assert!(a.x > -1.0 && a.y > -1.0 && b.x < 2931.0 && b.y < 1649.0);
+        }
+    }
+
+    #[test]
+    fn the_whole_map_can_be_seen_on_any_screen() {
+        for screen in [(1600.0, 900.0), (3440.0, 1440.0), (1024.0, 768.0)] {
+            let start = Cam::cover(2930.0, 1648.0, screen, p(2900.0, 0.0), 0.0);
+            let mut cam = start;
+            cam.clamp(2930.0, 1648.0);
+            assert!(cam.center.dist(start.center) < 0.01 && cam.zoom == start.zoom, "the start view is left alone");
+            for _ in 0..20 {
+                cam.zoom_at(vec2(50.0, 200.0), 1.0 / 1.2);
+                cam.clamp(2930.0, 1648.0);
+            }
+            let (a, b) = (cam.to_screen(p(0.0, 0.0)), cam.to_screen(p(2930.0, 1648.0)));
+            assert!(a.x > 0.0 && a.y > view::TOP && b.x < screen.0 && b.y < screen.1 - view::BOTTOM);
         }
     }
 

@@ -82,6 +82,10 @@ pub struct Tuning {
     pub weapons: [Weapon; 23],
     // Economy
     pub cash_multiplier: f32,
+    /// Stage grant: `cash_base + cash_crowd * people / (people + cash_half)`.
+    pub cash_base: u32,
+    pub cash_crowd: u32,
+    pub cash_half: u32,
     pub skill_points: u32,
     /// In `VKind` order: helicopter, APC, tank, gunship, bulldozer, bus, medivac, battleship.
     pub vehicles: [VStats; 8],
@@ -149,6 +153,9 @@ impl Default for Tuning {
             outside_delay: 12.0,
             weapons: WEAPONS,
             cash_multiplier: 1.0,
+            cash_base: 800,
+            cash_crowd: 3000,
+            cash_half: 15_000,
             skill_points: 0,
             vehicles: [
                 //cost speed damage rate  min  range  ammo rearm blast

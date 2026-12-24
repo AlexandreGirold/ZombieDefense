@@ -17,9 +17,8 @@ pub const DT: f32 = 0.05;
 const EVACUATING: u16 = u16::MAX;
 /// Ran into a wall while fleeing: make for the nearest gate, whatever is that way.
 const TO_GATE: u16 = u16::MAX - 1;
-/// Stage 1 opens gently: each horde is this share of `outbreak_size`, and they rise this far apart.
+/// Stage 1 opens gently: each horde is this share of `outbreak_size`.
 const FIRST_STAGE_HORDE: f32 = 0.4;
-const FIRST_STAGE_GAP: f32 = 5.0;
 /// Walkable m² below which a stage gets a single outbreak (Helsinki stage 1).
 const SMALL_STAGE: f32 = 250_000.0;
 pub const MAX_ZONES: usize = 4;
@@ -354,7 +353,7 @@ pub struct Game {
     pub officers: Vec<Officer>,
     pub vehicles: Vec<Vehicle>,
     pub outbreaks: Vec<P>,
-    /// The fallen (bitten, or a later horde) and when they stand up.
+    /// The bitten and when they stand up.
     pub rising: Vec<(f32, P)>,
     pub blasts: Vec<Blast>,
     pub hazards: Vec<Hazard>,
@@ -438,12 +437,13 @@ pub fn civ_base(map: &Map) -> usize {
 /// What later stages' crowds level off towards, so the biggest still steps fast enough.
 const MAX_CIVILIANS: f64 = 45_000.0;
 
-pub fn starting_cash(civs: usize) -> i32 {
-    (1000.0 + 6000.0 * civs as f64 / (civs as f64 + 15000.0)).round() as i32
+pub fn starting_cash(civs: usize, tune: &Tuning) -> i32 {
+    let (civs, half) = (civs as f64, tune.cash_half.max(1) as f64);
+    (tune.cash_base as f64 + tune.cash_crowd as f64 * civs / (civs + half)).round() as i32
 }
 
 fn grant(civs: usize, tune: &Tuning, rules: &Rules) -> i32 {
-    (starting_cash(civs) as f32 * tune.cash_multiplier.max(0.0) * rules.cash()).round() as i32
+    (starting_cash(civs, tune) as f32 * tune.cash_multiplier.max(0.0) * rules.cash()).round() as i32
 }
 
 pub const BADGES: [&str; 8] = ["None", "Bronze", "Silver", "Gold", "Diamond", "Sapphire", "Emerald", "Ruby"];
@@ -557,7 +557,7 @@ impl Game {
         Some(g)
     }
 
-    /// Call after changing `tune.cash_multiplier` or `tune.skill_points`; other fields apply on their own.
+    /// Call after changing the `tune.cash_*` fields or `tune.skill_points`; other fields apply on their own.
     pub fn apply_tuning(&mut self) {
         let cash = grant(self.budget_civs, &self.tune, &self.rules);
         self.cash += cash - self.granted_cash;
@@ -804,9 +804,8 @@ impl Game {
     fn update_specials(&mut self) {
         let mut arming = Vec::new();
         for s in &mut self.specials {
-            // 100% of the footprint.
             let pts = Self::outline(&self.map.buildings[s.building].poly);
-            let enclosed = |z: &Zone| pts.iter().all(|&q| point_in(&z.poly, q));
+            let enclosed = |z: &Zone| Self::enclosed(pts.iter().filter(|&&q| point_in(&z.poly, q)).count(), pts.len());
             let was = s.active;
             s.active = !s.destroyed && (s.ability == Ability::Explosive || s.ability.roof() || self.zones.iter().any(|z| z.closed && !z.breached && enclosed(z)));
             // Its zone has just been broken into.
@@ -830,7 +829,7 @@ impl Game {
         }
         let pts = Self::outline(&self.map.buildings[s.building].poly);
         let most = |breached| Self::covered(&pts, self.zones.iter().filter(|z| z.closed && z.breached == breached).map(|z| &z.poly[..])).iter().filter(|&&x| x).count();
-        Some(if most(false) == pts.len() || most(true) == pts.len() {
+        Some(if Self::enclosed(most(false), pts.len()) || Self::enclosed(most(true), pts.len()) {
             "Off: its safe zone is breached".into()
         } else if most(false) > 0 {
             format!("Off: {}% is outside the zone", Self::percent_out(most(false), pts.len()))
@@ -855,6 +854,11 @@ impl Game {
             .map(|z| pts.iter().map(|&q| point_in(z, q)).collect::<Vec<bool>>())
             .max_by_key(|m| m.iter().filter(|&&x| x).count())
             .unwrap_or_else(|| vec![false; pts.len()])
+    }
+
+    /// Less than 5% of the outline sticking out still counts as inside.
+    pub fn enclosed(inside: usize, all: usize) -> bool {
+        (all - inside) * 20 < all
     }
 
     pub fn percent_out(inside: usize, all: usize) -> usize {
@@ -1902,11 +1906,9 @@ impl Game {
         self.units = units;
         self.delay_ships();
         self.clear_outbreaks();
-        let first = self.stage == 1;
         let full = (self.tune.outbreak_size as f32 * self.rules.horde()).round();
-        let size = if first { (full * FIRST_STAGE_HORDE).ceil() as u32 } else { full as u32 };
-        for (k, o) in self.outbreaks.clone().into_iter().enumerate() {
-            let wait = if first { k.min(2) as f32 * FIRST_STAGE_GAP } else { 0.0 };
+        let size = if self.stage == 1 { (full * FIRST_STAGE_HORDE).ceil() as u32 } else { full as u32 };
+        for o in self.outbreaks.clone() {
             let mut made = 0;
             // The search widens, so walling in a ring only pushes the outbreak outwards.
             for i in 0..20_000 {
@@ -1917,11 +1919,7 @@ impl Game {
                 let q = p(o.x + self.rng.range(-r, r), o.y + self.rng.range(-r, r));
                 let c = self.cell(q);
                 if self.walkable(c) && self.inside[c] == 0 {
-                    if wait > 0.0 {
-                        self.rising.push((wait, q));
-                    } else {
-                        self.spawn_zombie(q);
-                    }
+                    self.spawn_zombie(q);
                     made += 1;
                 }
             }
@@ -3504,7 +3502,7 @@ pub(crate) mod tests {
 
     #[test]
     fn money_and_refunds() {
-        assert_eq!(starting_cash(8142), 3111);
+        assert_eq!(starting_cash(8142, &Tuning::default()), 1855);
         let mut g = Game::new(test_map(), 500, 1);
         let start = g.cash;
         g.add_wall(square(90.0, 90.0, 60.0), true).unwrap();
@@ -3964,7 +3962,7 @@ mod special_tests {
         g.place(Kind::Turret, p(115.0, 115.0)).unwrap();
         assert_eq!(g.units[1].paid, 72);
         g.refund_all();
-        assert_eq!(g.cash, starting_cash(1));
+        assert_eq!(g.cash, starting_cash(1, &g.tune));
     }
 
     #[test]
@@ -4596,7 +4594,7 @@ mod stage_and_tuning_tests {
         let next = g.next_stage().unwrap();
         assert_eq!((next.stage, next.zones.len(), next.gates.len(), next.units.len(), next.max_zones()), (2, 1, 1, 1, MAX_ZONES + 1));
         assert!(next.civs.len() > 200 && next.next_stage().is_none());
-        assert_eq!(next.cash, g.cash + starting_cash(next.initial_civs));
+        assert_eq!(next.cash, g.cash + starting_cash(next.initial_civs, &next.tune));
         let mut all = next.clone();
         all.refund_all();
         assert!(all.cash > next.cash && all.zones.is_empty());
@@ -4934,16 +4932,18 @@ mod behaviour_tests {
     }
 
     #[test]
-    fn stage_one_hordes_come_one_after_another() {
+    fn all_hordes_appear_at_once() {
         let mut g = quiet();
         g.outbreaks = vec![p(100.0, 100.0), p(100.0, 500.0), p(200.0, 300.0)];
         g.start();
         let horde = (g.tune.outbreak_size as f32 * FIRST_STAGE_HORDE).ceil() as usize;
-        assert_eq!((g.zombies.len(), g.rising.len()), (horde, 2 * horde));
-        run(&mut g, 5.1);
-        assert_eq!(g.rising.len(), horde);
-        run(&mut g, 5.0);
-        assert!(g.rising.is_empty());
+        assert_eq!((g.zombies.len(), g.rising.len()), (3 * horde, 0));
+    }
+
+    #[test]
+    fn less_than_five_percent_outside_is_enclosed() {
+        assert!(Game::enclosed(96, 100) && !Game::enclosed(95, 100) && Game::enclosed(8, 8) && !Game::enclosed(7, 8));
+        assert_eq!(starting_cash(28_000, &Tuning::default()), 2753);
     }
 
     #[test]

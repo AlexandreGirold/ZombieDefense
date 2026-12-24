@@ -72,6 +72,9 @@ const KNOBS: &[Knob] = &[
     ("Die out after quiet (s)", 10.0, 10.0, 600.0, |t| Value::Real(&mut t.die_out_wait)),
     ("Mosh pits from stage", 1.0, 1.0, 20.0, |t| Value::Whole(&mut t.mosh_from_stage)),
     ("Cash multiplier", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.cash_multiplier)),
+    ("Stage cash: base", 100.0, 0.0, 20000.0, |t| Value::Whole(&mut t.cash_base)),
+    ("Stage cash: for the crowd", 250.0, 0.0, 50000.0, |t| Value::Whole(&mut t.cash_crowd)),
+    ("Stage cash: half of it at (people)", 1000.0, 1000.0, 200000.0, |t| Value::Whole(&mut t.cash_half)),
     ("Extra skill points", 1.0, 0.0, 99.0, |t| Value::Whole(&mut t.skill_points)),
     ("Garrison damage", 1.0, 0.0, 100.0, |t| Value::Real(&mut t.weapons[Kind::Garrison as usize].damage)),
     ("Sniper damage", 5.0, 0.0, 1000.0, |t| Value::Real(&mut t.weapons[Kind::Sniper as usize].damage)),
@@ -700,7 +703,7 @@ pub(crate) fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
     draw_text(s, x, y, size, color);
 }
 
-fn width(s: &str, size: f32) -> f32 {
+pub fn width(s: &str, size: f32) -> f32 {
     measure_text(s, None, size as u16, 1.0).width
 }
 
