@@ -640,6 +640,7 @@ fn ghost(app: &App) {
                 Card::Cure => view::circle(cam, at, radius, 2.0, WHITE),
                 Card::Rally => view::circle(cam, at, 200.0, 2.0, GOLD),
                 Card::CallToArms => view::circle(cam, at, CALL_RADIUS, 2.0, SKYBLUE),
+                Card::SeekDestroy => view::circle(cam, at, 15.0, 2.0, GOLD),
                 Card::Vehicle(_) => view::circle(cam, at, 10.0, 2.0, GOLD),
                 Card::Airstrike => {
                     let from = app.drag.unwrap_or(at);

@@ -196,7 +196,7 @@ impl Game {
     /// Shift+Q: the next behaviour for one vehicle, or for all of them.
     pub fn cycle_stance(&mut self, only: Option<usize>) {
         for (i, v) in self.vehicles.iter_mut().enumerate() {
-            if only.map_or(true, |o| o == i) {
+            if only.map_or(true, |o| o == i) && v.kind != VKind::Gunship {
                 v.stance = match v.stance {
                     Stance::Guard => Stance::Patrol,
                     Stance::Patrol => Stance::Pursue,
@@ -424,8 +424,8 @@ impl Game {
                 VKind::Battleship => (t.ship_shell_speed, 1, 10.0),
                 _ => (t.tank_shell_speed, 1, 0.0),
             };
-            // The gunship looks under its circle, the others around themselves.
-            let around = if k == VKind::Gunship { v.goal } else { v.pos };
+            // The gunship only sees its own circle, the others look around themselves.
+            let around = if k == VKind::Gunship { v.post } else { v.pos };
             let Some(aimed) = self.area_target(around, min, max, k == VKind::Tank) else {
                 v.cooldown = 0.5;
                 return;
@@ -539,7 +539,8 @@ impl Game {
                     }
                 } else if v.think <= 0.0 {
                     v.think = 1.0;
-                    v.goal = self.hunting_ground(v);
+                    // The gunship's circle stays put until the player moves it.
+                    v.goal = if k == VKind::Gunship { v.post } else { self.hunting_ground(v) };
                 }
                 if k == VKind::Tank && v.ammo == 0 && v.rearm <= 0.0 {
                     v.rearm = s.rearm;
@@ -609,6 +610,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::sim::tests::test_map;
+    use crate::sim::Kind;
 
     /// Planning done, battle running, zombies standing still so only the vehicle does anything.
     fn field(cards: &[Card], civs: usize) -> Game {
@@ -679,6 +681,95 @@ mod tests {
             run(&mut g, 20.0);
             assert!(g.kills >= 10, "{}: {} kills", k.name(), g.kills);
         }
+    }
+
+    #[test]
+    fn the_tank_cannon_has_a_30_m_blind_spot() {
+        let mut g = field(&[Card::Vehicle(VKind::Tank)], 0);
+        horde(&mut g, p(75.0, 450.0), 5);
+        g.use_card(Card::Vehicle(VKind::Tank), p(60.0, 450.0), p(0.0, 0.0)).unwrap();
+        g.tune.crush_radius = 0.0;
+        run(&mut g, 10.0);
+        assert!(g.blasts.is_empty() && g.kills == 0, "too close to shell");
+    }
+
+    #[test]
+    fn the_gunship_only_fires_into_its_circle() {
+        let mut g = field(&[Card::Vehicle(VKind::Gunship)], 0);
+        horde(&mut g, p(560.0, 450.0), 10);
+        g.use_card(Card::Vehicle(VKind::Gunship), p(60.0, 450.0), p(0.0, 0.0)).unwrap();
+        g.cycle_stance(None);
+        run(&mut g, 20.0);
+        assert_eq!(g.kills, 0, "500 m from the post");
+        g.order_vehicle(0, p(400.0, 450.0));
+        run(&mut g, 20.0);
+        assert!(g.kills > 0);
+    }
+
+    #[test]
+    fn the_gunship_leaves_after_60_s_for_30_s() {
+        let mut g = field(&[Card::Vehicle(VKind::Gunship)], 0);
+        horde(&mut g, p(500.0, 100.0), 1);
+        g.use_card(Card::Vehicle(VKind::Gunship), p(60.0, 450.0), p(0.0, 0.0)).unwrap();
+        run(&mut g, 59.0);
+        assert!(g.rearming(VKind::Gunship).is_none());
+        run(&mut g, 20.0);
+        assert!(g.vehicles[0].away > 0.0 && g.vehicles[0].away <= 30.0);
+        run(&mut g, 31.0);
+        assert!(g.vehicles[0].away <= 0.0);
+    }
+
+    #[test]
+    fn an_empty_apc_drives_to_a_zone_and_rearms_in_10_s() {
+        let mut g = Game::new(test_map(), 0, 3);
+        g.sp = 10;
+        g.buy(Card::Vehicle(VKind::Apc)).unwrap();
+        g.cash = 100_000;
+        g.add_wall(vec![p(20.0, 400.0), p(120.0, 400.0), p(120.0, 500.0), p(20.0, 500.0)], true).unwrap();
+        g.add_gate(p(120.0, 450.0)).unwrap();
+        g.outbreaks.clear();
+        g.start();
+        horde(&mut g, p(560.0, 100.0), 1);
+        g.use_card(Card::Vehicle(VKind::Apc), p(200.0, 450.0), p(0.0, 0.0)).unwrap();
+        g.vehicles[0].ammo = 0;
+        run(&mut g, 4.0);
+        assert!(g.vehicles[0].pos.x < 155.0 && g.vehicles[0].ammo == 0, "back at the wall, still loading");
+        run(&mut g, 10.0);
+        assert_eq!(g.vehicles[0].ammo, g.tune.vehicles[VKind::Apc as usize].ammo);
+    }
+
+    #[test]
+    fn officers_in_gas_neither_walk_nor_shoot() {
+        for (row, lasts) in [(Kind::GasMortar as usize, 6.0), (Kind::ChemMine as usize, 8.0), (crate::tuning::GAS_BOMB, 60.0)] {
+            let mut g = field(&[Card::Paratroopers], 0);
+            assert_eq!(g.tune.weapons[row].lasts, lasts);
+            horde(&mut g, p(200.0, 450.0), 5);
+            g.pursue = true;
+            g.use_card(Card::Paratroopers, p(100.0, 450.0), p(0.0, 0.0)).unwrap();
+            g.hazards.push(Hazard { at: p(100.0, 450.0), radius: 60.0, left: lasts, effect: Effect::Gas(lasts) });
+            let spots = |g: &Game| g.officers.iter().map(|o| (o.pos.x, o.pos.y)).collect::<Vec<_>>();
+            let before = spots(&g);
+            run(&mut g, lasts - 0.5);
+            assert!(spots(&g) == before && g.zombies.iter().all(|z| z.damage == 0.0));
+            run(&mut g, 6.0);
+            assert!(spots(&g) != before);
+        }
+    }
+
+    #[test]
+    fn seek_and_destroy_turns_a_garrison_into_police() {
+        let mut g = Game::new(test_map(), 0, 3);
+        g.sp = 10;
+        g.cash = 10_000;
+        g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+        g.buy(Card::SeekDestroy).unwrap();
+        g.outbreaks.clear();
+        g.start();
+        assert!(g.use_card(Card::SeekDestroy, p(400.0, 400.0), p(0.0, 0.0)).is_err());
+        g.use_card(Card::SeekDestroy, p(115.0, 115.0), p(0.0, 0.0)).unwrap();
+        assert!(g.units[0].dead);
+        assert_eq!(g.officers.len(), 10);
+        assert!(g.officers.iter().all(|o| g.hunts(o.station) && g.walkable(g.cell(o.pos))));
     }
 
     #[test]

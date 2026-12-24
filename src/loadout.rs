@@ -117,6 +117,10 @@ pub const CLUSTER_RADIUS: f32 = 100.0;
 pub const CALL_RADIUS: f32 = 150.0;
 /// `Officer::station` of an armed civilian.
 pub const MILITIA: u16 = u16::MAX;
+/// `Officer::station` of a garrison crew sent out by Seek & Destroy.
+pub const SEEK: u16 = u16::MAX - 1;
+/// Officers that come out, by the garrison's level.
+const SEEK_OFFICERS: [u32; 4] = [10, 30, 60, 120];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Card {
@@ -131,11 +135,12 @@ pub enum Card {
     Cure,
     Rally,
     CallToArms,
+    SeekDestroy,
 }
 
 impl Card {
     /// Shop order: troops and vehicles first.
-    pub const ALL: [Card; 17] = [
+    pub const ALL: [Card; 18] = [
         Card::Paratroopers,
         Card::Vehicle(VKind::Helicopter),
         Card::Vehicle(VKind::Apc),
@@ -153,6 +158,7 @@ impl Card {
         Card::Cure,
         Card::Rally,
         Card::CallToArms,
+        Card::SeekDestroy,
     ];
 
     pub fn index(self) -> usize {
@@ -172,6 +178,7 @@ impl Card {
             Card::Cure => "The Cure",
             Card::Rally => "Rally",
             Card::CallToArms => "Call to Arms",
+            Card::SeekDestroy => "Seek & Destroy",
         }
     }
 
@@ -194,6 +201,7 @@ impl Card {
             Card::Cure => "10 s cloud, turns zombies to ash",
             Card::Rally => "guns in 200 m fire 50% faster for 10 s",
             Card::CallToArms => "arms 5% of people in 150 m",
+            Card::SeekDestroy => "a garrison leaves its roof to hunt",
         }
     }
 
@@ -394,6 +402,7 @@ impl Game {
             // shortcut: flat 40,000 building damage; SPEC has it falling to 800 at the edge.
             Card::Nuke => self.blasts.push(Blast { hits_safe_zones: true, heavy: true, structure: 40_000.0, ..blast(at, w.reload) }),
             Card::Rally => self.rallies.push((at, 10.0)),
+            Card::SeekDestroy => self.seek_and_destroy(at)?,
             Card::CallToArms => {
                 if self.arm_civilians(at, CALL_RADIUS, 0.05) == 0 {
                     return Err("Nobody there to arm");
@@ -401,6 +410,29 @@ impl Game {
             }
         }
         self.used[card.index()] += 1;
+        Ok(())
+    }
+
+    /// The crew of the garrison at `at` takes to the streets for good.
+    fn seek_and_destroy(&mut self, at: P) -> Result<(), &'static str> {
+        let building = self.building_under(at);
+        let i = (self.units.iter())
+            .position(|u| u.kind == super::Kind::Garrison && !u.dead && (building.is_some() && u.building == building || u.pos.dist(at) <= 15.0))
+            .ok_or("Click a garrison")?;
+        let (from, want) = (self.units[i].pos, SEEK_OFFICERS[self.units[i].level]);
+        // The closest open ground: the building itself is not walkable.
+        let door = (0..60)
+            .flat_map(|r| (0..16).map(move |a| (r as f32 * CELL, a as f32 * TAU / 16.0)))
+            .map(|(r, a)| self.clamp(p(from.x + r * a.cos(), from.y + r * a.sin())))
+            .find(|&q| self.walkable(self.cell(q)))
+            .ok_or("No way out of that building")?;
+        for _ in 0..want {
+            let q = p(door.x + self.rng.range(-8.0, 8.0), door.y + self.rng.range(-8.0, 8.0));
+            let pos = if self.walkable(self.cell(q)) { q } else { door };
+            let cooldown = 0.5 + self.rng.f();
+            self.officers.push(Officer { pos, cooldown, dead: false, station: SEEK, medic_used: false });
+        }
+        self.units[i].dead = true;
         Ok(())
     }
 
@@ -413,6 +445,7 @@ impl Game {
         // A field towards the horde, for paratroopers who go after it.
         if self.tick % 20 == 13 && self.officers.iter().any(|o| self.hunts(o.station)) {
             let mut field = std::mem::take(&mut self.to_horde);
+            field.resize(self.gw * self.gh, UNREACHED); // empty until first needed
             let sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.walkable(c)).collect();
             self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.walkable(b));
             self.to_horde = field;
@@ -424,6 +457,7 @@ impl Game {
         match station {
             0 => self.pursue,
             MILITIA => false,
+            SEEK => true,
             n => self.specials[n as usize - 1].pursue,
         }
     }
