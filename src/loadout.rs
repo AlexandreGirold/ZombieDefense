@@ -127,6 +127,39 @@ pub const MAX_LEVEL: u8 = 9;
 const RALLY_RADIUS: f32 = 200.0;
 pub const CLUSTER_RADIUS: f32 = 100.0;
 pub const CALL_RADIUS: f32 = 150.0;
+/// Seconds from the order until the plane is over the start of the line.
+pub const PARA_ARRIVAL: f32 = 8.0;
+const PLANE_SPEED: f32 = 80.0;
+/// Seconds under the parachute.
+const FALL: f32 = 2.0;
+
+/// A plane on its way to drop officers along a line.
+#[derive(Clone)]
+pub struct Drop {
+    from: P,
+    /// Unit vector along the line.
+    pub dir: P,
+    age: f32,
+    arrive: f32,
+    /// How far back the plane starts, off the map.
+    entry: f32,
+    /// Where each officer lands and when, soonest first.
+    spots: Vec<(P, f32)>,
+    landed: usize,
+}
+
+impl Drop {
+    pub fn plane(&self) -> P {
+        let d = if self.age < self.arrive { -self.entry * (1.0 - self.age / self.arrive) } else { (self.age - self.arrive) * PLANE_SPEED };
+        p(self.from.x + self.dir.x * d, self.from.y + self.dir.y * d)
+    }
+
+    /// Officers still in the air: where they land, and how far they have left to fall (1 to 0).
+    pub fn chutes(&self) -> impl Iterator<Item = (P, f32)> + '_ {
+        self.spots[self.landed..].iter().map(|&(at, land)| (at, (land - self.age) / FALL)).filter(|c| c.1 <= 1.0)
+    }
+}
+
 /// `Officer::station` of an armed civilian.
 pub const MILITIA: u16 = u16::MAX;
 /// `Officer::station` of a garrison crew sent out by Seek & Destroy.
@@ -281,7 +314,7 @@ impl Game {
     }
 
     /// How much of a card's waiting time is left with Quick Deploy.
-    pub(super) fn quick(&self) -> f32 {
+    pub fn quick(&self) -> f32 {
         if self.has(Perk::QuickDeploy) { 0.67 } else { 1.0 }
     }
 
@@ -375,25 +408,7 @@ impl Game {
         let queued = self.blasts.len();
         match card {
             Card::Vehicle(k) => self.deploy(k, at)?,
-            Card::Paratroopers => {
-                if !self.walkable(self.cell(at)) {
-                    return Err("Drop them on open ground");
-                }
-                let want = self.tune.para_officers;
-                let spread = 12.0 * (want as f32 / 20.0).sqrt();
-                let mut dropped = 0;
-                for _ in 0..want * 10 {
-                    if dropped == want {
-                        break;
-                    }
-                    let q = p(at.x + self.rng.range(-spread, spread), at.y + self.rng.range(-spread, spread));
-                    if self.walkable(self.cell(q)) {
-                        let cooldown = (3.0 + self.rng.f()) * self.quick();
-                        self.officers.push(Officer { pos: q, cooldown, dead: false, station: 0, medic_used: false });
-                        dropped += 1;
-                    }
-                }
-            }
+            Card::Paratroopers => self.call_drop(at, to)?,
             Card::Airstrike => {
                 let (dx, dy) = (to.x - at.x, to.y - at.y);
                 let len = (dx * dx + dy * dy).sqrt().max(1.0);
@@ -431,6 +446,60 @@ impl Game {
         Ok(())
     }
 
+    /// Send a plane along `from` to `to`; a plain click gives a short line.
+    fn call_drop(&mut self, from: P, to: P) -> Result<(), &'static str> {
+        let (from, to) = if from.dist(to) < 5.0 { (p(from.x - 30.0, from.y), p(from.x + 30.0, from.y)) } else { (from, to) };
+        let len = from.dist(to);
+        let dir = p((to.x - from.x) / len, (to.y - from.y) / len);
+        let arrive = PARA_ARRIVAL * self.quick();
+        let want = self.tune.para_officers;
+        let mut spots = Vec::new();
+        for i in 0..want {
+            let along = len * (i as f32 + 0.5) / want as f32;
+            let q = p(from.x + dir.x * along + self.rng.range(-6.0, 6.0), from.y + dir.y * along + self.rng.range(-6.0, 6.0));
+            // Never on water or a roof: the closest open ground instead.
+            let ground = (0..40)
+                .flat_map(|r| (0..16).map(move |a| (r as f32 * CELL, a as f32 * TAU / 16.0)))
+                .map(|(r, a)| self.clamp(p(q.x + r * a.cos(), q.y + r * a.sin())))
+                .find(|&g| self.walkable(self.cell(g)));
+            if let Some(g) = ground {
+                spots.push((g, arrive + along / PLANE_SPEED + FALL));
+            }
+        }
+        if spots.is_empty() {
+            return Err("Drop them on open ground");
+        }
+        // Back along the line until clear of the map.
+        let mut entry = 150.0;
+        while self.on_map(p(from.x - dir.x * (entry - 150.0), from.y - dir.y * (entry - 150.0))) {
+            entry += 50.0;
+        }
+        self.drops.push(Drop { from, dir, age: 0.0, arrive, entry, spots, landed: 0 });
+        Ok(())
+    }
+
+    fn on_map(&self, q: P) -> bool {
+        q.x >= 0.0 && q.y >= 0.0 && q.x < self.map.w && q.y < self.map.h
+    }
+
+    fn run_drops(&mut self) {
+        let mut drops = std::mem::take(&mut self.drops);
+        for d in &mut drops {
+            d.age += DT;
+            while d.spots.get(d.landed).is_some_and(|s| s.1 <= d.age) {
+                let cooldown = (1.0 + self.rng.f()) * self.quick();
+                self.officers.push(Officer { pos: d.spots[d.landed].0, cooldown, dead: false, station: 0, medic_used: false });
+                d.landed += 1;
+            }
+        }
+        drops.retain(|d| {
+            let q = d.plane();
+            let gone = d.age > d.arrive && !self.on_map(p(q.x - d.dir.x * 150.0, q.y - d.dir.y * 150.0));
+            d.landed < d.spots.len() || !gone
+        });
+        self.drops = drops;
+    }
+
     /// The crew of the garrison at `at` takes to the streets for good.
     fn seek_and_destroy(&mut self, at: P) -> Result<(), &'static str> {
         let building = self.building_under(at);
@@ -456,6 +525,7 @@ impl Game {
 
     /// Rallies and roaming paratroopers.
     pub(super) fn run_cards(&mut self) {
+        self.run_drops();
         self.rallies.retain_mut(|r| {
             r.1 -= DT;
             r.1 > 0.0
@@ -631,6 +701,28 @@ mod tests {
             g.use_card(Card::Vehicle(VKind::Helicopter), at, at).unwrap();
             assert_eq!(g.uses_left(Card::Paratroopers), left);
         }
-        assert_eq!((g.officers.len(), g.vehicles.len()), (40, 2));
+        assert_eq!((g.drops.len(), g.vehicles.len()), (2, 2));
+    }
+
+    #[test]
+    fn paratroopers_fly_in_and_land_along_the_line() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 3);
+        g.tune.die_out_count = 0;
+        g.sp = 10;
+        g.buy(Card::Paratroopers).unwrap();
+        g.outbreaks.clear();
+        g.start();
+        // Across the river, which runs from x 280 to 320.
+        g.use_card(Card::Paratroopers, p(200.0, 200.0), p(400.0, 200.0)).unwrap();
+        assert!(!g.on_map(g.drops[0].plane()), "comes from off the map");
+        step(&mut g, (PARA_ARRIVAL / DT) as usize - 2);
+        assert!(g.officers.is_empty());
+        step(&mut g, (8.0 / DT) as usize);
+        assert_eq!(g.officers.len(), 20);
+        assert!(g.officers.iter().all(|o| g.walkable(g.cell(o.pos))), "open ground only");
+        let (lo, hi) = g.officers.iter().fold((f32::MAX, 0.0f32), |a, o| (a.0.min(o.pos.x), a.1.max(o.pos.x)));
+        assert!(lo < 220.0 && hi > 380.0, "spread along the line: {lo} to {hi}");
+        step(&mut g, (20.0 / DT) as usize);
+        assert!(g.drops.is_empty());
     }
 }

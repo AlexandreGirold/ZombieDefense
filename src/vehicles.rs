@@ -724,6 +724,7 @@ mod tests {
         assert!(g.use_card(Card::Airstrike, at, at).is_err());
         assert!(g.buy(Card::Airstrike).is_err(), "no shopping in battle");
         g.use_card(Card::Paratroopers, at, at).unwrap();
+        run(&mut g, 15.0);
         assert_eq!(g.officers.len(), 20);
         g.use_card(Card::Paratroopers, at, at).unwrap();
         assert!(g.use_card(Card::Paratroopers, at, at).is_err(), "two levels, two drops");
@@ -802,7 +803,8 @@ mod tests {
             assert_eq!(g.tune.weapons[row].lasts, lasts);
             horde(&mut g, p(200.0, 450.0), 5);
             g.pursue = true;
-            g.use_card(Card::Paratroopers, p(100.0, 450.0), p(0.0, 0.0)).unwrap();
+            // Already on the ground: the drop itself is tested with the cards.
+            g.officers = (0..20).map(|i| Officer { pos: p(100.0 + i as f32, 450.0), cooldown: 1.0, dead: false, station: 0, medic_used: false }).collect();
             g.hazards.push(Hazard { at: p(100.0, 450.0), radius: 60.0, left: lasts, effect: Effect::Gas(lasts) });
             let spots = |g: &Game| g.officers.iter().map(|o| (o.pos.x, o.pos.y)).collect::<Vec<_>>();
             let before = spots(&g);

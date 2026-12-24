@@ -332,6 +332,7 @@ pub struct Game {
     pub pursue: bool,
     to_horde: Vec<u32>,
     pub rallies: Vec<(P, f32)>,
+    pub drops: Vec<loadout::Drop>,
     pub time: f32,
     pub tick: u64,
     pub initial_civs: usize,
@@ -607,6 +608,7 @@ impl Game {
             pursue: false,
             to_horde: Vec::new(),
             rallies: Vec::new(),
+            drops: Vec::new(),
             time: 0.0,
             tick: 0,
             initial_civs: civs,
@@ -3768,7 +3770,7 @@ mod height_tests {
 
 #[path = "loadout.rs"]
 mod loadout;
-pub use loadout::{starting_sp, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
+pub use loadout::{starting_sp, PARA_ARRIVAL, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
 
 #[path = "vehicles.rs"]
 mod vehicles;
