@@ -1,5 +1,7 @@
 # Zombie Defense: full brief
 
+> **Owner request (2026-12-24):** gates are big and easy to see, and each is upgraded on its own, only when the player presses Upgrade (click the gate, or the F tool). Upgrading a zone's walls leaves its gates as they are. Gate health by level 1-4 is the wall's: 1,200 / 3,600 / 7,200 / 14,400 a cell. Upgrades cost $50, $100, $200 (our numbers). The opening is still 9 m wide.
+
 > **Owner request (2026-12-24):** calm civilians not under Broadcast, a corridor or a hold just stroll (also during planning, on screen only) and run when zombies come; those within 60 m of a gate walk to it. A corridor or hold follower keeps the order until arriving or panicking. When a zone is breached, its people run by its gates or holes to the nearest intact zone, a few the wrong way.
 >
 > **Owner decision (2026-12-24):** a red circle marks a breached stretch of wall, and any gate or wall section at 25% health or less (a tuning value), one circle per damaged stretch.

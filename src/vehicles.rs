@@ -220,7 +220,8 @@ impl Game {
     fn ship_price(&self, at: P, n: usize) -> i32 {
         let cost = self.stats(VKind::Battleship).cost as f32 + self.tune.battleship_step * n as f32;
         let off = if self.coverage_by(Ability::Budget, at) > 0 { 0.8 } else { 1.0 };
-        (cost * off).round() as i32
+        let extra = if self.rules.has(super::Mutator::Recharging) { 1.4 } else { 1.0 };
+        (cost * off * extra).round() as i32
     }
 
     /// Walls moved: charge or return the discount, as for units.
@@ -511,7 +512,9 @@ impl Game {
                 let at = p(aimed.x + self.rng.range(-1.0, 1.0) * scatter, aimed.y + self.rng.range(-1.0, 1.0) * scatter);
                 // A salvo leaves one missile after another.
                 let flight = v.pos.dist(at) / speed.max(1.0) + 0.1 * n as f32;
-                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy: false, structure: if ship { s.damage } else { 0.0 }, effect: Effect::Damage, unit: None, from: Some((v.pos, flight)) });
+                // Ultra Hardcore: the gunship no longer spares walls.
+                let heavy = k == VKind::Gunship && self.ultra();
+                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy, structure: if ship || heavy { s.damage } else { 0.0 }, effect: Effect::Damage, unit: None, from: Some((v.pos, flight)) });
             }
             if k != VKind::Gunship {
                 v.ammo -= 1;
@@ -534,6 +537,9 @@ impl Game {
             let damage = if k == VKind::Helicopter { s.damage } else { self.vs_shield(&z, s.damage) };
             self.zombies[t].damage += damage;
             self.fx.push(Fx::Shot(v.pos, z.pos));
+            if k == VKind::Helicopter && self.ultra() {
+                self.kill_friends(z.pos, 3.0);
+            }
         }
     }
 
@@ -824,7 +830,7 @@ mod tests {
             g.pursue = true;
             // Already on the ground: the drop itself is tested with the cards.
             g.officers = (0..20).map(|i| Officer { pos: p(100.0 + i as f32, 450.0), cooldown: 1.0, dead: false, station: 0, medic_used: false }).collect();
-            g.hazards.push(Hazard { at: p(100.0, 450.0), radius: 60.0, left: lasts, effect: Effect::Gas(lasts) });
+            g.hazards.push(Hazard { wild: false, at: p(100.0, 450.0), radius: 60.0, left: lasts, effect: Effect::Gas(lasts) });
             let spots = |g: &Game| g.officers.iter().map(|o| (o.pos.x, o.pos.y)).collect::<Vec<_>>();
             let before = spots(&g);
             run(&mut g, lasts - 0.5);

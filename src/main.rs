@@ -20,7 +20,7 @@ mod view;
 use keys::{Act, Keys};
 use macroquad::prelude::*;
 use map::{p, Ability, Map, P};
-use sim::{Card, Deploy, Item, Game, Kind, Order, Phase, DT, GATE_COST};
+use sim::{Card, Deploy, Item, Game, Kind, Mode, Order, Phase, Rules, DT, GATE_COST};
 use view::{Cam, Effect, Trail};
 
 const PARIS: &str = include_str!("../maps/paris.map");
@@ -83,6 +83,9 @@ pub enum Action {
     /// Unit panel: upgrade or refund this unit.
     LevelUp(usize),
     SellUnit(usize),
+    /// Gate panel: upgrade or refund this gate.
+    LevelGate(usize),
+    SellGate(usize),
     /// Units list: select this unit and look at it.
     Look(usize),
     /// Volume up or down a step.
@@ -112,6 +115,8 @@ pub enum Sel {
     Special(usize),
     /// Index into `Game::units`.
     Unit(usize),
+    /// Index into `Game::gates`.
+    Gate(usize),
 }
 
 pub struct App {
@@ -160,6 +165,8 @@ pub struct App {
     pub sound: sound::Sounds,
     pub keys_page: Option<KeysPage>,
     pub progress: progress::Progress,
+    /// Mode and mutators the next city is started with.
+    pub rules: Rules,
     /// The city screen is open.
     pub cities: Option<city_ui::CityPage>,
     /// Keys pressed this frame.
@@ -323,6 +330,7 @@ impl App {
             sound: sound::Sounds::new(),
             keys_page: None,
             progress: progress::Progress::load(),
+            rules: Rules::default(),
             cities: None,
             pressed: Vec::new(),
             loadout: false,
@@ -418,6 +426,19 @@ impl App {
                     self.say(r);
                 }
             }
+            Action::LevelGate(i) => {
+                if i < self.game.gates.len() {
+                    let r = self.game.upgrade_gate(i);
+                    self.say(r);
+                }
+            }
+            Action::SellGate(i) => {
+                if i < self.game.gates.len() {
+                    let r = self.game.sell_gate(i);
+                    self.say(r);
+                    self.selected = None;
+                }
+            }
             Action::SellUnit(i) => {
                 if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
                     let r = self.game.refund(at);
@@ -444,6 +465,8 @@ impl App {
                     self.say(Err("Finish or cancel the zone first"));
                 } else if self.game.cash < 0 {
                     self.say(Err("Cash below $0"));
+                } else if let Some(why) = self.game.rule_block() {
+                    self.say(Err(why));
                 } else if let Some(warning) = self.game.ready_warning().filter(|_| self.warned != Some((self.game.zones.len(), self.game.gates.len()))) {
                     self.warned = Some((self.game.zones.len(), self.game.gates.len()));
                     self.say(Err(warning));
@@ -470,14 +493,20 @@ impl App {
                 let r = self.game.detonate_c4();
                 self.say(r);
             }
+            Action::Retry | Action::NewPlan if self.game.rules.mode.wipes() => {
+                self.snapshot = None;
+                self.restore(self.game.fresh_run());
+            }
             Action::Retry => {
-                if let Some(g) = self.snapshot.take() {
+                if let Some(mut g) = self.snapshot.take() {
+                    g.adapt(self.streak());
                     self.restore(g);
                 }
             }
             Action::NewPlan => {
                 self.snapshot = None;
-                self.restore(Game::new_stage(self.map.clone(), sim::civ_base(&self.map), SEED, self.game.stage));
+                let rules = Rules { streak: self.streak(), ..self.game.rules };
+                self.restore(Game::ruled(self.map.clone(), sim::civ_base(&self.map), SEED, self.game.stage, rules));
             }
             Action::NextStage => {
                 self.leaving = self.game.phase == Phase::Won && self.game.stage < self.game.stage_count();
@@ -563,6 +592,14 @@ impl App {
         }
         match act {
             Some(CityAct::Play(i, stage)) => self.play_city(i, stage),
+            Some(CityAct::Mode(m)) => {
+                if m.wipes() && !self.hardcore_open() {
+                    self.say(Err("Clear every stage of one city first"));
+                } else {
+                    self.rules.mode = m;
+                }
+            }
+            Some(CityAct::Mutator(m)) => self.rules.toggle(m),
             Some(CityAct::UnlockAll) => {
                 self.progress.unlock_all = !self.progress.unlock_all;
                 self.drop_locked_perks();
@@ -588,6 +625,11 @@ impl App {
         let (mouse, tune) = (self.mouse, self.game.tune.clone());
         let (keys, progress) = (self.keys.clone(), self.progress.clone());
         let (quality, auto) = (self.cam.quality, self.auto);
+        let mut rules = self.rules;
+        if rules.mode.wipes() && !self.hardcore_open() {
+            rules.mode = Mode::Normal;
+        }
+        let streak = self.progress.streak(MAPS[i].0);
         // The loaded clips come along, or the new city is silent.
         let sound = std::mem::replace(&mut self.sound, sound::Sounds::new());
         *self = App::new(map.clone(), false);
@@ -596,8 +638,19 @@ impl App {
         (self.keys, self.progress) = (keys, progress);
         self.mouse = mouse;
         self.game.tune = tune;
-        self.restore(Game::new_stage(map.clone(), sim::civ_base(&map), SEED, stage));
+        self.rules = rules;
+        // A Hardcore run starts at the beginning.
+        let stage = if rules.mode.wipes() { 1 } else { stage };
+        self.restore(Game::ruled(map.clone(), sim::civ_base(&map), SEED, stage, Rules { streak, ..rules }));
         self.open_city();
+    }
+
+    pub fn hardcore_open(&self) -> bool {
+        self.progress.unlock_all || MAPS.iter().any(|m| Map::parse(m.1).is_ok_and(|map| (1..=map.stages.len() + 1).all(|s| self.progress.best(m.0, s).is_some())))
+    }
+
+    fn streak(&self) -> i32 {
+        self.city_id().map_or(0, |c| self.progress.streak(c))
     }
 
     /// First look at a city.
@@ -608,8 +661,10 @@ impl App {
 
     /// Make one missing part of the next stage; false once all are there.
     fn prepare_next(&mut self) -> bool {
+        let streak = self.streak();
         match &mut self.next {
             None => {
+                self.game.rules.streak = streak;
                 let Some(game) = self.game.next_stage() else { return false };
                 self.next = Some(Next { game, raster: None, reveal: None });
             }
@@ -673,9 +728,14 @@ impl App {
         }
     }
 
-    fn record_win(&mut self) {
-        let Some(city) = self.city_id().filter(|_| self.game.phase == Phase::Won) else { return };
-        if self.progress.record(city, self.game.stage, self.game.saved_percent()) {
+    fn record_result(&mut self) {
+        let Some(city) = self.city_id().filter(|_| matches!(self.game.phase, Phase::Won | Phase::Lost)) else { return };
+        let (won, adaptive) = (self.game.phase == Phase::Won, self.game.rules.mode == Mode::Adaptive);
+        if adaptive {
+            self.progress.settle(city, won);
+        }
+        let new = won && self.progress.record_as(city, self.game.stage, self.game.rules.tag(), self.game.saved_percent());
+        if new || adaptive {
             let r = self.progress.save();
             self.say(r);
         }
@@ -767,7 +827,7 @@ impl App {
             });
             self.sim_time = macroquad::miniquad::date::now() - start;
             self.trail.alpha = self.accum / DT;
-            self.record_win();
+            self.record_result();
         }
         if !self.paused {
             self.effects.retain_mut(|e| {
