@@ -10,6 +10,9 @@ const SEARCH_CELLS: usize = 80_000;
 
 /// Battleship length and beam in metres, for placing and for the model.
 pub const HULL: (f32, f32) = (150.0, 18.0);
+const LAND: &str = "Hull touches land: needs 150 x 18 m of water";
+/// Never shown: the ship slides back in, or there is nothing to place.
+const OUT: &str = "out of the stage";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VKind {
@@ -121,13 +124,9 @@ impl Game {
 
     /// Buy a vehicle in battle (the caller takes the skill points).
     pub(super) fn deploy(&mut self, kind: VKind, at: P) -> Result<(), &'static str> {
-        let at = self.clamp(at);
-        let c = self.cell(at);
-        if !kind.flies() && !self.walkable(c) {
+        let at = if kind.flies() { self.into_stage(at) } else { self.onto_ground(self.clamp(at)) };
+        if !kind.flies() && !self.walkable(self.cell(at)) {
             return Err("Put it on open ground");
-        }
-        if !self.play[c] {
-            return Err("Outside this stage");
         }
         if kind.carries() && self.time < self.tune.transport_ready * self.quick() {
             return Err("Not ready yet");
@@ -166,7 +165,7 @@ impl Game {
                 blocked += 1;
             }
         }
-        let why = if bridge { "The hull would hit a bridge" } else if outside { "The hull would leave the stage" } else { "Hull touches land: needs 150 x 18 m of water" };
+        let why = if bridge { "The hull would hit a bridge" } else if outside { OUT } else { LAND };
         (blocked, why)
     }
 
@@ -187,10 +186,28 @@ impl Game {
     }
 
     /// Price and heading of a battleship at `at`: its whole hull must float.
+    /// A hull that would stick out of the stage slides back in to the nearest place it floats.
+    pub fn ship_spot(&self, at: P) -> P {
+        let grey = !self.play[self.cell(at)];
+        if !grey && self.ship_berth(at).1 != Some(OUT) {
+            return at;
+        }
+        let around = (1..=17).flat_map(|r| (0..r * 6).map(move |a| (r as f32 * 9.0, a as f32 * std::f32::consts::TAU / (r * 6) as f32)));
+        around
+            .map(|(r, a)| p(at.x + r * a.cos(), at.y + r * a.sin()))
+            .find(|&q| q.x >= 0.0 && q.y >= 0.0 && self.play[self.cell(q)] && self.terrain[self.cell(q)] == Terrain::Water && self.ship_berth(q).1.is_none())
+            .unwrap_or(at)
+    }
+
     pub fn quote_ship(&self, at: P) -> Result<(i32, f32), &'static str> {
+        let at = self.ship_spot(at);
         let (heading, why) = self.ship_berth(at);
         if let Some(why) = why {
-            return Err(why);
+            return Err(match why {
+                _ if !self.play[self.cell(at)] => "",
+                OUT => LAND,
+                why => why,
+            });
         }
         let ships = self.vehicles.iter().filter(|v| v.kind == VKind::Battleship);
         if ships.clone().any(|v| v.pos.dist(at) < 40.0) {
@@ -225,6 +242,7 @@ impl Game {
     pub fn place_ship(&mut self, at: P) -> Result<(), &'static str> {
         self.planning()?;
         let (cost, heading) = self.quote_ship(at)?;
+        let at = self.ship_spot(at);
         self.pay(cost)?;
         let mut v = Vehicle::new(VKind::Battleship, at, self.stats(VKind::Battleship).ammo);
         (v.heading, v.paid) = (heading, cost);
@@ -240,7 +258,7 @@ impl Game {
 
     /// Send a vehicle somewhere: GUARD and PATROL centre on that point from now on.
     pub fn order_vehicle(&mut self, i: usize, to: P) {
-        let to = self.clamp(to);
+        let to = self.into_stage(to);
         if let Some(v) = self.vehicles.get_mut(i).filter(|v| v.kind != VKind::Battleship) {
             (v.post, v.goal, v.think) = (to, to, 1.0);
             if v.stance == Stance::Pursue {
@@ -915,7 +933,7 @@ mod tests {
         assert!(g.quote_ship(p(240.0, 250.0)).is_ok());
         // Centre afloat, side or end not.
         assert!(g.quote_ship(p(213.0, 250.0)).is_err(), "into the bank");
-        assert!(g.quote_ship(p(240.0, 40.0)).is_err(), "off the map");
+        assert!(g.quote_ship(p(240.0, 40.0)).is_ok() && g.ship_spot(p(240.0, 40.0)).y > 70.0, "slides back onto the map");
         assert_eq!(g.quote_ship(p(240.0, 400.0)), Err("The hull would hit a bridge"));
         assert!(g.aground(p(240.0, 150.0), std::f32::consts::FRAC_PI_2).0 > 0, "a thin pier between the sides");
         assert!(g.place_ship(p(213.0, 250.0)).is_err() && g.vehicles.is_empty());
@@ -928,6 +946,7 @@ mod tests {
         let mut berths = 0;
         for at in (0..g.terrain.len()).filter(|&c| g.terrain[c] == Terrain::Water).step_by(97).map(|c| g.center(c)) {
             let Ok((_, heading)) = g.quote_ship(at) else { continue };
+            let at = g.ship_spot(at);
             berths += 1;
             let (s, c) = heading.sin_cos();
             for i in 0..=300 {

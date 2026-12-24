@@ -8,6 +8,8 @@ pub enum Terrain {
     Building,
     Water,
     Bridge,
+    /// A fallen building: blocks the way but not a shot.
+    Rubble,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
