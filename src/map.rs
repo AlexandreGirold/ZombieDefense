@@ -1,0 +1,164 @@
+//! Map file loading and rasterisation. Format: see tools/import_osm.
+
+pub const CELL: f32 = 3.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Terrain {
+    Ground,
+    Building,
+    Water,
+    Bridge,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct P {
+    pub x: f32,
+    pub y: f32,
+}
+
+pub fn p(x: f32, y: f32) -> P {
+    P { x, y }
+}
+
+impl P {
+    pub fn dist(self, o: P) -> f32 {
+        ((self.x - o.x).powi(2) + (self.y - o.y).powi(2)).sqrt()
+    }
+}
+
+#[derive(Clone)]
+pub struct Building {
+    pub height: f32,
+    pub poly: Vec<P>,
+    pub center: P,
+    pub area: f32,
+}
+
+#[derive(Clone)]
+pub struct Line {
+    pub width: f32,
+    pub pts: Vec<P>,
+}
+
+#[derive(Clone, Default)]
+pub struct Map {
+    pub name: String,
+    pub w: f32,
+    pub h: f32,
+    pub water: Vec<Vec<P>>,
+    pub land: Vec<Vec<P>>,
+    pub parks: Vec<Vec<P>>,
+    pub buildings: Vec<Building>,
+    pub roads: Vec<Line>,
+    pub bridges: Vec<Line>,
+}
+
+pub fn area(poly: &[P]) -> f32 {
+    let mut a = 0.0;
+    for i in 0..poly.len() {
+        let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+        a += p.x * q.y - q.x * p.y;
+    }
+    (a * 0.5).abs()
+}
+
+impl Map {
+    pub fn parse(text: &str) -> Result<Map, String> {
+        let mut m = Map::default();
+        let mut lines = text.lines();
+        if lines.next() != Some("zmap 1") {
+            return Err("not a zmap 1 file".into());
+        }
+        for (i, line) in lines.enumerate() {
+            let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let bad = || format!("bad line {}", i + 2);
+            if tag == "name" {
+                m.name = rest.to_string();
+                continue;
+            }
+            if tag.is_empty() {
+                continue;
+            }
+            let mut v: Vec<f32> = rest.split_ascii_whitespace().map(|s| s.parse().map_err(|_| bad())).collect::<Result<_, _>>()?;
+            if v.iter().any(|x| !x.is_finite()) {
+                return Err(bad());
+            }
+            if tag == "size" {
+                if v.len() != 2 || !v.iter().all(|x| (50.0..=15000.0).contains(x)) {
+                    return Err(bad());
+                }
+                (m.w, m.h) = (v[0], v[1]);
+                continue;
+            }
+            let lead = if matches!(tag, "B" | "R" | "G") && !v.is_empty() { Some(v.remove(0)) } else { None };
+            let pts: Vec<P> = v.chunks_exact(2).map(|c| p(c[0], c[1])).collect();
+            match (tag, lead) {
+                ("W", _) => m.water.push(pts),
+                ("L", _) => m.land.push(pts),
+                ("P", _) => m.parks.push(pts),
+                ("B", Some(height)) if pts.len() >= 3 => {
+                    let n = pts.len() as f32;
+                    let center = p(pts.iter().map(|q| q.x).sum::<f32>() / n, pts.iter().map(|q| q.y).sum::<f32>() / n);
+                    let area = area(&pts);
+                    m.buildings.push(Building { height, poly: pts, center, area });
+                }
+                ("R", Some(width)) => m.roads.push(Line { width, pts }),
+                ("G", Some(width)) => m.bridges.push(Line { width, pts }),
+                _ => return Err(bad()),
+            }
+        }
+        if m.w == 0.0 {
+            return Err("missing size".into());
+        }
+        Ok(m)
+    }
+}
+
+/// Calls `f(x, y)` for every pixel of a `w`×`h` raster whose centre is inside the polygon.
+pub fn fill_poly(poly: &[P], scale: f32, w: usize, h: usize, mut f: impl FnMut(usize, usize)) {
+    if poly.len() < 3 {
+        return;
+    }
+    let ymin = poly.iter().map(|q| q.y).fold(f32::MAX, f32::min) * scale;
+    let ymax = poly.iter().map(|q| q.y).fold(f32::MIN, f32::max) * scale;
+    let mut xs = Vec::new();
+    for y in (ymin.max(0.0) as usize)..(ymax.max(0.0).ceil() as usize).min(h) {
+        let cy = (y as f32 + 0.5) / scale;
+        xs.clear();
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.y <= cy) != (b.y <= cy) {
+                xs.push((a.x + (cy - a.y) / (b.y - a.y) * (b.x - a.x)) * scale);
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        for s in xs.chunks_exact(2) {
+            for x in ((s[0] - 0.5).ceil().max(0.0) as usize)..((s[1] - 0.5).ceil().max(0.0) as usize).min(w) {
+                f(x, y);
+            }
+        }
+    }
+}
+
+/// Calls `f(x, y)` for every pixel within `width / 2` of the polyline.
+pub fn fill_line(pts: &[P], width: f32, scale: f32, w: usize, h: usize, mut f: impl FnMut(usize, usize)) {
+    let r = (width * 0.5 * scale).max(0.75);
+    for s in pts.windows(2) {
+        let (ax, ay, bx, by) = (s[0].x * scale, s[0].y * scale, s[1].x * scale, s[1].y * scale);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        let x0 = (ax.min(bx) - r).max(0.0) as usize;
+        let x1 = ((ax.max(bx) + r).max(0.0) as usize + 1).min(w);
+        let y0 = (ay.min(by) - r).max(0.0) as usize;
+        let y1 = ((ay.max(by) + r).max(0.0) as usize + 1).min(h);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (px, py) = (x as f32 + 0.5 - ax, y as f32 + 0.5 - ay);
+                let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
+                if (px - t * dx).powi(2) + (py - t * dy).powi(2) <= r * r {
+                    f(x, y);
+                }
+            }
+        }
+    }
+}

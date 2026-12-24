@@ -1,0 +1,664 @@
+//! OSM extract -> zombiedefense .map (zmap 1).
+//!
+//!   cargo run --release -- INPUT.osm.pbf "Name" OUTPUT.map
+//!
+//! Getting a .pbf for another city: download a ready-made city extract from
+//! https://download.bbbike.org/osm/bbbike/ (or draw your own rectangle at https://extract.bbbike.org/,
+//! format "Protocolbuffer PBF"). Regional files from https://download.geofabrik.de/ can be cut down with
+//!   osmium extract -b west,south,east,north region.osm.pbf -o city.osm.pbf
+//! Keep it to a few km across; the whole bounding box of the file becomes the map.
+
+use osmpbf::{BlobDecode, BlobReader, Element, ElementReader, RelMemberType};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+type Pt = (f64, f64); // metres, x east, y NORTH (flipped on output)
+type Tags = HashMap<String, String>;
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+struct Way {
+    refs: Vec<i64>,
+    tags: Tags,
+}
+
+struct Relation {
+    id: i64,
+    tags: Tags,
+    members: Vec<(i64, bool)>, // (way id, is inner)
+}
+
+#[derive(Default)]
+struct Osm {
+    nodes: HashMap<i64, (f64, f64)>, // lat, lon
+    ways: BTreeMap<i64, Way>,
+    relations: Vec<Relation>,
+}
+
+fn tags<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Tags {
+    it.map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+fn load(path: &str) -> Res<Osm> {
+    let mut osm = Osm::default();
+    ElementReader::from_path(path)?.for_each(|e| match e {
+        Element::Node(n) => {
+            osm.nodes.insert(n.id(), (n.lat(), n.lon()));
+        }
+        Element::DenseNode(n) => {
+            osm.nodes.insert(n.id(), (n.lat(), n.lon()));
+        }
+        Element::Way(w) => {
+            osm.ways.insert(
+                w.id(),
+                Way {
+                    refs: w.refs().collect(),
+                    tags: tags(w.tags()),
+                },
+            );
+        }
+        Element::Relation(r) => {
+            let t = tags(r.tags());
+            if t.get("type").is_some_and(|v| v == "multipolygon") {
+                let members = r
+                    .members()
+                    .filter(|m| m.member_type == RelMemberType::Way)
+                    .map(|m| (m.member_id, m.role().is_ok_and(|role| role == "inner")))
+                    .collect();
+                osm.relations.push(Relation {
+                    id: r.id(),
+                    tags: t,
+                    members,
+                });
+            }
+        }
+    })?;
+    Ok(osm)
+}
+
+/// south, west, north, east: from the file header, else the dense area of the nodes.
+fn data_bbox(path: &str, osm: &Osm) -> Res<[f64; 4]> {
+    for blob in BlobReader::from_path(path)? {
+        if let BlobDecode::OsmHeader(h) = blob?.decode()? {
+            if let Some(b) = h.bbox() {
+                return Ok([b.bottom, b.left, b.top, b.right]);
+            }
+            break;
+        }
+    }
+    let mut lat: Vec<f64> = osm.nodes.values().map(|n| n.0).collect();
+    let mut lon: Vec<f64> = osm.nodes.values().map(|n| n.1).collect();
+    if lat.is_empty() {
+        return Err("no nodes in input".into());
+    }
+    lat.sort_by(f64::total_cmp);
+    lon.sort_by(f64::total_cmp);
+    let k = lat.len() / 200; // drop stray far-away nodes
+    let last = lat.len() - 1 - k;
+    Ok([lat[k], lon[k], lat[last], lon[last]])
+}
+
+/// Joins node-id chains end to end. Coastline is directed, so it must not be reversed.
+fn stitch(parts: Vec<Vec<i64>>, reverse: bool) -> Vec<Vec<i64>> {
+    let mut ends: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.len() > 1) {
+        ends.entry(p[0]).or_default().push(i);
+        if reverse {
+            ends.entry(p[p.len() - 1]).or_default().push(i);
+        }
+    }
+    let mut used = vec![false; parts.len()];
+    // Directed chains must start at a head (nothing leads into it), else they get cut in two.
+    let tails: HashSet<i64> = parts.iter().filter_map(|p| p.last().copied()).collect();
+    let mut order: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].len() > 1).collect();
+    if !reverse {
+        order.sort_by_key(|&i| tails.contains(&parts[i][0]));
+    }
+    let mut out = Vec::new();
+    for i in order {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut chain = parts[i].clone();
+        while chain[0] != chain[chain.len() - 1] {
+            let end = chain[chain.len() - 1];
+            let Some(&j) = ends.get(&end).and_then(|v| v.iter().find(|&&j| !used[j])) else {
+                if reverse && chain[0] != end {
+                    // try growing from the other end once
+                    let start = chain[0];
+                    if ends
+                        .get(&start)
+                        .is_some_and(|v| v.iter().any(|&j| !used[j]))
+                    {
+                        chain.reverse();
+                        continue;
+                    }
+                }
+                break;
+            };
+            used[j] = true;
+            if parts[j][0] == end {
+                chain.extend_from_slice(&parts[j][1..]);
+            } else {
+                chain.extend(parts[j].iter().rev().skip(1));
+            }
+        }
+        out.push(chain);
+    }
+    out
+}
+
+/// Twice the signed area; positive = counter-clockwise (y north).
+fn area2(p: &[Pt]) -> f64 {
+    (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum()
+}
+
+/// Sutherland-Hodgman against the map rectangle.
+fn clip_poly(mut p: Vec<Pt>, w: f64, h: f64) -> Vec<Pt> {
+    for (x_axis, limit, sign) in [
+        (true, 0.0, 1.0),
+        (true, w, -1.0),
+        (false, 0.0, 1.0),
+        (false, h, -1.0),
+    ] {
+        let dist = |q: Pt| (if x_axis { q.0 } else { q.1 } - limit) * sign;
+        let mut out = Vec::new();
+        for i in 0..p.len() {
+            let (a, b) = (p[(i + p.len() - 1) % p.len()], p[i]);
+            let (da, db) = (dist(a), dist(b));
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da / (da - db);
+                out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+            if db >= 0.0 {
+                out.push(b);
+            }
+        }
+        p = out;
+    }
+    p
+}
+
+/// Liang-Barsky; the pieces of a polyline that lie inside the map.
+fn clip_line(line: &[Pt], w: f64, h: f64) -> Vec<Vec<Pt>> {
+    let mut pieces = Vec::new();
+    let mut cur: Vec<Pt> = Vec::new();
+    for s in line.windows(2) {
+        let (a, b) = (s[0], s[1]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+        for (p, q) in [(-dx, a.0), (dx, w - a.0), (-dy, a.1), (dy, h - a.1)] {
+            if p == 0.0 {
+                if q < 0.0 {
+                    t1 = -1.0;
+                }
+            } else if p < 0.0 {
+                t0 = t0.max(q / p);
+            } else {
+                t1 = t1.min(q / p);
+            }
+        }
+        if t0 <= t1 {
+            let start = (a.0 + dx * t0, a.1 + dy * t0);
+            if cur
+                .last()
+                .is_some_and(|&l| (l.0 - start.0).hypot(l.1 - start.1) > 1e-6)
+            {
+                pieces.push(std::mem::take(&mut cur));
+            }
+            if cur.is_empty() {
+                cur.push(start);
+            }
+            cur.push((a.0 + dx * t1, a.1 + dy * t1));
+        }
+        if t1 < 1.0 && !cur.is_empty() {
+            pieces.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        pieces.push(cur);
+    }
+    pieces
+}
+
+fn nearest_edge(p: Pt, w: f64, h: f64) -> Pt {
+    [
+        (p.0, (0.0, p.1)),
+        (w - p.0, (w, p.1)),
+        (p.1, (p.0, 0.0)),
+        (h - p.1, (p.0, h)),
+    ]
+    .into_iter()
+    .min_by(|a, b| a.0.total_cmp(&b.0))
+    .unwrap()
+    .1
+}
+
+/// Position clockwise along the map border, 0..4 from the top-left corner.
+fn border_t(p: Pt, w: f64, h: f64) -> f64 {
+    [
+        ((p.1 - h).abs(), p.0 / w),
+        ((p.0 - w).abs(), 1.0 + (h - p.1) / h),
+        (p.1.abs(), 2.0 + (w - p.0) / w),
+        (p.0.abs(), 3.0 + p.1 / h),
+    ]
+    .into_iter()
+    .min_by(|a, b| a.0.total_cmp(&b.0))
+    .unwrap()
+    .1
+}
+
+fn corners(w: f64, h: f64) -> [(f64, Pt); 4] {
+    [
+        (0.0, (0.0, h)),
+        (1.0, (w, h)),
+        (2.0, (w, 0.0)),
+        (3.0, (0.0, 0.0)),
+    ]
+}
+
+/// Extracts cut at their bbox drop the nodes outside it, leaving gaps (None) in ways.
+/// Splits a way at the gaps; `closed` ways are rotated first so a run does not get cut at the seam.
+fn runs(mut pts: Vec<Option<Pt>>, closed: bool) -> Vec<Vec<Pt>> {
+    if closed {
+        if let Some(gap) = pts.iter().position(Option::is_none) {
+            pts.pop();
+            pts.rotate_left(gap);
+        }
+    }
+    pts.split(Option::is_none)
+        .filter(|r| !r.is_empty())
+        .map(|r| r.iter().flatten().copied().collect())
+        .collect()
+}
+
+/// Polygon outline with gaps: leave the map at the nearest edge, follow the border, come back.
+/// shortcut: takes the shorter way round, wrong if a shape wraps more than half the border.
+fn ring(pts: Vec<Option<Pt>>, w: f64, h: f64) -> Vec<Pt> {
+    if pts.iter().all(Option::is_some) {
+        return pts.into_iter().flatten().collect();
+    }
+    let parts = runs(pts, true);
+    let mut out = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        out.extend_from_slice(part);
+        let a = nearest_edge(part[part.len() - 1], w, h);
+        let b = nearest_edge(parts[(i + 1) % parts.len()][0], w, h);
+        let (from, to) = (border_t(a, w, h), border_t(b, w, h));
+        let clockwise = (to - from).rem_euclid(4.0) <= 2.0;
+        let ahead = |t: f64| {
+            if clockwise {
+                (t - from).rem_euclid(4.0)
+            } else {
+                (from - t).rem_euclid(4.0)
+            }
+        };
+        let mut passed: Vec<_> = corners(w, h)
+            .into_iter()
+            .filter(|c| ahead(c.0) > 0.0 && ahead(c.0) < ahead(to))
+            .collect();
+        passed.sort_by(|x, y| ahead(x.0).total_cmp(&ahead(y.0)));
+        out.push(a);
+        out.extend(passed.iter().map(|c| c.1));
+        out.push(b);
+    }
+    out
+}
+
+/// Coastline chains (water on the right of the way direction) -> (water polygons, island polygons).
+/// `closed` marks rings, whose last point repeats the first.
+fn coast_polys(chains: Vec<(Vec<Pt>, bool)>, w: f64, h: f64) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
+    let inside = |p: Pt| p.0 >= 0.0 && p.0 <= w && p.1 >= 0.0 && p.1 <= h;
+    let (mut water, mut land, mut segs) = (Vec::new(), Vec::new(), Vec::new());
+    for (mut pts, closed) in chains {
+        if closed {
+            pts.pop();
+            match pts.iter().position(|&p| !inside(p)) {
+                None => {
+                    if area2(&pts) > 0.0 {
+                        land.push(pts)
+                    } else {
+                        water.push(pts)
+                    }
+                    continue;
+                }
+                Some(out) => {
+                    pts.rotate_left(out);
+                    pts.push(pts[0]);
+                }
+            }
+        } else {
+            // broken coastline: run dangling ends out to the nearest edge
+            if inside(pts[0]) {
+                pts.insert(0, nearest_edge(pts[0], w, h));
+            }
+            if inside(pts[pts.len() - 1]) {
+                pts.push(nearest_edge(pts[pts.len() - 1], w, h));
+            }
+        }
+        segs.extend(clip_line(&pts, w, h).into_iter().filter(|s| s.len() > 1));
+    }
+
+    let corners = corners(w, h);
+    let mut used = vec![false; segs.len()];
+    for first in 0..segs.len() {
+        if used[first] {
+            continue;
+        }
+        let mut poly: Vec<Pt> = Vec::new();
+        let mut i = first;
+        while !used[i] {
+            used[i] = true;
+            poly.extend_from_slice(&segs[i]);
+            let end = border_t(*segs[i].last().unwrap(), w, h);
+            let ahead = |t: f64| (t - end).rem_euclid(4.0);
+            // walk clockwise (water on the right) to the next place a coastline enters
+            i = (0..segs.len())
+                .filter(|&j| !used[j] || j == first)
+                .min_by(|&a, &b| {
+                    ahead(border_t(segs[a][0], w, h)).total_cmp(&ahead(border_t(segs[b][0], w, h)))
+                })
+                .unwrap();
+            let gap = ahead(border_t(segs[i][0], w, h));
+            let mut passed: Vec<_> = corners
+                .iter()
+                .filter(|c| ahead(c.0) > 0.0 && ahead(c.0) < gap)
+                .collect();
+            passed.sort_by(|a, b| ahead(a.0).total_cmp(&ahead(b.0)));
+            poly.extend(passed.iter().map(|c| c.1));
+        }
+        water.push(poly);
+    }
+    if !land.is_empty() && water.is_empty() {
+        water.push(corners.iter().map(|c| c.1).collect()); // only islands: everything else is sea
+    }
+    (water, land)
+}
+
+fn tag<'a>(t: &'a Tags, k: &str) -> &'a str {
+    t.get(k).map_or("", String::as_str)
+}
+
+fn road_width(highway: &str) -> f64 {
+    match highway.trim_end_matches("_link") {
+        "motorway" => 14.0,
+        "trunk" => 12.0,
+        "primary" => 11.0,
+        "secondary" => 9.0,
+        "tertiary" => 8.0,
+        "residential" | "unclassified" | "living_street" | "pedestrian" => 6.0,
+        "service" => 4.0,
+        "cycleway" => 2.5,
+        "footway" | "steps" => 2.0,
+        "path" => 1.5,
+        _ => 3.0,
+    }
+}
+
+fn building_height(t: &Tags, id: i64) -> f64 {
+    for (key, scale) in [("height", 1.0), ("building:levels", 3.0)] {
+        let v = tag(t, key).trim_start();
+        let num: String = v
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if let Ok(n) = num.parse::<f64>() {
+            if n > 0.0 && n * scale < 500.0 {
+                return n * scale;
+            }
+        }
+    }
+    9.0 + (id.unsigned_abs() % 10 * 7 % 10) as f64
+}
+
+/// 'W' water, 'B' building, 'P' green, or nothing.
+fn area_kind(t: &Tags) -> Option<char> {
+    let underground = tag(t, "location") == "underground" || tag(t, "layer").starts_with('-');
+    if tag(t, "natural") == "water"
+        || tag(t, "waterway") == "riverbank"
+        || matches!(tag(t, "landuse"), "reservoir" | "basin")
+    {
+        (!underground && matches!(tag(t, "tunnel"), "" | "no")).then_some('W')
+    } else if !matches!(tag(t, "building"), "" | "no") {
+        (!underground).then_some('B')
+    } else if matches!(
+        tag(t, "leisure"),
+        "park" | "garden" | "pitch" | "playground"
+    ) || matches!(
+        tag(t, "landuse"),
+        "grass" | "forest" | "meadow" | "recreation_ground" | "village_green" | "cemetery"
+    ) || matches!(tag(t, "natural"), "wood" | "scrub" | "heath" | "grassland")
+    {
+        Some('P')
+    } else {
+        None
+    }
+}
+
+/// Formats one output line; None if too little is left after rounding.
+fn item(prefix: String, pts: &[Pt], h: f64, line: bool) -> Option<String> {
+    let r = |v: f64| (v * 10.0).round() / 10.0 + 0.0; // + 0.0 turns -0 into 0
+    let mut txt: Vec<String> = pts
+        .iter()
+        .map(|p| format!("{} {}", r(p.0), r(h - p.1)))
+        .collect();
+    txt.dedup();
+    if !line && txt.len() > 1 && txt[0] == txt[txt.len() - 1] {
+        txt.pop();
+    }
+    (txt.len() >= if line { 2 } else { 3 }).then(|| format!("{prefix} {}", txt.join(" ")))
+}
+
+fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
+    let ky = 111_320.0;
+    let kx = ky * ((s + n) / 2.0).to_radians().cos();
+    let (w, h) = ((e - west) * kx, (n - s) * ky);
+    let xy = |refs: &[i64]| -> Vec<Option<Pt>> {
+        refs.iter()
+            .map(|id| {
+                osm.nodes
+                    .get(id)
+                    .map(|&(lat, lon)| ((lon - west) * kx, (lat - s) * ky))
+            })
+            .collect()
+    };
+    // output lines by kind, in draw order
+    let mut out: [(char, Vec<String>); 6] = ['W', 'L', 'P', 'B', 'R', 'G'].map(|k| (k, Vec::new()));
+    let mut push = |kind: char, line: Option<String>| {
+        out.iter_mut().find(|o| o.0 == kind).unwrap().1.extend(line)
+    };
+    let polygon = |prefix: String, pts: Vec<Pt>| item(prefix, &clip_poly(pts, w, h), h, false);
+    let outline = |prefix: String, refs: &[i64]| polygon(prefix, ring(xy(refs), w, h));
+    let prefix = |kind: char, t: &Tags, id: i64| match kind {
+        'B' => format!("B {}", building_height(t, id)),
+        k => k.to_string(),
+    };
+    let closed = |r: &[i64]| r.len() > 3 && r[0] == r[r.len() - 1];
+
+    let mut coast = Vec::new();
+    for (&id, way) in &osm.ways {
+        let t = &way.tags;
+        if tag(t, "natural") == "coastline" {
+            coast.push(way.refs.clone());
+        }
+        let hw = tag(t, "highway");
+        if !matches!(
+            hw,
+            "" | "proposed" | "construction" | "platform" | "corridor" | "elevator"
+        ) && matches!(tag(t, "tunnel"), "" | "no" | "building_passage")
+            && tag(t, "indoor") != "yes"
+        {
+            let kind = if matches!(tag(t, "bridge"), "" | "no") {
+                'R'
+            } else {
+                'G'
+            };
+            let pts = xy(&way.refs);
+            let last = pts.len().saturating_sub(1);
+            let (cut_start, cut_end) = (pts.first() == Some(&None), pts.get(last) == Some(&None));
+            let parts = runs(pts, false);
+            for (i, mut part) in parts.iter().cloned().enumerate() {
+                // carry a cut road on to the map edge, but only if the edge is close: no long made-up roads
+                let edge = |p: Pt| {
+                    Some(nearest_edge(p, w, h)).filter(|e| (e.0 - p.0).hypot(e.1 - p.1) < 50.0)
+                };
+                if i > 0 || cut_start {
+                    if let Some(e) = edge(part[0]) {
+                        part.insert(0, e);
+                    }
+                }
+                if i + 1 < parts.len() || cut_end {
+                    part.extend(edge(part[part.len() - 1]));
+                }
+                for piece in clip_line(&part, w, h) {
+                    push(
+                        kind,
+                        item(format!("{kind} {}", road_width(hw)), &piece, h, true),
+                    );
+                }
+            }
+        }
+        if let Some(kind) = area_kind(t) {
+            if closed(&way.refs) && !(!hw.is_empty() && tag(t, "area") != "yes") {
+                push(kind, outline(prefix(kind, t, id), &way.refs));
+            }
+        }
+    }
+    for rel in &osm.relations {
+        let Some(kind) = area_kind(&rel.tags) else {
+            continue;
+        };
+        // shortcut: building courtyards are filled in; keeping them needs holes in the map format
+        for inner in [false, true] {
+            if inner && kind != 'W' {
+                continue;
+            }
+            let parts = rel
+                .members
+                .iter()
+                .filter(|m| m.1 == inner)
+                .filter_map(|m| osm.ways.get(&m.0));
+            // rings left open by the extract's edge are closed with a straight line
+            for refs in stitch(parts.map(|p| p.refs.clone()).collect(), true) {
+                if inner {
+                    push('L', outline("L".into(), &refs));
+                } else {
+                    push(kind, outline(prefix(kind, &rel.tags, rel.id), &refs));
+                }
+            }
+        }
+    }
+
+    let mut chains = Vec::new();
+    for c in stitch(coast, false) {
+        let (pts, is_ring) = (xy(&c), c[0] == c[c.len() - 1]);
+        if pts.iter().all(Option::is_some) {
+            chains.push((pts.into_iter().flatten().collect(), is_ring));
+        } else {
+            chains.extend(
+                runs(pts, is_ring)
+                    .into_iter()
+                    .filter(|r| r.len() > 1)
+                    .map(|r| (r, false)),
+            );
+        }
+    }
+    let (water, land) = coast_polys(chains, w, h);
+    for p in water {
+        push('W', polygon("W".into(), p));
+    }
+    for p in land {
+        push('L', polygon("L".into(), p));
+    }
+
+    let r = |v: f64| (v * 10.0).round() / 10.0;
+    let mut text = format!("zmap 1\nname {name}\nsize {} {}\n", r(w), r(h));
+    for line in out.iter().flat_map(|o| &o.1) {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+fn main() -> Res<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [input, name, output] = args.as_slice() else {
+        return Err("usage: import_osm INPUT.osm.pbf \"Name\" OUTPUT.map".into());
+    };
+    let osm = load(input)?;
+    let bbox = data_bbox(input, &osm)?;
+    std::fs::write(
+        output,
+        convert(&osm, &name.replace(['\n', '\r'], " "), bbox),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sea(pts: &[Pt]) -> Vec<Pt> {
+        coast_polys(vec![(pts.to_vec(), false)], 10.0, 10.0)
+            .0
+            .remove(0)
+    }
+
+    #[test]
+    fn coastline_water_is_on_the_right() {
+        let south = sea(&[(-1.0, 5.0), (11.0, 5.0)]);
+        assert_eq!(area2(&south), -100.0);
+        assert!(south.iter().all(|p| p.1 <= 5.0));
+        let north = sea(&[(11.0, 5.0), (-1.0, 5.0)]);
+        assert!(north.iter().all(|p| p.1 >= 5.0));
+    }
+
+    #[test]
+    fn lone_island_is_surrounded_by_sea() {
+        let ring = vec![(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (2.0, 2.0)];
+        let (water, land) = coast_polys(vec![(ring, true)], 10.0, 10.0);
+        assert_eq!((land.len(), area2(&water[0]).abs()), (1, 200.0));
+    }
+
+    #[test]
+    fn gaps_follow_the_border() {
+        // corner lake: the two nodes outside the map are missing
+        let lake = ring(
+            vec![
+                Some((2.0, 9.0)),
+                Some((2.0, 7.0)),
+                Some((1.0, 7.0)),
+                None,
+                None,
+                Some((2.0, 9.0)),
+            ],
+            10.0,
+            10.0,
+        );
+        assert!(
+            lake.contains(&(0.0, 7.0))
+                && lake.contains(&(2.0, 10.0))
+                && lake.contains(&(0.0, 10.0))
+        );
+    }
+
+    #[test]
+    fn stitching_and_clipping() {
+        assert_eq!(
+            stitch(vec![vec![2, 3], vec![1, 2]], false),
+            vec![vec![1, 2, 3]]
+        );
+        assert_eq!(
+            stitch(vec![vec![1, 2], vec![3, 2], vec![3, 1]], true),
+            vec![vec![1, 2, 3, 1]]
+        );
+        assert_eq!(
+            clip_line(&[(-5.0, 5.0), (15.0, 5.0)], 10.0, 10.0),
+            vec![vec![(0.0, 5.0), (10.0, 5.0)]]
+        );
+    }
+}

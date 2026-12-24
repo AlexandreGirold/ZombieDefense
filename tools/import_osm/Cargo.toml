@@ -1,0 +1,9 @@
+[package]
+name = "import_osm"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+osmpbf = "0.3"
+
+[workspace]
