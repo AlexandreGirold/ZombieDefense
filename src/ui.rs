@@ -226,6 +226,14 @@ pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
     if let Some((i, _)) = icon {
         return Some(Sel::Unit(i));
     }
+    let reach = (view::gate_half(&app.cam) * app.cam.zoom).max(18.0);
+    let gate = (0..g.gates.len())
+        .map(|i| (i, app.cam.to_screen(g.gates[i].at).distance(s)))
+        .filter(|&(_, d)| d <= reach)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((i, _)) = gate {
+        return Some(Sel::Gate(i));
+    }
     let special = g.specials.iter().position(|x| {
         let b = &g.map.buildings[x.building];
         let roof: Vec<P> = b.poly.iter().map(|&q| view::lift(&app.cam, app.cam.to_screen(q), b.height)).map(|v| p(v.x, v.y)).collect();
@@ -342,6 +350,11 @@ fn top_units(g: &Game) -> Vec<usize> {
     list
 }
 
+fn gate_rect(app: &App) -> Rect {
+    let buttons = if app.game.phase == Phase::Planning { 58.0 } else { 0.0 };
+    Rect::new(screen_width() - 312.0, 162.0, 300.0, 99.0 + buttons)
+}
+
 fn list_shown(app: &App) -> bool {
     app.game.phase == Phase::Battle && app.selected.is_none() && !top_units(&app.game).is_empty()
 }
@@ -379,6 +392,22 @@ fn selection(app: &App) {
                 }
             }
         }
+        Some(Sel::Gate(i)) if i < g.gates.len() => {
+            view::circle(&app.cam, g.gates[i].at, view::gate_half(&app.cam) * 1.3, 2.0, SKYBLUE);
+            let q = gate_rect(app);
+            panel(q);
+            draw_rectangle_lines(q.x, q.y, q.w, q.h, 2.0, SKYBLUE);
+            let level = g.gates[i].level;
+            text(&format!("Gate  level {}", level + 1), q.x + 10.0, q.y + 24.0, 22.0, INK);
+            let (left, full) = g.gate_hp(i);
+            let next = g.gate_upgrade_cost(i).map_or("top level".into(), |_| format!("{:.0} health", Game::level_hp(level + 1)));
+            for (k, (label, value)) in [("Health", format!("{left:.0} / {full:.0}")), ("Next level", next), ("Value", format!("${}", g.gates[i].paid))].into_iter().enumerate() {
+                let y = q.y + 50.0 + k as f32 * 19.0;
+                text(label, q.x + 10.0, y, 17.0, DIM);
+                text(&value, q.x + 110.0, y, 17.0, INK);
+            }
+        }
+        Some(Sel::Gate(_)) => {}
         Some(Sel::Special(i)) => {
             let Some(s) = g.specials.get(i) else { return };
             let (r, gr, b) = s.ability.color();
@@ -517,6 +546,14 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(q.x + 10.0, q.y + q.h - 30.0, q.w - 20.0, 23.0, "Refund", format!("${}", u.paid), Action::SellUnit(i), false));
         }
     }
+    if let Some(Sel::Gate(i)) = app.selected {
+        if i < g.gates.len() && g.phase == Phase::Planning {
+            let q = gate_rect(app);
+            let up = g.gate_upgrade_cost(i).map_or("top level".into(), |c| format!("${c}"));
+            out.push(button(q.x + 10.0, q.y + q.h - 56.0, q.w - 20.0, 23.0, "Upgrade", up, Action::LevelGate(i), false));
+            out.push(button(q.x + 10.0, q.y + q.h - 30.0, q.w - 20.0, 23.0, "Refund", format!("${}", g.gates[i].paid), Action::SellGate(i), false));
+        }
+    }
     if list_shown(app) {
         for (n, i) in top_units(g).into_iter().enumerate() {
             let u = &g.units[i];
@@ -636,6 +673,7 @@ pub fn covers(app: &App, s: Vec2) -> bool {
         || app.game.phase == Phase::Planning && s.y > h - BOTTOM
         || matches!(app.selected, Some(Sel::Special(i)) if info_rect(app, i).contains(s))
         || matches!(app.selected, Some(Sel::Unit(i)) if unit_rect(app, i).contains(s))
+        || matches!(app.selected, Some(Sel::Gate(_)) if gate_rect(app).contains(s))
         || ticks_shown(app) && ticks_rect().contains(s)
         || buttons(app).iter().any(|b| b.rect.contains(s))
 }

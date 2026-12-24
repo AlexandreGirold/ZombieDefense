@@ -56,7 +56,7 @@ fn plan(g: &mut Game) -> Result<P, String> {
         let (a, b) = (poly[side], poly[(side + 1) % poly.len()]);
         let t = i as f32 / 10.0;
         let q = p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-        (g.terrain[g.cell(q)] == Terrain::Ground && g.add_gate(q).is_ok()).then(|| *g.gates.last().unwrap())
+        (g.terrain[g.cell(q)] == Terrain::Ground && g.add_gate(q).is_ok()).then(|| g.gates.last().unwrap().at)
     });
     if let Some(gate) = gate {
         // Evacuate the nearest crowd outside the walls.
