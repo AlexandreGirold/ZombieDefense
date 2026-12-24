@@ -1,5 +1,7 @@
 # Zombie Defense: full brief
 
+> **Owner decision (2026-12-24):** no co-op for now. Do not build or prepare for the 4-player co-op in Part 10.
+
 make it run on linux (mint) for now 
 
 Try to make it not to slow i am on a laptop without gpu (cpu amd ryzon 7400 with 16 gb of ram)
