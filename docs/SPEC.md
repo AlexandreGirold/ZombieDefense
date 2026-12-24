@@ -1,5 +1,7 @@
 # Zombie Defense: full brief
 
+> **Owner decision (2026-12-24):** no co-op for now. Do not build or prepare for the 4-player co-op in Part 10.
+
 make it run on linux (mint) for now 
 
 Try to make it not to slow i am on a laptop without gpu (cpu amd ryzon 7400 with 16 gb of ram)
@@ -233,7 +235,7 @@ Unassisted civilians lose the footrace: zombies sprint at **26 m/s (±12 m/s)**,
 
 * **Street-Graph Navigation & Aggro Priority:**
   1. **Exposed Targets First:** Base zombies (**26 m/s**) navigate streets, plazas, parks, and bridges while treating buildings and intact Safe Zone walls as solid obstacles. They lock onto nearby civilians, officers, or vehicles first, converting every bitten civilian into a new zombie.
-  * *Owner's change (2026-12-24):* the target order is people, then gates, then walls; how far zombies will go for a gate is a tuning value.
+  * *Owner's change (2026-12-24), replaces the order below:* zombies go for the closest human even when that person is inside a safe zone, attacking through a gate first, then a wall.
   2. **Shortest-Path Wall & Gate Assault:** When no exposed targets are reachable, zombies pathfind along the shortest street route to the nearest intact Safe Zone wall or gate. Up to **60 zombies within 16 m** push front-row biters to chew walls up to **4× faster**.
   3. **Mosh Pit Gravity Pulls:** Starting after Stage 1, every 15 seconds a **Mosh Pit** can spawn in open streets (at least **80 m** from any Safe Zone wall, max 4 active). It overrides normal pathfinding within **50 m**, pulling up to **150 zombies** into a glowing red ring for a **10-second countdown**.
   4. **Deterministic Spawn Shifting:** Zombie spawn clusters inside red outbreak rings are deterministically tied to your layout. Moving a wall corner, adding a gate, or placing a Garrison shifts spawn positions on restart (`R`).
