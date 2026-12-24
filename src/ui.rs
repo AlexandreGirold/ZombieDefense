@@ -348,15 +348,29 @@ fn list_shown(app: &App) -> bool {
 
 fn selection(app: &App) {
     let g = &app.game;
-    // A working Broadcast shows its reach; one that is partly walled in says why it is off.
-    for (i, s) in g.specials.iter().enumerate().filter(|(_, s)| s.ability == Ability::Broadcast) {
-        if s.active {
-            let (r, gr, b) = s.ability.color();
-            view::circle(&app.cam, s.pos, s.radius, 2.0, Color::from_rgba(r, gr, b, 150));
-        } else if let Some(why) = g.special_off(i).filter(|w| w.starts_with("Off")) {
-            let at = app.cam.to_screen(s.pos);
-            text(&format!("Broadcast {why}"), at.x - 120.0, at.y, 18.0, Color::new(1.0, 0.6, 0.4, 1.0));
+    // Special buildings that need a zone, live while one is drawn or a corner dragged.
+    let drawn = drawn_zone(app);
+    let mut zones: Vec<Vec<P>> = Vec::new();
+    for (z, zone) in g.zones.iter().enumerate().filter(|(_, z)| z.closed && !z.breached) {
+        let mut poly = zone.poly.clone();
+        if let Some((_, i)) = app.corner.filter(|c| c.0 == z) {
+            poly[i] = g.into_stage(app.cam.to_world(app.mouse));
         }
+        zones.push(poly);
+    }
+    zones.extend(drawn);
+    let zones: Vec<&[P]> = zones.iter().map(|z| &z[..]).collect();
+    for (i, at, out) in view::enclosure(&app.cam, g, &zones) {
+        let at = app.cam.to_screen(at);
+        let line = format!("{}: {out}% is outside the zone", g.specials[i].ability.name());
+        let wide = measure_text(&line, None, 18, 1.0).width;
+        panel(Rect::new(at.x - wide * 0.5 - 8.0, at.y - 18.0, wide + 16.0, 26.0));
+        text(&line, at.x - wide * 0.5, at.y, 18.0, Color::new(1.0, 0.6, 0.4, 1.0));
+    }
+    // A working Broadcast shows its reach.
+    for s in g.specials.iter().filter(|s| s.ability == Ability::Broadcast && s.active) {
+        let (r, gr, b) = s.ability.color();
+        view::circle(&app.cam, s.pos, s.radius, 2.0, Color::from_rgba(r, gr, b, 150));
     }
     match app.selected {
         Some(Sel::Unit(i)) => {
