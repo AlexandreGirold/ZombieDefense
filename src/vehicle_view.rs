@@ -5,6 +5,8 @@ use crate::sim::{Game, Stance, VKind};
 use crate::view::{self, Cam};
 use macroquad::prelude::*;
 
+const PLANE_ALT: f32 = 34.0;
+
 fn model(k: VKind) -> Model {
     match k {
         VKind::Helicopter => Model::Helicopter,
@@ -26,14 +28,12 @@ pub fn draw(fleet: &Fleet, cam: &Cam, g: &Game, selected: Option<usize>, time: f
         .flat_map(|air| there().filter(move |v| v.kind.flies() == air))
         .map(|v| (model(v.kind), Pose { at: v.pos, heading: v.heading, alt: if v.kind.flies() { 14.0 } else { 0.0 }, aim: v.aim, spin: time * 18.0 }))
         .collect();
-    // Stand-in until the transport plane model arrives.
-    let planes = g.drops.iter().map(|d| (Model::Gunship, Pose { at: d.plane(), heading: d.dir.y.atan2(d.dir.x), alt: 30.0, aim: None, spin: time * 18.0 }));
-    fleet.draw(cam, &list.into_iter().chain(planes).collect::<Vec<_>>());
-    for (at, fall) in g.drops.iter().flat_map(|d| d.chutes()) {
-        let s = cam.to_screen(at) - vec2(0.0, 6.0 + 30.0 * fall);
-        draw_circle(s.x, s.y, 4.0, WHITE);
-        draw_line(s.x, s.y, s.x, s.y + 8.0, 1.0, LIGHTGRAY);
-    }
+    // Canopies first, so the plane covers them.
+    let mut air: Vec<(Model, Pose)> = g.drops.iter().flat_map(|d| d.chutes()).enumerate()
+        .map(|(i, (at, fall))| (Model::Parachute, Pose { at, heading: i as f32 * 2.4, alt: PLANE_ALT * fall, aim: None, spin: 0.0 }))
+        .collect();
+    air.extend(g.drops.iter().map(|d| (Model::Transport, Pose { at: d.plane(), heading: d.dir.y.atan2(d.dir.x), alt: PLANE_ALT, aim: None, spin: 0.0 })));
+    fleet.draw(cam, &list.into_iter().chain(air).collect::<Vec<_>>());
     for (i, v) in g.vehicles.iter().enumerate() {
         if v.away > 0.0 {
             continue;

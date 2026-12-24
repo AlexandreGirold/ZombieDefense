@@ -131,7 +131,7 @@ pub const CALL_RADIUS: f32 = 150.0;
 pub const PARA_ARRIVAL: f32 = 8.0;
 const PLANE_SPEED: f32 = 80.0;
 /// Seconds under the parachute.
-const FALL: f32 = 2.0;
+const FALL: f32 = 4.0;
 
 /// A plane on its way to drop officers along a line.
 #[derive(Clone)]
@@ -482,12 +482,37 @@ impl Game {
         q.x >= 0.0 && q.y >= 0.0 && q.x < self.map.w && q.y < self.map.h
     }
 
+    /// A shot from under a canopy, at the zombie closest to where this one will land, so the spot gets cleared.
+    /// From above there is nothing in the way, and nothing can bite back.
+    fn shoot_from_the_air(&mut self, land: P) {
+        let mut best = None;
+        let mut best_d = f32::MAX;
+        self.zombies_near(land, self.tune.para_range, |i, d| {
+            if d < best_d && self.zombies[i].damage < self.max_hp(&self.zombies[i]) {
+                (best, best_d) = (Some(i), d);
+            }
+            true
+        });
+        if let Some(i) = best {
+            let z = self.zombies[i];
+            self.zombies[i].damage += self.vs_shield(&z, self.tune.para_damage);
+            self.fx.push(Fx::Shot(land, z.pos));
+        }
+    }
+
     fn run_drops(&mut self) {
         let mut drops = std::mem::take(&mut self.drops);
         for d in &mut drops {
             d.age += DT;
+            // Twice a second, like officers on the ground.
+            if self.tick % 10 == 0 {
+                for (land, _) in d.chutes() {
+                    self.shoot_from_the_air(land);
+                }
+            }
             while d.spots.get(d.landed).is_some_and(|s| s.1 <= d.age) {
-                let cooldown = (1.0 + self.rng.f()) * self.quick();
+                // Already aiming: they fire as soon as their feet are down.
+                let cooldown = 0.5 * self.rng.f();
                 self.officers.push(Officer { pos: d.spots[d.landed].0, cooldown, dead: false, station: 0, medic_used: false });
                 d.landed += 1;
             }
@@ -702,6 +727,23 @@ mod tests {
             assert_eq!(g.uses_left(Card::Paratroopers), left);
         }
         assert_eq!((g.drops.len(), g.vehicles.len()), (2, 2));
+    }
+
+    #[test]
+    fn paratroopers_clear_their_landing_spot() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 3);
+        g.tune.die_out_count = 0;
+        g.sp = 10;
+        g.buy(Card::Paratroopers).unwrap();
+        g.outbreaks.clear();
+        g.start();
+        // A packed crowd right under the drop, free to walk and bite.
+        for i in 0..150 {
+            g.spawn_zombie(p(120.0 + (i % 30) as f32 * 2.0, 440.0 + (i / 30) as f32 * 4.0));
+        }
+        g.use_card(Card::Paratroopers, p(120.0, 450.0), p(180.0, 450.0)).unwrap();
+        step(&mut g, (15.0 / DT) as usize);
+        assert!(g.officers.len() >= 15, "{} of 20 lived, {} zombies left", g.officers.len(), g.zombies.len());
     }
 
     #[test]

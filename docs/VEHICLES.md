@@ -41,3 +41,4 @@ control panel, second page.
   hunt the horde. The garrison is gone.
 - Paratroopers: click and drag a line (right click cancels). A plane flies in from off the map, is over the start
   after 8 s, and drops 20 officers spread along the line, on open ground only.
+  They shoot while they glide down (4 s) and cannot be bitten until their feet are on the ground.
