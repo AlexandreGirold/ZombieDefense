@@ -744,7 +744,7 @@ impl Game {
             g.add_landmarks();
         }
         let extra = if rules.has(Mutator::NoZones) { 1.25 } else { 1.0 };
-        g.sp_base = (starting_sp(g.initial_civs) as f32 * extra).round() as u32;
+        g.sp_base = (starting_sp(g.initial_civs) as f32 * extra).round() as u32 + (rules.veteran >= 1) as u32;
         g.sp = g.sp_base + g.tune.skill_points;
         g
     }
@@ -4508,6 +4508,8 @@ mod height_tests {
 #[path = "loadout.rs"]
 mod loadout;
 pub use loadout::{starting_sp, PARA_ARRIVAL, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
+#[cfg(test)]
+pub use loadout::default_slots;
 
 #[path = "vehicles.rs"]
 mod vehicles;

@@ -168,6 +168,8 @@ pub struct App {
     pub sound: sound::Sounds,
     pub keys_page: Option<KeysPage>,
     pub progress: progress::Progress,
+    /// What the last win opened, for the end screen.
+    pub news: Vec<&'static str>,
     /// Mode and mutators the next city is started with.
     pub rules: Rules,
     /// The city screen is open.
@@ -356,6 +358,7 @@ impl App {
             sound: sound::Sounds::new(),
             keys_page: None,
             progress: progress::Progress::load(),
+            news: Vec::new(),
             rules: Rules::default(),
             cities: None,
             pressed: Vec::new(),
@@ -539,7 +542,7 @@ impl App {
             }
             Action::NewPlan => {
                 self.snapshot = None;
-                let rules = Rules { streak: self.streak(), ..self.game.rules };
+                let rules = Rules { streak: self.streak(), veteran: self.progress.veteran(), ..self.game.rules };
                 self.restore(Game::ruled(self.map.clone(), sim::civ_base(&self.map), SEED, self.game.stage, rules));
             }
             Action::NextStage => {
@@ -634,13 +637,13 @@ impl App {
             Some(CityAct::Mutator(m)) => self.rules.toggle(m),
             Some(CityAct::UnlockAll) => {
                 self.progress.unlock_all = !self.progress.unlock_all;
-                self.drop_locked_perks();
+                self.drop_locked();
                 let r = self.progress.save();
                 self.say(r);
             }
             Some(CityAct::Reset) if confirmed => {
                 self.progress.reset();
-                self.drop_locked_perks();
+                self.drop_locked();
                 let r = self.progress.save();
                 self.say(r);
             }
@@ -661,7 +664,7 @@ impl App {
         let (mouse, tune) = (self.mouse, self.game.tune.clone());
         let (keys, progress) = (self.keys.clone(), self.progress.clone());
         let (quality, auto) = (self.cam.quality, self.auto);
-        let mut rules = self.rules;
+        let mut rules = Rules { veteran: self.progress.veteran(), ..self.rules };
         if rules.mode.wipes() && !self.hardcore_open() {
             rules.mode = Mode::Normal;
         }
@@ -701,6 +704,7 @@ impl App {
         match &mut self.next {
             None => {
                 self.game.rules.streak = streak;
+                self.game.rules.veteran = self.progress.veteran();
                 let Some(game) = self.game.next_stage() else { return false };
                 self.next = Some(Next { game, raster: None, reveal: None });
             }
@@ -752,14 +756,24 @@ impl App {
         }
     }
 
-    pub fn perk_open(&self, perk: sim::Perk) -> bool {
-        self.progress.unlocked(perk, |city| MAPS.iter().find(|m| m.0 == city).and_then(|m| Map::parse(m.1).ok()).map_or(1, |m| m.stages.len() + 1))
+    /// Whether the player has earned `item`. Two-player rounds have everything.
+    pub fn open(&self, item: sim::Item) -> bool {
+        self.versus.is_some() || self.progress.unlocked(item, |city| MAPS.iter().find(|m| m.0 == city).and_then(|m| Map::parse(m.1).ok()).map_or(1, |m| m.stages.len() + 1))
     }
 
-    fn drop_locked_perks(&mut self) {
-        for i in 0..sim::ROWS[2] {
-            if matches!(self.game.equipped[2][i], Some(Item::Perk(p)) if !self.perk_open(p)) {
-                self.game.equipped[2][i] = None;
+    /// Everything open right now, over all three rows.
+    fn open_items(&self) -> Vec<sim::Item> {
+        (0..3).flat_map(sim::Item::all).filter(|&i| self.open(i)).collect()
+    }
+
+    /// Empty the slots holding something not earned, after a reset or switching "everything" off.
+    fn drop_locked(&mut self) {
+        for row in 0..3 {
+            for i in 0..sim::ROWS[row] {
+                if self.game.equipped[row][i].is_some_and(|item| !self.open(item)) {
+                    // A bought card is sold back first; outside planning the next restore does it.
+                    while self.game.equipped[row][i].is_some() && self.game.unequip(row, i).is_ok() {}
+                }
             }
         }
     }
@@ -770,7 +784,10 @@ impl App {
         if adaptive {
             self.progress.settle(city, won);
         }
+        let (before, veteran) = (self.open_items(), self.progress.veteran());
         let new = won && self.progress.record_as(city, self.game.stage, self.game.rules.tag(), self.game.saved_percent());
+        self.news = self.open_items().into_iter().filter(|i| !before.contains(i)).map(|i| i.name()).collect();
+        self.news.extend(progress::VETERAN[veteran as usize..self.progress.veteran() as usize].iter().map(|v| v.1));
         if new || adaptive {
             let r = self.progress.save();
             self.say(r);
@@ -784,6 +801,7 @@ impl App {
     /// With `raster` the city is already drawn.
     fn restore_as(&mut self, mut g: Game, raster: Option<view::Raster>) {
         (self.next, self.growth) = (None, None);
+        self.news.clear();
         // The control panel's values survive retry, new plan and the next stage.
         g.tune = self.game.tune.clone();
         g.apply_tuning();
@@ -816,7 +834,7 @@ impl App {
         (self.picker, self.grab) = (None, None);
         self.vehicle = None;
         self.cities = None;
-        self.drop_locked_perks();
+        self.drop_locked();
         self.sync();
         if new_stage {
             self.bridge_lines = view::bridge_lines(&self.game);
@@ -1364,6 +1382,7 @@ fn main() {
         // Scripted runs neither read nor write the player's progress.
         if shots.is_some() || models.is_some() || growth.is_some() {
             app.progress.locked = true;
+            app.progress.unlock_all = true;
         } else if !chose_map {
             app.open_cities();
         }
