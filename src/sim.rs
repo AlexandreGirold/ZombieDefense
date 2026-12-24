@@ -214,26 +214,17 @@ pub struct Blast {
     unit: Option<usize>,
 }
 
+impl Blast {
+    /// Fired by a planning unit, so the renderer may show a shell flying from it.
+    pub fn lobbed(&self) -> bool {
+        self.unit.is_some()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Fx {
     Shot(P, P),
     Boom(P, f32),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Card {
-    Paratroopers,
-    Airstrike,
-    Cruise,
-}
-
-impl Card {
-    pub fn cost(self) -> u32 {
-        match self {
-            Card::Paratroopers => 1,
-            _ => 2,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -266,13 +257,21 @@ pub struct Game {
     pub civs: Vec<Civ>,
     pub zombies: Vec<Zombie>,
     pub officers: Vec<Officer>,
+    pub vehicles: Vec<Vehicle>,
     pub outbreaks: Vec<P>,
     pub blasts: Vec<Blast>,
     pub fx: Vec<Fx>,
     pub phase: Phase,
     pub cash: i32,
     pub sp: u32,
-    pub cruise_uses: u32,
+    /// Card levels bought, and uses spent this battle, by `Card::index`.
+    pub loadout: [u8; 14],
+    used: [u32; 14],
+    /// Paratroopers go after the horde instead of holding where they are.
+    pub pursue: bool,
+    to_horde: Vec<u32>,
+    pub gas: Vec<(P, f32)>,
+    pub rallies: Vec<(P, f32)>,
     pub time: f32,
     pub tick: u64,
     pub initial_civs: usize,
@@ -391,11 +390,16 @@ impl Game {
         }
         let mut g = Game::build(self.map.clone(), self.civ_base, self.seed, self.stage + 1, self.tune.clone());
         g.cash += self.cash;
+        // Unspent skill points and bought cards carry over; uses refill.
+        g.sp += self.sp;
+        (g.loadout, g.pursue) = (self.loadout, self.pursue);
         g.zones = self.zones.clone();
         g.zones.iter_mut().for_each(|z| (z.breached, z.people) = (false, 0));
         g.gates = self.gates.clone();
         g.goals = self.goals.clone();
         g.units = self.units.iter().filter(|u| !u.dead).cloned().collect();
+        g.vehicles = self.vehicles.iter().filter(|v| v.kind == VKind::Battleship).cloned().collect();
+        g.vehicles.iter_mut().for_each(|v| (v.ammo, v.rearm) = (self.tune.vehicles[VKind::Battleship as usize].ammo, 0.0));
         for u in &mut g.units {
             (u.ammo, u.reloads, u.cooldown, u.fuse) = (magazine(u.kind, u.level), if u.kind == Kind::Turret { 0 } else { 10 }, 0.0, None);
         }
@@ -408,6 +412,7 @@ impl Game {
         g.rebuild_walls();
         g.base_cash = g.cash
             + g.units.iter().map(|u| u.paid).sum::<i32>()
+            + g.vehicles.iter().map(|v| v.paid).sum::<i32>()
             + g.zones.iter().map(|z| z.paid).sum::<i32>()
             + g.goals.iter().map(|o| o.paid).sum::<i32>()
             + g.gates.len() as i32 * GATE_COST;
@@ -516,13 +521,19 @@ impl Game {
             civs: Vec::new(),
             zombies: Vec::new(),
             officers: Vec::new(),
+            vehicles: Vec::new(),
             outbreaks: Vec::new(),
             blasts: Vec::new(),
             fx: Vec::new(),
             phase: Phase::Planning,
             cash,
             sp: tune.skill_points,
-            cruise_uses: 0,
+            loadout: [0; 14],
+            used: [0; 14],
+            pursue: false,
+            to_horde: Vec::new(),
+            gas: Vec::new(),
+            rallies: Vec::new(),
             time: 0.0,
             tick: 0,
             initial_civs: civs,
@@ -1265,6 +1276,8 @@ impl Game {
                 self.spikes[c] = false;
             }
             self.cash += u.paid;
+        } else if let Some(i) = self.vehicle_at(at, 75.0) {
+            self.cash += self.vehicles.remove(i).paid;
         } else if let Some(i) = self.gates.iter().position(|g| g.dist(at) < 10.0) {
             self.gates.remove(i);
             self.cash += GATE_COST;
@@ -1305,7 +1318,9 @@ impl Game {
         if self.phase != Phase::Planning {
             return;
         }
+        self.sell_all();
         self.units.clear();
+        self.vehicles.clear();
         self.zones.clear();
         self.gates.clear();
         self.goals.clear();
@@ -1409,57 +1424,7 @@ impl Game {
     }
 
     pub fn saved_percent(&self) -> f32 {
-        100.0 * (self.civs.len() + self.airlifted as usize) as f32 / self.initial_civs.max(1) as f32
-    }
-
-    pub fn use_card(&mut self, card: Card, at: P, to: P) -> Result<(), &'static str> {
-        if self.phase != Phase::Battle {
-            return Err("Cards are used during battle");
-        }
-        let free = card == Card::Cruise && self.cruise_uses > 0;
-        if !free && self.sp < card.cost() {
-            return Err("Not enough SP");
-        }
-        match card {
-            Card::Paratroopers => {
-                if !self.walkable(self.cell(at)) {
-                    return Err("Drop them on open ground");
-                }
-                let mut dropped = 0;
-                for _ in 0..200 {
-                    let q = p(at.x + self.rng.range(-12.0, 12.0), at.y + self.rng.range(-12.0, 12.0));
-                    if self.walkable(self.cell(q)) {
-                        let cooldown = 3.0 + self.rng.f();
-                        self.officers.push(Officer { pos: q, cooldown, dead: false, station: 0, medic_used: false });
-                        dropped += 1;
-                        if dropped == 20 {
-                            break;
-                        }
-                    }
-                }
-            }
-            Card::Airstrike => {
-                let (dx, dy) = (to.x - at.x, to.y - at.y);
-                let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                let (ux, uy) = if len > 5.0 { (dx / len, dy / len) } else { (1.0, 0.0) };
-                for i in 0..6 {
-                    let d = i as f32 * 35.0;
-                    let at = p(at.x + ux * d, at.y + uy * d);
-                    self.blasts.push(Blast { at, radius: AIRSTRIKE_RADIUS, damage: 200.0, delay: 2.0 + i as f32 * 0.15, kills_people: true, heavy: true, structure: 200.0, unit: None });
-                }
-            }
-            Card::Cruise => {
-                if !free {
-                    self.cruise_uses = 4;
-                }
-                self.cruise_uses -= 1;
-                self.blasts.push(Blast { at, radius: 28.0, damage: 100.0, delay: 2.5, kills_people: true, heavy: true, structure: 100.0, unit: None });
-            }
-        }
-        if !free {
-            self.sp -= card.cost();
-        }
-        Ok(())
+        100.0 * (self.civs.len() + (self.airlifted + self.riding()) as usize) as f32 / self.initial_civs.max(1) as f32
     }
 
     pub fn detonate_c4(&mut self) -> Result<(), &'static str> {
@@ -1506,6 +1471,8 @@ impl Game {
         self.run_explosive();
         self.index_zombies();
         self.run_specials();
+        self.run_cards();
+        self.run_vehicles();
         self.fire_units();
         self.fire_officers();
         self.explode();
@@ -1979,7 +1946,7 @@ impl Game {
                 u.cooldown = 6.0 / self.bonus(Ability::Supply, u.pos, 0.3, 0.15);
                 continue;
             }
-            let haste = self.bonus(Ability::CommandPost, u.pos, 0.25, 0.125);
+            let haste = self.bonus(Ability::CommandPost, u.pos, 0.25, 0.125) * self.rallied(u.pos);
             let reach = self.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
             match u.kind {
                 Kind::Garrison | Kind::Turret | Kind::Sniper => {
@@ -2049,24 +2016,35 @@ impl Game {
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
             }
+            // Pursuing paratroopers close in to about 40 m.
+            if o.station == 0 && self.pursue && self.to_horde.len() > c && self.to_horde[c] != UNREACHED && self.to_horde[c] > steps(40.0) {
+                if let Some(n) = self.downhill(c, &self.to_horde, false, |_, b| self.walkable(b)) {
+                    o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
+                }
+            }
             o.cooldown -= DT;
             if o.cooldown > 0.0 {
                 continue;
             }
+            let (range, hit, damage) = match o.station {
+                0 => (self.tune.para_range, 1.0, self.tune.para_damage),
+                loadout::MILITIA => (120.0, 0.7, 4.0),
+                _ => (120.0, 0.85, 5.0),
+            };
             let mut best = None;
             let mut best_d = f32::MAX;
-            self.zombies_near(o.pos, 120.0, |i, d| {
+            self.zombies_near(o.pos, range, |i, d| {
                 if d < best_d && self.line_of_sight(o.pos, self.zombies[i].pos, None) {
                     best = Some(i);
                     best_d = d;
                 }
                 true
             });
-            o.cooldown = 0.5;
-            // Police hit 85% of the time, paratroopers always.
-            if let Some(i) = best.filter(|_| o.station == 0 || self.rng.f() < 0.85) {
+            o.cooldown = 0.5 / self.rallied(o.pos);
+            // Police hit 85% of the time, militia 70%, paratroopers always.
+            if let Some(i) = best.filter(|_| hit >= 1.0 || self.rng.f() < hit) {
                 let z = self.zombies[i];
-                self.zombies[i].damage += self.vs_shield(&z, 5.0);
+                self.zombies[i].damage += self.vs_shield(&z, damage);
                 if self.zombies[i].damage >= self.max_hp(&z) {
                     self.fx.push(Fx::Shot(o.pos, self.zombies[i].pos));
                 }
@@ -2708,6 +2686,14 @@ mod bench {
 #[path = "nav.rs"]
 mod nav;
 use nav::{steps, STRAIGHT};
+
+#[path = "loadout.rs"]
+mod loadout;
+pub use loadout::{Card, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
+
+#[path = "vehicles.rs"]
+mod vehicles;
+pub use vehicles::{Stance, VKind, Vehicle};
 
 #[cfg(test)]
 #[path = "navbench.rs"]

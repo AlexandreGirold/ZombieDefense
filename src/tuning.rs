@@ -1,6 +1,29 @@
 //! Every number the player can change from the in-game control panel lives here.
 //! The simulation reads them as `self.tune.<field>`.
 
+/// One vehicle's numbers. A field a vehicle has no use for stays 0.
+#[derive(Clone, Copy, Debug)]
+pub struct VStats {
+    /// Skill points; cash for the battleship.
+    pub cost: u32,
+    pub speed: f32,
+    pub damage: f32,
+    /// Shots (gunship: salvos) per second.
+    pub rate: f32,
+    pub min_range: f32,
+    /// Weapon reach; bus: pickup radius; medivac: how far it lures people.
+    pub range: f32,
+    /// Rounds per load (gunship: missiles per salvo); bus and medivac: seats.
+    pub ammo: u32,
+    /// Seconds to rearm; bus and medivac: longest wait while loading.
+    pub rearm: f32,
+    pub blast: f32,
+}
+
+const fn v(cost: u32, speed: f32, damage: f32, rate: f32, min_range: f32, range: f32, ammo: u32, rearm: f32, blast: f32) -> VStats {
+    VStats { cost, speed, damage, rate, min_range, range, ammo, rearm, blast }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tuning {
     // Zombie movement and health
@@ -42,6 +65,24 @@ pub struct Tuning {
     // Economy
     pub cash_multiplier: f32,
     pub skill_points: u32,
+    /// In `VKind` order: helicopter, APC, tank, gunship, bulldozer, bus, medivac, battleship.
+    pub vehicles: [VStats; 8],
+    pub heli_guard_near: f32,
+    pub heli_guard_far: f32,
+    pub guard_radius: f32,
+    pub patrol_radius: f32,
+    pub crush_radius: f32,
+    pub gunship_orbit: f32,
+    pub gunship_station: f32,
+    pub transport_ready: f32,
+    pub transport_arrival: f32,
+    pub medivac_pickup: f32,
+    /// Extra cash for each further battleship.
+    pub battleship_step: f32,
+    /// Officers per paratrooper level.
+    pub para_officers: u32,
+    pub para_range: f32,
+    pub para_damage: f32,
 }
 
 impl Default for Tuning {
@@ -75,6 +116,31 @@ impl Default for Tuning {
             wall_warning: 0.25,
             cash_multiplier: 1.0,
             skill_points: 2,
+            vehicles: [
+                //cost speed damage rate  min  range  ammo rearm blast
+                v(2, 60.0, 10.0, 50.0, 0.0, 150.0, 1000, 30.0, 0.0),
+                v(3, 45.0, 10.0, 8.0, 0.0, 160.0, 400, 6.0, 0.0),
+                v(2, 15.0, 60.0, 0.5, 30.0, 220.0, 12, 15.0, 30.0),
+                v(3, 80.0, 60.0, 1.0 / 6.0, 0.0, 450.0, 12, 30.0, 15.0),
+                v(3, 30.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0),
+                v(3, 60.0, 0.0, 0.0, 0.0, 15.0, 400, 15.0, 0.0),
+                v(3, 180.0, 0.0, 0.0, 0.0, 120.0, 200, 10.0, 0.0),
+                v(750, 0.0, 10.0, 2.0, 200.0, 1400.0, 12, 10.0, 50.0),
+            ],
+            heli_guard_near: 560.0,
+            heli_guard_far: 2400.0,
+            guard_radius: 300.0,
+            patrol_radius: 150.0,
+            crush_radius: 2.5,
+            gunship_orbit: 390.0,
+            gunship_station: 60.0,
+            transport_ready: 5.0,
+            transport_arrival: 5.0,
+            medivac_pickup: 60.0,
+            battleship_step: 550.0,
+            para_officers: 20,
+            para_range: 120.0,
+            para_damage: 5.0,
         }
     }
 }

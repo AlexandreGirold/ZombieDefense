@@ -454,7 +454,7 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     for b in &g.blasts {
         danger(cam, b.at, b.radius);
         // Mortar shell in flight. The blast does not say who fired, so it leaves the nearest mortar.
-        if b.delay > 0.0 && !b.kills_people && !b.heavy {
+        if b.delay > 0.0 && b.lobbed() && !b.kills_people && !b.heavy {
             let mortar = g.units.iter().filter(|u| u.kind == Kind::Mortar && !u.dead).min_by(|x, y| x.pos.dist(b.at).total_cmp(&y.pos.dist(b.at)));
             if let Some(u) = mortar {
                 let t = (1.0 - b.delay / 1.5).clamp(0.0, 1.0);

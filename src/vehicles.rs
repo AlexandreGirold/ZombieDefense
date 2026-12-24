@@ -1,0 +1,740 @@
+//! Vehicles: helicopter, gunship, medivac (fly), APC, tank, bulldozer, security bus (drive) and the
+//! battleship (moored). Numbers live in `tuning.rs`. Zombies cannot hurt a vehicle and do not chase one.
+
+use super::*;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+/// Cells a driver may look at per path; a longer trip is finished by the next path.
+const SEARCH_CELLS: usize = 80_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VKind {
+    Helicopter,
+    Apc,
+    Tank,
+    Gunship,
+    Bulldozer,
+    Bus,
+    Medivac,
+    Battleship,
+}
+
+impl VKind {
+    /// The ones bought with skill points during the battle, in button order.
+    pub const CARDS: [VKind; 7] = [VKind::Helicopter, VKind::Apc, VKind::Tank, VKind::Gunship, VKind::Bulldozer, VKind::Bus, VKind::Medivac];
+
+    pub fn name(self) -> &'static str {
+        ["Helicopter", "APC", "Tank", "Gunship", "Bulldozer", "Security Bus", "Medivac", "Battleship"][self as usize]
+    }
+
+    pub fn flies(self) -> bool {
+        matches!(self, VKind::Helicopter | VKind::Gunship | VKind::Medivac)
+    }
+
+    pub fn carries(self) -> bool {
+        matches!(self, VKind::Bus | VKind::Medivac)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stance {
+    Pursue,
+    Guard,
+    Patrol,
+}
+
+impl Stance {
+    pub fn name(self) -> &'static str {
+        ["PURSUE", "GUARD", "PATROL"][self as usize]
+    }
+}
+
+#[derive(Clone)]
+pub struct Vehicle {
+    pub kind: VKind,
+    pub pos: P,
+    /// Where GUARD and PATROL are centred.
+    pub post: P,
+    pub stance: Stance,
+    pub heading: f32,
+    pub aim: Option<f32>,
+    pub ammo: u32,
+    pub passengers: u32,
+    /// Not on the map yet, or gone to rearm, while above zero.
+    pub away: f32,
+    /// Reloading while above zero.
+    pub rearm: f32,
+    cooldown: f32,
+    /// Seconds left on station (gunship), or spent loading (bus, medivac).
+    clock: f32,
+    /// Where it wants to be, and how long until it decides again.
+    goal: P,
+    think: f32,
+    /// Way points for drivers, the next one last.
+    path: Vec<P>,
+    path_to: P,
+    patrol: f32,
+    pub paid: i32,
+}
+
+impl Vehicle {
+    fn new(kind: VKind, pos: P, ammo: u32) -> Vehicle {
+        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
+    }
+}
+
+impl Game {
+    fn stats(&self, kind: VKind) -> crate::tuning::VStats {
+        self.tune.vehicles[kind as usize]
+    }
+
+    /// People riding right now; they count as saved.
+    pub fn riding(&self) -> u32 {
+        self.vehicles.iter().map(|v| v.passengers).sum()
+    }
+
+    /// Buy a vehicle in battle (the caller takes the skill points).
+    pub(super) fn deploy(&mut self, kind: VKind, at: P) -> Result<(), &'static str> {
+        let at = self.clamp(at);
+        let c = self.cell(at);
+        if !kind.flies() && !self.walkable(c) {
+            return Err("Put it on open ground");
+        }
+        if !self.play[c] {
+            return Err("Outside this stage");
+        }
+        if kind.carries() && self.time < self.tune.transport_ready {
+            return Err("Not ready yet");
+        }
+        let s = self.stats(kind);
+        let mut v = Vehicle::new(kind, at, s.ammo);
+        v.clock = if kind == VKind::Gunship { self.tune.gunship_station } else { 0.0 };
+        v.away = if kind.carries() { self.tune.transport_arrival } else { 0.0 };
+        self.vehicles.push(v);
+        Ok(())
+    }
+
+    /// Price and heading of a battleship at `at`: its whole hull must float.
+    pub fn quote_ship(&self, at: P) -> Result<(i32, f32), &'static str> {
+        let (len, beam) = (150.0, 18.0);
+        let floats = |heading: f32| {
+            let (s, c) = heading.sin_cos();
+            (0..=50).all(|i| {
+                let along = -len * 0.5 + i as f32 * len / 50.0;
+                [-beam * 0.5, 0.0, beam * 0.5].iter().all(|&side| {
+                    let q = p(at.x + c * along - s * side, at.y + s * along + c * side);
+                    q.x >= 0.0 && q.y >= 0.0 && q.x < self.map.w && q.y < self.map.h && {
+                        let cell = self.cell(q);
+                        self.play[cell] && self.terrain[cell] == Terrain::Water
+                    }
+                })
+            })
+        };
+        let heading = (0..12).map(|i| i as f32 * std::f32::consts::PI / 12.0).find(|&h| floats(h)).ok_or("A battleship needs open water")?;
+        let ships = self.vehicles.iter().filter(|v| v.kind == VKind::Battleship);
+        if ships.clone().any(|v| v.pos.dist(at) < 40.0) {
+            return Err("Too close to another ship");
+        }
+        let mut cost = self.stats(VKind::Battleship).cost as f32 + self.tune.battleship_step * ships.count() as f32;
+        if self.coverage_by(Ability::Budget, at) > 0 {
+            cost *= 0.8;
+        }
+        Ok((cost.round() as i32, heading))
+    }
+
+    pub fn place_ship(&mut self, at: P) -> Result<(), &'static str> {
+        self.planning()?;
+        let (cost, heading) = self.quote_ship(at)?;
+        self.pay(cost)?;
+        let mut v = Vehicle::new(VKind::Battleship, at, self.stats(VKind::Battleship).ammo);
+        (v.heading, v.paid) = (heading, cost);
+        self.vehicles.push(v);
+        Ok(())
+    }
+
+    pub fn vehicle_at(&self, at: P, radius: f32) -> Option<usize> {
+        (0..self.vehicles.len())
+            .filter(|&i| self.vehicles[i].away <= 0.0 && self.vehicles[i].pos.dist(at) <= radius)
+            .min_by(|&a, &b| self.vehicles[a].pos.dist(at).total_cmp(&self.vehicles[b].pos.dist(at)))
+    }
+
+    /// Send a vehicle somewhere: GUARD and PATROL centre on that point from now on.
+    pub fn order_vehicle(&mut self, i: usize, to: P) {
+        let to = self.clamp(to);
+        if let Some(v) = self.vehicles.get_mut(i).filter(|v| v.kind != VKind::Battleship) {
+            (v.post, v.goal, v.think) = (to, to, 1.0);
+            if v.stance == Stance::Pursue {
+                v.stance = Stance::Guard;
+            }
+        }
+    }
+
+    /// Shift+Q: the next behaviour for one vehicle, or for all of them.
+    pub fn cycle_stance(&mut self, only: Option<usize>) {
+        for (i, v) in self.vehicles.iter_mut().enumerate() {
+            if only.map_or(true, |o| o == i) {
+                v.stance = match v.stance {
+                    Stance::Guard => Stance::Patrol,
+                    Stance::Patrol => Stance::Pursue,
+                    Stance::Pursue => Stance::Guard,
+                };
+                v.think = 0.0;
+            }
+        }
+    }
+
+    /// Cheapest way for a driver over streets, bridges and friendly gates; next point last.
+    /// An unreachable or very far goal gives the way to the closest point found.
+    pub fn drive_path(&self, from: P, to: P) -> Vec<P> {
+        let (start, end) = (self.cell(from), self.cell(to));
+        let w = self.gw as isize;
+        let h = |c: usize| {
+            let (dx, dy) = ((c as isize % w - end as isize % w).unsigned_abs() as u32, (c as isize / w - end as isize / w).unsigned_abs() as u32);
+            STRAIGHT * dx.max(dy) + (nav::DIAGONAL - STRAIGHT) * dx.min(dy)
+        };
+        let pass = |_: usize, b: usize| self.walkable(b) || self.gate[b] && self.open_terrain(b);
+        let mut came = std::collections::HashMap::<usize, (usize, u32)>::new();
+        let mut open = BinaryHeap::new();
+        came.insert(start, (start, 0));
+        open.push(Reverse((h(start), start)));
+        let (mut best, mut seen) = (start, 0);
+        while let Some(Reverse((_, c))) = open.pop() {
+            if h(c) < h(best) {
+                best = c;
+            }
+            seen += 1;
+            if c == end || seen > SEARCH_CELLS {
+                break;
+            }
+            let g = came[&c].1;
+            self.neighbors(c, pass, |n| {
+                let diagonal = c % self.gw != n % self.gw && c / self.gw != n / self.gw;
+                let cost = g + if diagonal { nav::DIAGONAL } else { STRAIGHT };
+                if came.get(&n).map_or(true, |old| cost < old.1) {
+                    came.insert(n, (c, cost));
+                    open.push(Reverse((cost + h(n), n)));
+                }
+            });
+        }
+        let mut path = Vec::new();
+        while best != start {
+            path.push(self.center(best));
+            best = came[&best].0;
+        }
+        path
+    }
+
+    fn nearest_zombie(&self, from: P, within: f32) -> Option<P> {
+        self.zombies
+            .iter()
+            .filter(|z| z.damage < self.max_hp(z))
+            .map(|z| z.pos)
+            .filter(|q| q.dist(from) <= within)
+            .min_by(|a, b| a.dist(from).total_cmp(&b.dist(from)))
+    }
+
+    /// Where a fighting vehicle heads, by its behaviour.
+    fn hunting_ground(&self, v: &mut Vehicle) -> P {
+        match v.stance {
+            Stance::Pursue => self.nearest_zombie(v.pos, f32::MAX).unwrap_or(v.pos),
+            Stance::Guard if v.kind == VKind::Helicopter => self.nearest_zombie(v.post, self.tune.heli_guard_near).or_else(|| self.nearest_zombie(v.post, self.tune.heli_guard_far)).unwrap_or(v.post),
+            Stance::Guard => self.nearest_zombie(v.post, self.tune.guard_radius).unwrap_or(v.post),
+            Stance::Patrol => {
+                let r = self.tune.patrol_radius;
+                let point = |a: f32| self.clamp(p(v.post.x + r * a.cos(), v.post.y + r * a.sin()));
+                if v.pos.dist(point(v.patrol)) < 25.0 || !v.kind.flies() && v.path.is_empty() && v.path_to.dist(point(v.patrol)) < 3.0 {
+                    v.patrol += std::f32::consts::FRAC_PI_3;
+                }
+                point(v.patrol)
+            }
+        }
+    }
+
+    /// A free civilian is one who is not safe behind an intact wall.
+    fn exposed(&self, q: P) -> bool {
+        let z = self.inside[self.cell(q)] as usize;
+        z == 0 || self.zones[z - 1].breached
+    }
+
+    /// The crowd worth driving to: many people, not too far.
+    fn crowd(&self, from: P, post: P, within: f32) -> Option<P> {
+        let step = (self.civs.len() / 150).max(1);
+        let score = |q: P| self.civs.iter().filter(|c| c.pos.dist(q) < 40.0).count() as f32 / (1.0 + from.dist(q) / 200.0);
+        self.civs
+            .iter()
+            .step_by(step)
+            .map(|c| c.pos)
+            .filter(|&q| q.dist(post) <= within && self.exposed(q))
+            .map(|q| (score(q), q))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|a| a.1)
+    }
+
+    fn off_map(&self, from: P) -> P {
+        let edges = [p(0.0, from.y), p(self.map.w - 0.1, from.y), p(from.x, 0.0), p(from.x, self.map.h - 0.1)];
+        edges.into_iter().min_by(|a, b| a.dist(from).total_cmp(&b.dist(from))).unwrap()
+    }
+
+    /// The closest intact safe zone and how far its wall is.
+    fn haven(&self, from: P) -> Option<(usize, f32)> {
+        (0..self.zones.len())
+            .filter(|&i| self.zones[i].closed && !self.zones[i].breached)
+            .map(|i| {
+                let d = Self::edges(&self.zones[i].poly, true).map(|(a, b)| segment_dist(from, a, b)).fold(f32::MAX, f32::min);
+                (i, if point_in(&self.zones[i].poly, from) { 0.0 } else { d })
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    fn middle(&self, zone: usize) -> P {
+        let poly = &self.zones[zone].poly;
+        let n = poly.len() as f32;
+        p(poly.iter().map(|q| q.x).sum::<f32>() / n, poly.iter().map(|q| q.y).sum::<f32>() / n)
+    }
+
+    /// Let riders off on the zone's side of the wall.
+    fn unload(&mut self, at: P, zone: usize, count: u32) -> u32 {
+        let mid = self.middle(zone);
+        let mut left = count;
+        for i in 0..count * 4 {
+            if left == 0 {
+                break;
+            }
+            // From the vehicle towards the middle until the spot is inside.
+            let t = (i % 20) as f32 / 20.0;
+            let q = p(at.x + (mid.x - at.x) * t + self.rng.range(-8.0, 8.0), at.y + (mid.y - at.y) * t + self.rng.range(-8.0, 8.0));
+            let c = self.cell(q);
+            if self.walkable(c) && self.inside[c] as usize == zone + 1 {
+                let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
+                self.civs.push(Civ { pos: q, off, dir: p(0.0, 0.0), panic: 0.0 });
+                left -= 1;
+            }
+        }
+        count - left
+    }
+
+    /// Bus and medivac: load people, drop them somewhere safe, repeat.
+    fn transport(&mut self, v: &mut Vehicle) {
+        let s = self.stats(v.kind);
+        let bus = v.kind == VKind::Bus;
+        let pickup = if bus { s.range } else { self.tune.medivac_pickup };
+        // Lure: people nearby walk towards the medivac.
+        if !bus && v.passengers < s.ammo {
+            let mut civs = std::mem::take(&mut self.civs);
+            for c in &mut civs {
+                let d = c.pos.dist(v.pos);
+                if d <= s.range && d > 3.0 && self.exposed(c.pos) {
+                    c.panic = 0.0;
+                    c.pos = self.advance(c.pos, v.pos, self.tune.civ_panic_speed * DT, |_, b| self.walkable(b));
+                }
+            }
+            self.civs = civs;
+        }
+        let full = v.passengers >= s.ammo;
+        if !full && v.clock < s.rearm {
+            let before = v.passengers;
+            let mut civs = std::mem::take(&mut self.civs);
+            civs.retain(|c| {
+                let take = v.passengers < s.ammo && c.pos.dist(v.pos) <= pickup && self.exposed(c.pos);
+                v.passengers += take as u32;
+                !take
+            });
+            self.civs = civs;
+            if v.passengers > 0 || v.passengers > before {
+                v.clock += DT;
+            }
+        }
+        // Full, or loading long enough: deliver.
+        let deliver = v.passengers > 0 && (v.passengers >= s.ammo || v.clock >= s.rearm);
+        v.think -= DT;
+        if deliver {
+            let haven = self.haven(v.pos).filter(|_| bus);
+            if let Some((z, d)) = haven {
+                v.goal = self.middle(z);
+                if d <= 20.0 {
+                    v.passengers -= self.unload(v.pos, z, v.passengers);
+                    if v.passengers == 0 {
+                        v.clock = 0.0;
+                    }
+                }
+            } else {
+                // No zone left (or a medivac): out of town, where they are saved for good.
+                v.goal = self.off_map(v.pos);
+                let stuck = bus && v.path.is_empty() && v.path_to.dist(v.goal) < 3.0;
+                if v.pos.dist(v.goal) < 20.0 || stuck {
+                    self.airlifted += v.passengers;
+                    (v.passengers, v.clock) = (0, 0.0);
+                    if !bus {
+                        v.away = self.tune.transport_arrival;
+                    }
+                }
+            }
+        } else if v.think <= 0.0 {
+            v.think = 2.0;
+            let within = if v.stance == Stance::Pursue { f32::MAX } else { self.tune.heli_guard_near };
+            match self.crowd(v.pos, v.post, within) {
+                Some(q) => v.goal = q,
+                // Nobody left to fetch: leave with what it has.
+                None if v.passengers > 0 => v.clock = s.rearm,
+                None => v.goal = v.post,
+            }
+        }
+    }
+
+    fn shoot(&mut self, v: &mut Vehicle, k: VKind) {
+        let s = self.stats(k);
+        v.cooldown -= DT;
+        if v.cooldown > 0.0 || v.ammo == 0 || v.rearm > 0.0 {
+            return;
+        }
+        let ship = k == VKind::Battleship;
+        let reach = if ship { self.bonus(Ability::RadioTower, v.pos, 0.5, 0.25) } else { 1.0 };
+        let haste = self.rallied(v.pos) * if ship { self.bonus(Ability::CommandPost, v.pos, 0.25, 0.125) } else { 1.0 };
+        let (min, max) = (if matches!(k, VKind::Tank | VKind::Battleship) { s.min_range } else { 0.0 }, s.range * reach);
+        let rate = (s.rate * haste).max(0.01);
+        // The gunship fires whole salvos at whoever is under its circle.
+        if k == VKind::Gunship {
+            let centre = v.goal;
+            let mut under = Vec::new();
+            self.zombies_near(centre, s.range, |i, _| {
+                under.push(i);
+                true
+            });
+            if under.is_empty() {
+                v.cooldown = 0.5;
+                return;
+            }
+            for n in 0..s.ammo {
+                let at = self.zombies[under[(self.rng.f() * under.len() as f32) as usize % under.len()]].pos;
+                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: 1.0 + 0.1 * n as f32, kills_people: false, heavy: false, structure: 0.0, unit: None });
+            }
+            v.cooldown = 1.0 / rate;
+            return;
+        }
+        let needs_sight = matches!(k, VKind::Apc | VKind::Tank);
+        let shots = (((DT - v.cooldown) * rate) as u32).max(1).min(v.ammo);
+        v.cooldown += shots as f32 / rate;
+        for _ in 0..shots {
+            let gun = Unit { kind: super::Kind::Turret, pos: v.pos, building: None, level: 0, base: 0, paid: 0, aim: 0.0, ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
+            let Some(t) = self.find_target(&gun, min, max, None, needs_sight) else {
+                v.cooldown = 0.25;
+                break;
+            };
+            let z = self.zombies[t];
+            v.aim = Some((z.pos.y - v.pos.y).atan2(z.pos.x - v.pos.x));
+            v.ammo -= 1;
+            if s.blast > 0.0 {
+                let spread = if ship { 10.0 } else { 0.0 };
+                let at = p(z.pos.x + self.rng.range(-spread, spread), z.pos.y + self.rng.range(-spread, spread));
+                let delay = if ship { 2.0 } else { 0.0 };
+                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay, kills_people: false, heavy: false, structure: 0.0, unit: None });
+                if !ship {
+                    self.fx.push(Fx::Shot(v.pos, at));
+                }
+            } else {
+                // Helicopter guns go through shields.
+                let damage = if k == VKind::Helicopter { s.damage } else { self.vs_shield(&z, s.damage) };
+                self.zombies[t].damage += damage;
+                self.fx.push(Fx::Shot(v.pos, z.pos));
+            }
+        }
+    }
+
+    fn crush(&mut self, at: P, radius: f32) {
+        let mut under = Vec::new();
+        self.zombies_near(at, radius, |i, _| {
+            under.push(i);
+            true
+        });
+        for i in under {
+            self.zombies[i].damage = f32::MAX;
+        }
+    }
+
+    pub(super) fn run_vehicles(&mut self) {
+        let mut vehicles = std::mem::take(&mut self.vehicles);
+        // One new path per step keeps a whole convoy from stalling a frame.
+        let mut may_path = true;
+        for v in &mut vehicles {
+            if v.away > 0.0 {
+                v.away -= DT;
+                continue;
+            }
+            let k = v.kind;
+            let s = self.stats(k);
+            if k.carries() {
+                self.transport(v);
+            } else {
+                if v.rearm > 0.0 {
+                    v.rearm -= DT;
+                    if v.rearm <= 0.0 {
+                        v.ammo = s.ammo;
+                    }
+                }
+                self.shoot(v, k);
+                if k == VKind::Battleship {
+                    if v.ammo == 0 && v.rearm <= 0.0 {
+                        v.rearm = s.rearm;
+                    }
+                    continue;
+                }
+                v.think -= DT;
+                if k == VKind::Gunship {
+                    v.clock -= DT;
+                }
+                if matches!(k, VKind::Helicopter | VKind::Gunship) && (k == VKind::Helicopter && v.ammo == 0 || k == VKind::Gunship && v.clock <= 0.0) {
+                    // Off the map to rearm, then straight back.
+                    let exit = self.off_map(v.pos);
+                    let d = v.pos.dist(exit).max(0.01);
+                    let t = (s.speed * DT / d).min(1.0);
+                    v.heading = (exit.y - v.pos.y).atan2(exit.x - v.pos.x);
+                    v.aim = None;
+                    v.pos = p(v.pos.x + (exit.x - v.pos.x) * t, v.pos.y + (exit.y - v.pos.y) * t);
+                    if d <= 5.0 {
+                        (v.away, v.ammo, v.clock) = (s.rearm, s.ammo, self.tune.gunship_station);
+                        v.think = 0.0;
+                    }
+                    continue;
+                }
+                let mut hold = false;
+                if k == VKind::Apc && v.ammo == 0 {
+                    if let Some((z, d)) = self.haven(v.pos) {
+                        v.goal = self.middle(z);
+                        if d <= 30.0 {
+                            hold = true;
+                            if v.rearm <= 0.0 {
+                                v.rearm = s.rearm;
+                            }
+                        }
+                    }
+                } else if v.think <= 0.0 {
+                    v.think = 1.0;
+                    v.goal = self.hunting_ground(v);
+                }
+                if k == VKind::Tank && v.ammo == 0 && v.rearm <= 0.0 {
+                    v.rearm = s.rearm;
+                }
+                // Gunners stop once their target is well inside range.
+                let keep = match k {
+                    VKind::Helicopter | VKind::Apc | VKind::Tank if v.stance != Stance::Patrol && !(k == VKind::Apc && v.ammo == 0) && v.goal.dist(v.post) > 1.0 => s.range * 0.6,
+                    _ => 0.0,
+                };
+                if hold || v.pos.dist(v.goal) <= keep {
+                    continue;
+                }
+            }
+            if v.away > 0.0 {
+                continue;
+            }
+            // Move: fliers straight (the gunship circles its goal), drivers along the streets.
+            let mut to = v.goal;
+            if k == VKind::Gunship {
+                let a = (v.pos.y - v.goal.y).atan2(v.pos.x - v.goal.x) + 0.3;
+                let r = self.tune.gunship_orbit;
+                to = p(v.goal.x + r * a.cos(), v.goal.y + r * a.sin());
+            } else if !k.flies() {
+                if may_path && v.pos.dist(v.goal) > CELL && (v.path_to.dist(v.goal) > 15.0 || v.path.is_empty() && v.path_to.dist(v.goal) > 3.0) {
+                    v.path = self.drive_path(v.pos, v.goal);
+                    v.path_to = v.goal;
+                    may_path = false;
+                }
+                // A wall or a fallen bridge may have appeared on the way.
+                if v.path.last().is_some_and(|&q| !self.open_terrain(self.cell(q))) {
+                    v.path.clear();
+                    v.path_to = p(-1e9, 0.0);
+                }
+                match v.path.last() {
+                    Some(&q) => to = q,
+                    None => continue,
+                }
+            }
+            let mut step = s.speed * DT;
+            while step > 0.0 {
+                let d = v.pos.dist(to);
+                if d > 0.01 {
+                    v.heading = (to.y - v.pos.y).atan2(to.x - v.pos.x);
+                    let t = (step / d).min(1.0);
+                    v.pos = p(v.pos.x + (to.x - v.pos.x) * t, v.pos.y + (to.y - v.pos.y) * t);
+                    if matches!(k, VKind::Tank | VKind::Bulldozer) {
+                        self.crush(v.pos, self.tune.crush_radius);
+                    }
+                }
+                step -= d.max(0.01);
+                if k.flies() || step <= 0.0 {
+                    break;
+                }
+                v.path.pop();
+                match v.path.last() {
+                    Some(&q) => to = q,
+                    None => break,
+                }
+            }
+            v.pos = self.clamp(v.pos);
+        }
+        self.vehicles = vehicles;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::tests::test_map;
+
+    /// Planning done, battle running, zombies standing still so only the vehicle does anything.
+    fn field(cards: &[Card], civs: usize) -> Game {
+        let mut g = Game::new(test_map(), civs, 3);
+        g.tune.die_out_count = 0;
+        g.sp = 100;
+        for &c in cards {
+            g.buy(c).unwrap();
+        }
+        g.outbreaks.clear();
+        g.start();
+        g
+    }
+
+    fn horde(g: &mut Game, at: P, n: usize) {
+        for i in 0..n {
+            g.spawn_zombie(p(at.x + (i % 5) as f32, at.y + (i / 5) as f32));
+            g.zombies.last_mut().unwrap().stun = 1e9;
+        }
+    }
+
+    fn run(g: &mut Game, seconds: f32) {
+        for _ in 0..(seconds / DT) as usize {
+            g.phase = Phase::Battle;
+            g.step();
+        }
+        g.phase = Phase::Battle;
+    }
+
+    #[test]
+    fn levels_cost_more_and_refund_in_full() {
+        let mut g = Game::new(test_map(), 100, 1);
+        g.sp = 100;
+        g.tune.vehicles[VKind::Apc as usize].cost = 10;
+        let apc = Card::Vehicle(VKind::Apc);
+        for want in [10, 11, 12] {
+            assert_eq!(g.card_cost(apc), want);
+            g.buy(apc).unwrap();
+        }
+        assert_eq!((g.sp, g.uses_left(apc)), (67, 3));
+        g.buy(Card::Cruise).unwrap();
+        assert_eq!(g.uses_left(Card::Cruise), 4);
+        g.sell(apc).unwrap();
+        assert_eq!(g.sp, 77);
+        g.refund_all();
+        assert_eq!((g.sp, g.owned().len()), (100, 0));
+        g.sp = 0;
+        assert!(g.buy(apc).is_err());
+    }
+
+    #[test]
+    fn a_card_needs_buying_and_runs_out() {
+        let mut g = field(&[Card::Paratroopers, Card::Paratroopers], 0);
+        let at = p(150.0, 300.0);
+        assert!(g.use_card(Card::Airstrike, at, at).is_err());
+        assert!(g.buy(Card::Airstrike).is_err(), "no shopping in battle");
+        g.use_card(Card::Paratroopers, at, at).unwrap();
+        assert_eq!(g.officers.len(), 40);
+        assert!(g.use_card(Card::Paratroopers, at, at).is_err());
+    }
+
+    #[test]
+    fn every_fighting_vehicle_kills() {
+        for k in [VKind::Helicopter, VKind::Apc, VKind::Tank, VKind::Gunship, VKind::Bulldozer] {
+            let mut g = field(&[Card::Vehicle(k)], 0);
+            horde(&mut g, p(180.0, 450.0), 40);
+            g.use_card(Card::Vehicle(k), p(60.0, 450.0), p(60.0, 450.0)).unwrap();
+            run(&mut g, 20.0);
+            assert!(g.kills >= 10, "{}: {} kills", k.name(), g.kills);
+        }
+    }
+
+    #[test]
+    fn helicopter_leaves_to_rearm_and_comes_back() {
+        let mut g = field(&[Card::Vehicle(VKind::Helicopter)], 0);
+        horde(&mut g, p(180.0, 450.0), 5);
+        g.use_card(Card::Vehicle(VKind::Helicopter), p(100.0, 450.0), p(0.0, 0.0)).unwrap();
+        g.vehicles[0].ammo = 0;
+        run(&mut g, 5.0);
+        assert!(g.vehicles[0].away > 20.0);
+        run(&mut g, 35.0);
+        assert!(g.vehicles[0].away <= 0.0 && g.vehicles[0].ammo > 0);
+    }
+
+    #[test]
+    fn drivers_cross_the_river_on_the_bridge() {
+        let g = field(&[], 0);
+        let path = g.drive_path(p(60.0, 100.0), p(500.0, 100.0));
+        assert!(path.len() > 100);
+        assert!(path.iter().all(|&q| g.walkable(g.cell(q))));
+        assert!(path.iter().any(|q| (270.0..330.0).contains(&q.y) && (280.0..320.0).contains(&q.x)));
+    }
+
+    #[test]
+    fn bus_and_medivac_save_people() {
+        for k in [VKind::Bus, VKind::Medivac] {
+            let mut g = field(&[Card::Vehicle(k)], 300);
+            let at = g.civs[0].pos;
+            run(&mut g, 5.0);
+            g.use_card(Card::Vehicle(k), at, at).unwrap();
+            run(&mut g, 90.0);
+            assert!(g.airlifted > 0, "{}: nobody delivered, {} riding", k.name(), g.riding());
+            assert_eq!(g.civs.len() + (g.airlifted + g.riding()) as usize, g.initial_civs);
+        }
+    }
+
+    #[test]
+    fn bus_brings_people_inside_an_intact_zone() {
+        let mut g = Game::new(test_map(), 300, 3);
+        g.sp = 10;
+        g.buy(Card::Vehicle(VKind::Bus)).unwrap();
+        g.cash = 100_000;
+        g.add_wall(vec![p(20.0, 400.0), p(120.0, 400.0), p(120.0, 500.0), p(20.0, 500.0)], true).unwrap();
+        g.add_gate(p(120.0, 450.0)).unwrap();
+        g.outbreaks.clear();
+        g.start();
+        run(&mut g, 5.0);
+        let inside = |g: &Game| g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
+        let before = inside(&g);
+        let at = g.civs.iter().map(|c| c.pos).find(|&q| g.inside[g.cell(q)] == 0).unwrap();
+        g.use_card(Card::Vehicle(VKind::Bus), at, at).unwrap();
+        run(&mut g, 90.0);
+        assert!(inside(&g) > before, "{before} inside before, {} after, {} riding", inside(&g), g.riding());
+    }
+
+    #[test]
+    fn battleship_floats_fires_and_refunds() {
+        let mut g = Game::new(test_map(), 0, 1);
+        g.cash = 2000;
+        assert!(g.place_ship(p(100.0, 100.0)).is_err(), "not on land");
+        g.place_ship(p(300.0, 150.0)).unwrap();
+        assert_eq!(g.cash, 1250);
+        assert_eq!(g.quote_ship(p(300.0, 450.0)).unwrap().0, 1300);
+        g.refund(p(300.0, 150.0)).unwrap();
+        assert_eq!((g.cash, g.vehicles.len()), (2000, 0));
+        g.place_ship(p(300.0, 150.0)).unwrap();
+        g.outbreaks.clear();
+        g.start();
+        horde(&mut g, p(100.0, 500.0), 30);
+        run(&mut g, 15.0);
+        assert!(g.kills > 0);
+    }
+
+    #[test]
+    fn gas_stuns_and_call_to_arms_arms() {
+        let mut g = field(&[Card::Gas, Card::CallToArms, Card::Rally], 400);
+        let at = g.civs[0].pos;
+        g.spawn_zombie(p(at.x + 100.0, at.y));
+        g.use_card(Card::Gas, at, at).unwrap();
+        run(&mut g, 1.0);
+        assert!(g.zombies.iter().all(|z| z.stun > 0.0));
+        let civs = g.civs.len();
+        g.use_card(Card::CallToArms, g.civs[0].pos, at).unwrap();
+        assert_eq!(civs - g.civs.len(), g.officers.len());
+        g.use_card(Card::Rally, at, at).unwrap();
+        assert_eq!(g.rallied(at), 1.5);
+    }
+}

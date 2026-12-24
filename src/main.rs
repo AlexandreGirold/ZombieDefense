@@ -1,3 +1,4 @@
+mod loadout_ui;
 mod map;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_shots;
@@ -6,7 +7,9 @@ mod models;
 mod shots;
 mod sim;
 mod tuning;
+mod tuning_vehicles;
 mod ui;
+mod vehicle_view;
 mod view;
 
 use macroquad::prelude::*;
@@ -33,6 +36,8 @@ pub enum Tool {
     Upgrade,
     Refund,
     Card(Card),
+    /// Moor a battleship (planning).
+    Ship,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -52,6 +57,11 @@ pub enum Action {
     Turn(usize, i32),
     ResetTuning,
     NextStage,
+    Loadout,
+    Buy(Card),
+    Sell(Card),
+    /// Control panel: the other page.
+    Page,
 }
 
 pub struct App {
@@ -83,6 +93,14 @@ pub struct App {
     pub classes: bool,
     /// The control panel is open; holds whether the battle was already paused.
     pub panel: Option<bool>,
+    /// The loadout screen is open.
+    pub loadout: bool,
+    pub hint_closed: bool,
+    /// The control panel shows vehicle numbers.
+    pub vehicle_page: bool,
+    /// Vehicle taking orders.
+    pub selected: Option<usize>,
+    fleet: models::Fleet,
 }
 
 fn down_count(g: &Game) -> usize {
@@ -145,6 +163,11 @@ impl App {
             custom_map,
             classes: false,
             panel: None,
+            loadout: false,
+            hint_closed: false,
+            vehicle_page: false,
+            selected: None,
+            fleet: models::Fleet::new(),
         }
     }
 
@@ -157,12 +180,16 @@ impl App {
     fn pick(&mut self, tool: Tool) {
         let planning = self.game.phase == Phase::Planning;
         let ok = match tool {
-            Tool::Card(_) => self.game.phase == Phase::Battle,
+            Tool::Card(c) => self.game.phase == Phase::Battle && self.game.uses_left(c) > 0,
             Tool::None => true,
             _ => planning,
         };
         if !ok {
-            return self.say(Err(if planning { "Cards are used during battle" } else { "Only during planning" }));
+            return self.say(Err(match tool {
+                Tool::Card(_) if planning => "Cards are used during battle",
+                Tool::Card(_) => "None left",
+                _ => "Only during planning",
+            }));
         }
         self.tool = tool;
         self.points.clear();
@@ -172,6 +199,20 @@ impl App {
     pub fn act(&mut self, a: Action) {
         match a {
             Action::Pick(t) => self.pick(t),
+            Action::Loadout => {
+                if self.game.phase == Phase::Planning {
+                    self.loadout = !self.loadout;
+                }
+            }
+            Action::Buy(c) => {
+                let r = self.game.buy(c);
+                self.say(r);
+            }
+            Action::Sell(c) => {
+                let r = self.game.sell(c);
+                self.say(r);
+            }
+            Action::Page => self.vehicle_page = !self.vehicle_page,
             Action::Ready => {
                 if self.game.phase != Phase::Planning {
                 } else if !self.points.is_empty() {
@@ -265,6 +306,8 @@ impl App {
         self.aiming = None;
         self.paused = false;
         self.panel = None;
+        self.loadout = false;
+        self.selected = None;
         self.sync();
         if new_stage {
             self.bridge_lines = view::bridge_lines(&self.game);
@@ -344,7 +387,16 @@ impl App {
     fn press(&mut self) {
         let at = self.cam.to_world(self.mouse);
         match self.tool {
-            Tool::None => {}
+            // Click a vehicle to select it, then click where it should go.
+            Tool::None => match (self.game.vehicle_at(at, (12.0f32).max(24.0 / self.cam.zoom)), self.selected) {
+                (Some(i), _) => self.selected = Some(i),
+                (None, Some(i)) => self.game.order_vehicle(i, at),
+                (None, None) => {}
+            },
+            Tool::Ship => {
+                let r = self.game.place_ship(at);
+                self.say(r);
+            }
             Tool::Place(k) => {
                 let r = self.game.place(k, at);
                 self.say(r);
@@ -379,8 +431,7 @@ impl App {
 
     fn card(&mut self, card: Card, at: P, to: P) {
         let r = self.game.use_card(card, at, to);
-        let again = card == Card::Cruise && self.game.cruise_uses > 0;
-        if r.is_ok() && !again {
+        if r.is_ok() && self.game.uses_left(card) == 0 {
             self.tool = Tool::None;
         }
         self.say(r);
@@ -452,6 +503,20 @@ impl App {
         }
 
         use KeyCode as K;
+        if is_key_pressed(K::Tab) && self.panel.is_none() {
+            self.act(Action::Loadout);
+        }
+        if self.loadout {
+            if is_key_pressed(K::Escape) {
+                self.loadout = false;
+            }
+            if is_mouse_button_pressed(MouseButton::Left) {
+                if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+                    self.act(b.action);
+                }
+            }
+            return;
+        }
         if is_key_pressed(K::P) || self.panel.is_some() && is_key_pressed(K::Escape) {
             self.act(Action::Panel);
         }
@@ -478,12 +543,26 @@ impl App {
             (K::E, Tool::Hold),
             (K::F, Tool::Upgrade),
             (K::X, Tool::Refund),
-            (K::Key8, Tool::Card(Card::Paratroopers)),
-            (K::Key9, Tool::Card(Card::Airstrike)),
-            (K::Key0, Tool::Card(Card::Cruise)),
+            (K::T, Tool::Ship),
         ];
+        let battle = self.game.phase == Phase::Battle;
+        let digits = [K::Key1, K::Key2, K::Key3, K::Key4, K::Key5, K::Key6, K::Key7, K::Key8, K::Key9, K::Key0];
+        if battle {
+            for (k, c) in digits.into_iter().zip(self.game.owned()) {
+                if is_key_pressed(k) {
+                    self.pick(Tool::Card(c));
+                }
+            }
+        }
+        if shift && is_key_pressed(K::Q) {
+            self.game.cycle_stance(self.selected);
+            if self.selected.is_none() {
+                self.game.pursue = !self.game.pursue;
+                self.message = Some((if self.game.pursue { "Paratroopers: PURSUE" } else { "Paratroopers: GUARD" }, get_time()));
+            }
+        }
         for (k, t) in keys {
-            if is_key_pressed(k) {
+            if is_key_pressed(k) && !(shift && k == K::Q) && !(battle && digits.contains(&k)) {
                 self.pick(t);
             }
         }
@@ -511,6 +590,7 @@ impl App {
             self.act(Action::SwitchMap);
         }
         if is_key_pressed(K::Escape) {
+            self.selected = None;
             self.pick(Tool::None);
         }
         if is_key_pressed(K::Backspace) {
@@ -525,7 +605,9 @@ impl App {
         }
 
         if is_mouse_button_pressed(MouseButton::Left) {
-            if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+            if loadout_ui::hint(self).is_some_and(|h| h.1.contains(self.mouse)) {
+                self.hint_closed = true;
+            } else if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
                 self.act(b.action);
             } else if !ui::covers(self, self.mouse) {
                 self.press();
@@ -575,6 +657,8 @@ impl App {
         if self.classes {
             view::classes(&self.cam, &self.game);
         }
+        let time = self.game.time + if self.game.phase == Phase::Planning { get_time() as f32 } else { 0.0 };
+        vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.selected, time);
         ui::draw(self);
     }
 }
