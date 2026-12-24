@@ -131,6 +131,30 @@ async fn shot(app: &mut App, dir: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A battle seen from as far out as the view goes.
+async fn far(app: &mut App, dir: &str) -> Result<(), String> {
+    let near = app.cam;
+    plan(&mut app.game)?;
+    app.act(Action::Ready);
+    while app.game.phase == Phase::Battle && app.game.time < 25.0 {
+        app.game.step();
+        app.game.fx.clear();
+    }
+    let crowd = (app.game.zombies.len(), app.game.civs.len());
+    bench(app, "start view").await;
+    app.cam.zoom = 0.0;
+    app.cam.clamp(app.game.map.w, app.game.map.h);
+    app.update(0.05);
+    bench(app, "whole map").await;
+    for _ in 0..2 {
+        app.draw();
+        crate::model_shots::save(dir, "far")?;
+        next_frame().await;
+    }
+    println!("{} zombies, {} civilians, zoom {:.2} (start {:.2})", crowd.0, crowd.1, app.cam.zoom, near.zoom);
+    Ok(())
+}
+
 /// `--growth DIR`: pictures and frame times of the way through every stage of the map.
 pub async fn growth(app: &mut App, dir: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
@@ -168,8 +192,15 @@ pub async fn growth(app: &mut App, dir: &str) -> Result<(), String> {
             }
             next_frame().await;
         }
+        let near = app.cam;
+        app.cam.zoom = 0.0;
+        app.cam.clamp(app.game.map.w, app.game.map.h);
+        app.draw();
+        crate::model_shots::save(dir, &format!("stage{}_whole_map", app.game.stage))?;
+        next_frame().await;
+        app.cam = near;
         if app.game.stage == app.game.stage_count() {
-            return Ok(());
+            return far(app, dir).await;
         }
         app.game.phase = Phase::Won;
         for _ in 0..5 {

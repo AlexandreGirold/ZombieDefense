@@ -619,7 +619,7 @@ impl Fleet {
         let shape = &self.0[model as usize];
         let ground = cam.to_screen(pose.at);
         // Roof guns are drawn 1.8 times life size to be readable; far out they shrink so neighbours stay apart.
-        let (near, far) = if model.on_roof() { (1.8, (cam.zoom / 1.8).clamp(0.6, 1.0)) } else { (1.0, 1.0) };
+        let (near, far) = if model.on_roof() { (1.8, (cam.zoom / 1.8).clamp(cam.zoom.clamp(0.4, 0.6), 1.0)) } else { (1.0, 1.0) };
         let scale = (cam.zoom * near).max(shape.min_px * far / shape.len);
         let alt = pose.alt * cam.zoom;
         if !cam.sees(ground, shape.len * scale + alt) {
