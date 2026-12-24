@@ -223,7 +223,7 @@ impl Game {
             }
             g
         };
-        let moved: Vec<P> = self.gates.iter().map(|&g| ride(g)).collect();
+        let moved: Vec<Gate> = self.gates.iter().map(|&g| Gate { at: ride(g.at), ..g }).collect();
         let (zones, gates, cash) = (self.zones.clone(), self.gates.clone(), self.cash);
         let (slots, coverage) = (self.slots, self.coverage());
         let before = self.wall_prices();
@@ -240,20 +240,20 @@ impl Game {
         self.gates.clear();
         self.rebuild_walls();
         for g in moved {
-            match self.gate_spot(g) {
+            match self.gate_spot(g.at) {
                 Ok(c) => {
-                    self.gates.push(self.center(c));
+                    self.gates.push(Gate { at: self.center(c), ..g });
                     for c in self.gate_cells(self.center(c)) {
                         self.gate[c] = true;
                     }
                 }
-                Err(_) => self.cash += GATE_COST,
+                Err(_) => self.cash += g.paid,
             }
         }
         self.rebuild_walls();
         let open: f32 = self.zones.iter().filter(|z| !z.closed).map(|z| self.quote_wall(&z.poly, false).2).sum();
         let locked = self.locked.gates.min(gates.len());
-        let why = if self.gates.len() < locked || self.gates[..locked].iter().zip(&gates).any(|(a, b)| a.dist(*b) > 0.1) {
+        let why = if self.gates.len() < locked || self.gates[..locked].iter().zip(&gates).any(|(a, b)| a.at.dist(b.at) > 0.1) {
             Some("That would move a locked gate")
         } else if closed && sides_cross(&self.zones[z].poly) {
             Some("The sides cross")

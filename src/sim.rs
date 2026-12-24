@@ -26,6 +26,8 @@ pub const MAX_ZONES: usize = 4;
 pub const MAX_COVERAGE: f32 = 0.30;
 pub const MAX_LINE_WALL: f32 = 300.0;
 pub const GATE_COST: i32 = 50;
+/// What one gate costs to take to level 2, 3 and 4. Its health is the wall's at that level.
+pub const GATE_UPGRADE: [i32; 3] = [50, 100, 200];
 pub const CORRIDOR_WIDTH: f32 = 150.0;
 pub const MIN_GATE_WALL: f32 = 20.0;
 const OUTBREAK_GAP: f32 = 60.0;
@@ -144,6 +146,14 @@ pub struct Zone {
     pub breached: bool,
     pub people: u32,
     pub land: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Gate {
+    pub at: P,
+    /// Upgrades bought for this gate alone, 0 to 3. Upgrading its wall does not change it.
+    pub level: usize,
+    pub paid: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -314,6 +324,8 @@ pub struct Game {
     building_at: Vec<u32>,
     sights: SightCache,
     pub wall_hp: Vec<f32>,
+    /// Upgrade level each wall or gate cell was built at.
+    cell_level: Vec<u8>,
     /// Index into `zones` for wall cells.
     wall_zone: Vec<u16>,
     /// Second owner of a shared wall cell, else the same as `wall_zone`.
@@ -328,7 +340,7 @@ pub struct Game {
     pub zones: Vec<Zone>,
     /// Wall and gate cells that have been chewed or blown through.
     pub breaches: Vec<P>,
-    pub gates: Vec<P>,
+    pub gates: Vec<Gate>,
     pub goals: Vec<Goal>,
     pub units: Vec<Unit>,
     pub bridges: Vec<Bridge>,
@@ -539,7 +551,7 @@ impl Game {
             + g.vehicles.iter().map(|v| v.paid).sum::<i32>()
             + g.zones.iter().map(|z| z.paid).sum::<i32>()
             + g.goals.iter().map(|o| o.paid).sum::<i32>()
-            + g.gates.len() as i32 * GATE_COST;
+            + g.gates.iter().map(|g| g.paid).sum::<i32>();
         Some(g)
     }
 
@@ -636,6 +648,7 @@ impl Game {
             building_at,
             sights: Default::default(),
             wall_hp: vec![0.0; n],
+            cell_level: vec![0; n],
             wall_zone: vec![0; n],
             wall_zone2: vec![0; n],
             slots: 0,
@@ -940,7 +953,7 @@ impl Game {
                 let z = &self.zones[self.wall_zone[c] as usize];
                 let n = self.coverage_by(Ability::Repair, self.center(c));
                 if z.closed && !z.breached && n > 0 {
-                    self.wall_hp[c] = (self.wall_hp[c] + 20.0 + 20.0 * n as f32).min(WALL_HP[z.level]);
+                    self.wall_hp[c] = (self.wall_hp[c] + 20.0 + 20.0 * n as f32).min(self.full_hp(c));
                 }
             }
         }
@@ -963,7 +976,7 @@ impl Game {
     /// One point per damaged stretch: breaches, and walls or gates low on health.
     pub fn alerts(&self) -> Vec<P> {
         let low = (0..self.wall_hp.len())
-            .filter(|&c| self.wall_hp[c] > 0.0 && self.wall_hp[c] <= self.tune.wall_warning * WALL_HP[self.zones[self.wall_zone[c] as usize].level])
+            .filter(|&c| self.wall_hp[c] > 0.0 && self.wall_hp[c] <= self.tune.wall_warning * self.full_hp(c))
             .map(|c| self.center(c));
         let mut out: Vec<P> = Vec::new();
         for q in self.breaches.iter().copied().chain(low) {
@@ -1226,6 +1239,7 @@ impl Game {
     fn rebuild_walls(&mut self) {
         self.breaches.clear();
         self.wall_hp.fill(0.0);
+        self.cell_level.fill(0);
         self.wall_zone.fill(0);
         self.wall_zone2.fill(0);
         let mut group: Vec<usize> = (0..self.zones.len()).collect();
@@ -1263,6 +1277,7 @@ impl Game {
                 let other = (self.wall_hp[c] > 0.0).then(|| self.wall_zone[c]).filter(|&o| o != zi as u16);
                 if WALL_HP[z.level] >= self.wall_hp[c] {
                     self.wall_hp[c] = WALL_HP[z.level];
+                    self.cell_level[c] = z.level as u8;
                     self.wall_zone[c] = zi as u16;
                     self.wall_zone2[c] = other.unwrap_or(zi as u16);
                 } else if other.is_some() {
@@ -1273,8 +1288,9 @@ impl Game {
         self.slots = (0..zones.len()).filter(|&i| zones[i].closed).map(|i| group[i]).collect::<std::collections::HashSet<_>>().len();
         self.covered = (0..self.inside.len()).filter(|&c| self.inside[c] > 0 && self.play[c] && self.terrain[c] != Terrain::Water).count();
         for g in self.gates.clone() {
-            for c in self.gate_cells(g) {
+            for c in self.gate_cells(g.at) {
                 self.gate[c] = true;
+                (self.cell_level[c], self.wall_hp[c]) = (g.level as u8, WALL_HP[g.level]);
             }
         }
         self.update_specials();
@@ -1370,9 +1386,64 @@ impl Game {
         self.planning()?;
         let c = self.gate_spot(at)?;
         self.pay(GATE_COST)?;
-        self.gates.push(self.center(c));
+        self.gates.push(Gate { at: self.center(c), level: 0, paid: GATE_COST });
         self.rebuild_walls();
         Ok(())
+    }
+
+    fn full_hp(&self, c: usize) -> f32 {
+        WALL_HP[self.cell_level[c] as usize]
+    }
+
+    pub fn gate_near(&self, at: P, within: f32) -> Option<usize> {
+        (0..self.gates.len()).filter(|&i| self.gates[i].at.dist(at) <= within).min_by(|&a, &b| self.gates[a].at.dist(at).total_cmp(&self.gates[b].at.dist(at)))
+    }
+
+    /// Health left and full health of the gate's weakest part.
+    pub fn gate_hp(&self, i: usize) -> (f32, f32) {
+        let at = self.gates[i].at;
+        let c = self.cell(at);
+        // A chewed-through cell stops being a gate, so look for the hole itself.
+        if self.breaches.iter().any(|b| (b.x - at.x).abs() < CELL * 1.5 && (b.y - at.y).abs() < CELL * 1.5) {
+            return (0.0, self.full_hp(c));
+        }
+        let (x, y) = (c % self.gw, c / self.gw);
+        let near = (y.saturating_sub(1)..(y + 2).min(self.gh)).flat_map(|y| (x.saturating_sub(1)..(x + 2).min(self.gw)).map(move |x| y * self.gw + x));
+        let left = near.filter(|&n| self.gate[n]).map(|n| self.wall_hp[n].max(0.0)).fold(self.full_hp(c), f32::min);
+        (left, self.full_hp(c))
+    }
+
+    /// Price of the gate's next level.
+    pub fn gate_upgrade_cost(&self, i: usize) -> Option<i32> {
+        GATE_UPGRADE.get(self.gates[i].level).copied()
+    }
+
+    /// Health of a gate or wall at `level` (0 to 3).
+    pub fn level_hp(level: usize) -> f32 {
+        WALL_HP[level.min(3)]
+    }
+
+    pub fn upgrade_gate(&mut self, i: usize) -> Result<(), &'static str> {
+        self.planning()?;
+        let cost = self.gate_upgrade_cost(i).ok_or("Gate is already level 4")?;
+        self.pay(cost)?;
+        let g = &mut self.gates[i];
+        (g.level, g.paid) = (g.level + 1, g.paid + cost);
+        self.rebuild_walls();
+        Ok(())
+    }
+
+    pub fn sell_gate(&mut self, i: usize) -> Result<(), &'static str> {
+        self.planning()?;
+        self.cash += self.gates.remove(i).paid;
+        self.rebuild_walls();
+        Ok(())
+    }
+
+    /// Unit vector along the wall a gate sits in.
+    pub fn gate_dir(&self, at: P) -> P {
+        let edge = self.zones.iter().flat_map(|z| Self::edges(&z.poly, z.closed)).min_by(|a, b| segment_dist(at, a.0, a.1).total_cmp(&segment_dist(at, b.0, b.1)));
+        edge.map_or(p(1.0, 0.0), |(a, b)| p((b.x - a.x) / a.dist(b).max(0.1), (b.y - a.y) / a.dist(b).max(0.1)))
     }
 
     /// Every spot along the walls that takes a gate.
@@ -1463,7 +1534,7 @@ impl Game {
             None
         } else if closed.peek().is_none() {
             Some("No safe zone, so nobody can be saved. Press Ready again to start anyway.")
-        } else if closed.any(|z| !self.gates.iter().any(|&g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g, a, b) <= 2.0 * CELL))) {
+        } else if closed.any(|z| !self.gates.iter().any(|g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g.at, a, b) <= 2.0 * CELL))) {
             Some("A zone has no gate, so nobody can get in. Press Ready again to start anyway.")
         } else {
             None
@@ -1480,6 +1551,9 @@ impl Game {
     /// Upgrade the unit or the wall under the cursor.
     pub fn upgrade(&mut self, at: P) -> Result<(), &'static str> {
         self.planning()?;
+        if let Some(i) = self.gate_near(at, 6.0) {
+            return self.upgrade_gate(i);
+        }
         if let Some(i) = self.unit_near(at) {
             let list = Self::upgrade_cost(&self.units[i]).ok_or("Cannot upgrade further")?;
             let u = &self.units[i];
@@ -1663,13 +1737,11 @@ impl Game {
                 return Err(LOCKED);
             }
             self.cash += self.vehicles.remove(i).paid;
-        } else if let Some(i) = self.gates.iter().position(|g| g.dist(at) < 10.0) {
+        } else if let Some(i) = self.gate_near(at, 10.0) {
             if i < l.gates {
                 return Err(LOCKED);
             }
-            self.gates.remove(i);
-            self.cash += GATE_COST;
-            self.rebuild_walls();
+            self.sell_gate(i)?;
         } else if let Some(i) = self.goals.iter().position(|g| g.from.dist(at) < 15.0 || g.to.dist(at) < 15.0) {
             if i < l.goals {
                 return Err(LOCKED);
@@ -1683,8 +1755,8 @@ impl Game {
             self.cash += zone.paid;
             self.reprice_zones();
             // Gates on the removed wall are refunded too.
-            let kept: Vec<P> = self.gates.iter().copied().filter(|&g| !self.gate_cells(g).is_empty()).collect();
-            self.cash += (self.gates.len() - kept.len()) as i32 * GATE_COST;
+            let (kept, lost): (Vec<Gate>, Vec<Gate>) = self.gates.iter().copied().partition(|g| !self.gate_cells(g.at).is_empty());
+            self.cash += lost.iter().map(|g| g.paid).sum::<i32>();
             self.gates = kept;
             self.rebuild_walls();
         } else {
@@ -2539,7 +2611,7 @@ impl Game {
                 for nx in x.saturating_sub(3)..(x + 4).min(self.gw) {
                     let n = ny * self.gw + nx;
                     if self.wall_hp[n] > 0.0 && self.center(n).dist(z.pos) <= 9.0 {
-                        self.wall_hp[n] -= 0.1 * WALL_HP[self.zones[self.wall_zone[n] as usize].level];
+                        self.wall_hp[n] -= 0.1 * self.full_hp(n);
                         if self.wall_hp[n] <= 0.0 {
                             self.breach(n);
                             broke = true;
@@ -3320,6 +3392,59 @@ pub(crate) mod tests {
         for q in [p(300.0, 90.0), p(340.0, 130.0), p(300.0, 170.0), p(260.0, 130.0)] {
             assert!(g.gate_cells(q).iter().any(|&c| g.wall_hp[c] > 0.0), "no wall at {} {}", q.x, q.y);
         }
+    }
+
+    #[test]
+    fn an_upgraded_gate_holds_longer_and_warns_at_its_own_quarter() {
+        let walled = || {
+            let mut g = Game::new(test_map(), 0, 1);
+            g.cash = 100_000;
+            g.add_wall(vec![p(60.0, 300.0), p(120.0, 300.0), p(120.0, 360.0), p(60.0, 360.0)], true).unwrap();
+            g.add_gate(p(120.0, 330.0)).unwrap();
+            g
+        };
+        let chew = |level: usize| {
+            let mut g = walled();
+            g.outbreaks.clear();
+            g.tune.die_out_count = 0;
+            let cash = g.cash;
+            for _ in 0..level {
+                g.upgrade(g.gates[0].at).unwrap();
+            }
+            assert_eq!((g.gates[0].level, g.gate_hp(0).1, g.zones[0].level), (level, WALL_HP[level], 0));
+            let paid = cash - g.cash;
+            g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
+            g.initial_civs = 1;
+            g.start();
+            for i in 0..5 {
+                g.spawn_zombie(p(135.0, 326.0 + i as f32 * 2.0));
+            }
+            let ticks = (1..20_000).find(|_| {
+                g.step();
+                g.gate_hp(0).0 <= 0.0
+            });
+            (ticks.expect("never broke"), paid)
+        };
+        let ((weak, free), (strong, paid)) = (chew(0), chew(2));
+        assert!(strong > 2 * weak, "{weak} then {strong} ticks");
+        assert_eq!((free, paid), (0, GATE_UPGRADE[0] + GATE_UPGRADE[1]));
+
+        let mut g = walled();
+        g.upgrade_gate(0).unwrap();
+        // 700 HP is over a quarter of a plain wall, under a quarter of this gate.
+        for c in 0..g.wall_hp.len() {
+            if g.gate[c] && g.wall_hp[c] > 0.0 {
+                g.wall_hp[c] = 700.0;
+            }
+        }
+        assert_eq!(g.alerts().len(), 1);
+        g.upgrade(p(60.0, 330.0)).unwrap();
+        assert_eq!((g.gates[0].level, g.zones[0].level, g.gate_hp(0).1), (1, 1, WALL_HP[1]));
+        g.upgrade(p(60.0, 330.0)).unwrap();
+        assert_eq!((g.gates[0].level, g.zones[0].level, g.gate_hp(0).1), (1, 2, WALL_HP[1]), "wall upgrades leave the gate alone");
+        let cash = g.cash;
+        g.sell_gate(0).unwrap();
+        assert_eq!(g.cash - cash, GATE_COST + GATE_UPGRADE[0]);
     }
 
     #[test]
@@ -4533,7 +4658,7 @@ mod review_tests {
         let mut g = base();
         g.add_wall(sq(400.0, 300.0, 60.0), true).unwrap();
         g.add_gate(p(400.0, 330.0)).unwrap();
-        g.spawn_zombie(g.gates[0]);
+        g.spawn_zombie(g.gates[0].at);
         let c = g.cell(g.zombies[0].pos);
         assert!(g.walkable(c) && g.inside[c] == 0);
     }

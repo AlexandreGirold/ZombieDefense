@@ -82,6 +82,9 @@ pub enum Action {
     /// Unit panel: upgrade or refund this unit.
     LevelUp(usize),
     SellUnit(usize),
+    /// Gate panel: upgrade or refund this gate.
+    LevelGate(usize),
+    SellGate(usize),
     /// Units list: select this unit and look at it.
     Look(usize),
     /// Volume up or down a step.
@@ -111,6 +114,8 @@ pub enum Sel {
     Special(usize),
     /// Index into `Game::units`.
     Unit(usize),
+    /// Index into `Game::gates`.
+    Gate(usize),
 }
 
 pub struct App {
@@ -395,6 +400,19 @@ impl App {
                 if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
                     let r = self.game.upgrade(at);
                     self.say(r);
+                }
+            }
+            Action::LevelGate(i) => {
+                if i < self.game.gates.len() {
+                    let r = self.game.upgrade_gate(i);
+                    self.say(r);
+                }
+            }
+            Action::SellGate(i) => {
+                if i < self.game.gates.len() {
+                    let r = self.game.sell_gate(i);
+                    self.say(r);
+                    self.selected = None;
                 }
             }
             Action::SellUnit(i) => {
