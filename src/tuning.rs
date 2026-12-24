@@ -65,6 +65,8 @@ pub struct Tuning {
     pub explosive_share: f32,
     pub shielded_share: f32,
     pub swimmer_share: f32,
+    /// Share of a finished mosh pit that merges into giants, ten to one.
+    pub giant_share: f32,
     pub mutant_hp_multiplier: f32,
     pub shield_block: f32,
     /// Seconds between mosh pits, 0 turns them off; first stage that has them.
@@ -135,6 +137,7 @@ impl Default for Tuning {
             explosive_share: 0.4,
             shielded_share: 0.2,
             swimmer_share: 0.4,
+            giant_share: 0.2,
             mutant_hp_multiplier: 3.0,
             shield_block: 3.0,
             mosh_interval: 15.0,
