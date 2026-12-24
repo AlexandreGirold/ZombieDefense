@@ -1,6 +1,9 @@
 //! OSM extract -> zombiedefense .map (zmap 1).
 //!
-//!   cargo run --release -- INPUT.osm.pbf "Name" OUTPUT.map
+//!   cargo run --release -- INPUT.osm.pbf "Name" OUTPUT.map [--crop west,south,east,north] [--focus lon,lat]
+//!
+//! INPUT may also be plain .osm XML (openstreetmap.org "Export"). The result is always a 16:9 landscape window:
+//! the largest one inside the data (or the --crop rectangle), centred on --focus if given.
 //!
 //! Getting a .pbf for another city: download a ready-made city extract from
 //! https://download.bbbike.org/osm/bbbike/ (or draw your own rectangle at https://extract.bbbike.org/,
@@ -31,20 +34,72 @@ struct Osm {
     nodes: HashMap<i64, (f64, f64)>, // lat, lon
     ways: BTreeMap<i64, Way>,
     relations: Vec<Relation>,
+    /// Tagged points of interest: lat, lon, (rank, ability).
+    pois: Vec<(f64, f64, (u8, &'static str))>,
+    /// south, west, north, east from the file itself.
+    bounds: Option<[f64; 4]>,
 }
 
 fn tags<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Tags {
     it.map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
+/// Ability of a tagged thing; the lower rank wins when a building has several.
+fn special(t: &Tags) -> Option<(u8, &'static str)> {
+    let is = |k: &str, v: &[&str]| v.contains(&tag(t, k));
+    let table = [
+        (is("amenity", &["hospital", "clinic"]) || is("healthcare", &["hospital", "clinic", "urgent_care"]), "medic"),
+        (
+            is("aeroway", &["terminal", "aerodrome"]) || is("railway", &["station", "halt"]) || is("building", &["train_station"]) || is("public_transport", &["station"]),
+            "evacuate",
+        ),
+        (is("aeroway", &["helipad", "heliport", "hangar"]), "airlift"),
+        (is("amenity", &["police"]), "police"),
+        (
+            is("amenity", &["fuel"]) || is("shop", &["gas"]) || is("power", &["plant"]) || is("industrial", &["gas", "oil", "chemical", "refinery"]) || is("content", &["gas", "fuel", "oil", "propane"]),
+            "explosive",
+        ),
+        (
+            is("office", &["government", "telecommunication"]) || is("amenity", &["courthouse", "fire_station", "studio"]) || is("man_made", &["communications_tower"]),
+            "radio",
+        ),
+        (is("amenity", &["townhall", "school", "community_centre", "university", "college"]), "broadcast"),
+        (is("shop", &["sports", "outdoor"]) || is("military", &["armory"]), "supply"),
+        (is("shop", &["weapons", "hunting"]) || !is("military", &["", "no"]) || is("building", &["military", "barracks"]) || is("landuse", &["military"]), "command"),
+        (is("amenity", &["bank"]) || is("shop", &["hardware", "doityourself"]), "repair"),
+        (is("shop", &["supermarket", "mall", "department_store", "convenience", "greengrocer"]), "budget"),
+    ];
+    table.iter().position(|r| r.0).map(|i| (i as u8, table[i].1))
+}
+
+fn node(osm: &mut Osm, id: i64, lat: f64, lon: f64, t: &Tags) {
+    osm.nodes.insert(id, (lat, lon));
+    osm.pois.extend(special(t).map(|a| (lat, lon, a)));
+}
+
+fn relation(osm: &mut Osm, id: i64, t: Tags, members: impl Iterator<Item = (i64, bool)>) {
+    if t.get("type").is_some_and(|v| v == "multipolygon") {
+        osm.relations.push(Relation { id, tags: t, members: members.collect() });
+    }
+}
+
 fn load(path: &str) -> Res<Osm> {
+    if path.ends_with(".osm") || path.ends_with(".xml") {
+        return load_xml(&std::fs::read_to_string(path)?);
+    }
     let mut osm = Osm::default();
+    for blob in BlobReader::from_path(path)? {
+        if let BlobDecode::OsmHeader(h) = blob?.decode()? {
+            osm.bounds = h.bbox().map(|b| [b.bottom, b.left, b.top, b.right]);
+            break;
+        }
+    }
     ElementReader::from_path(path)?.for_each(|e| match e {
         Element::Node(n) => {
-            osm.nodes.insert(n.id(), (n.lat(), n.lon()));
+            node(&mut osm, n.id(), n.lat(), n.lon(), &tags(n.tags()));
         }
         Element::DenseNode(n) => {
-            osm.nodes.insert(n.id(), (n.lat(), n.lon()));
+            node(&mut osm, n.id(), n.lat(), n.lon(), &tags(n.tags()));
         }
         Element::Way(w) => {
             osm.ways.insert(
@@ -56,33 +111,46 @@ fn load(path: &str) -> Res<Osm> {
             );
         }
         Element::Relation(r) => {
-            let t = tags(r.tags());
-            if t.get("type").is_some_and(|v| v == "multipolygon") {
-                let members = r
-                    .members()
-                    .filter(|m| m.member_type == RelMemberType::Way)
-                    .map(|m| (m.member_id, m.role().is_ok_and(|role| role == "inner")))
-                    .collect();
-                osm.relations.push(Relation {
-                    id: r.id(),
-                    tags: t,
-                    members,
-                });
-            }
+            let members = r
+                .members()
+                .filter(|m| m.member_type == RelMemberType::Way)
+                .map(|m| (m.member_id, m.role().is_ok_and(|role| role == "inner")));
+            relation(&mut osm, r.id(), tags(r.tags()), members);
         }
     })?;
     Ok(osm)
 }
 
-/// south, west, north, east: from the file header, else the dense area of the nodes.
-fn data_bbox(path: &str, osm: &Osm) -> Res<[f64; 4]> {
-    for blob in BlobReader::from_path(path)? {
-        if let BlobDecode::OsmHeader(h) = blob?.decode()? {
-            if let Some(b) = h.bbox() {
-                return Ok([b.bottom, b.left, b.top, b.right]);
+fn load_xml(text: &str) -> Res<Osm> {
+    let doc = roxmltree::Document::parse(text)?;
+    let mut osm = Osm::default();
+    for e in doc.root_element().children().filter(|e| e.is_element()) {
+        let attr = |k: &str| e.attribute(k).ok_or_else(|| format!("<{}> without {k}", e.tag_name().name()));
+        let kids = |name: &'static str| e.children().filter(move |c| c.has_tag_name(name));
+        let t = tags(kids("tag").filter_map(|c| Some((c.attribute("k")?, c.attribute("v")?))));
+        match e.tag_name().name() {
+            "bounds" => osm.bounds = Some([attr("minlat")?.parse()?, attr("minlon")?.parse()?, attr("maxlat")?.parse()?, attr("maxlon")?.parse()?]),
+            "node" => node(&mut osm, attr("id")?.parse()?, attr("lat")?.parse()?, attr("lon")?.parse()?, &t),
+            "way" => {
+                let refs = kids("nd").filter_map(|c| c.attribute("ref")?.parse().ok()).collect();
+                osm.ways.insert(attr("id")?.parse()?, Way { refs, tags: t });
             }
-            break;
+            "relation" => {
+                let members = kids("member")
+                    .filter(|c| c.attribute("type") == Some("way"))
+                    .filter_map(|c| Some((c.attribute("ref")?.parse().ok()?, c.attribute("role") == Some("inner"))));
+                relation(&mut osm, attr("id")?.parse()?, t, members);
+            }
+            _ => {}
         }
+    }
+    Ok(osm)
+}
+
+/// south, west, north, east: from the file, else the dense area of the nodes.
+fn data_bbox(osm: &Osm) -> Res<[f64; 4]> {
+    if let Some(b) = osm.bounds {
+        return Ok(b);
     }
     let mut lat: Vec<f64> = osm.nodes.values().map(|n| n.0).collect();
     let mut lon: Vec<f64> = osm.nodes.values().map(|n| n.1).collect();
@@ -94,6 +162,18 @@ fn data_bbox(path: &str, osm: &Osm) -> Res<[f64; 4]> {
     let k = lat.len() / 200; // drop stray far-away nodes
     let last = lat.len() - 1 - k;
     Ok([lat[k], lon[k], lat[last], lon[last]])
+}
+
+/// Largest 16:9 (in metres) window inside the bbox, centred on `focus` (lon, lat) as far as it fits.
+fn window([s, w, n, e]: [f64; 4], focus: Option<(f64, f64)>) -> [f64; 4] {
+    let kx = ((s + n) / 2.0).to_radians().cos(); // metres per degree, lon relative to lat
+    let (width, height) = ((e - w) * kx, n - s);
+    let dw = width.min(height * 16.0 / 9.0) / kx;
+    let dh = height.min(width * 9.0 / 16.0);
+    let (lon, lat) = focus.unwrap_or(((w + e) / 2.0, (s + n) / 2.0));
+    let west = (lon - dw / 2.0).max(w).min(e - dw);
+    let south = (lat - dh / 2.0).max(s).min(n - dh);
+    [south, west, south + dh, west + dw]
 }
 
 /// Joins node-id chains end to end. Coastline is directed, so it must not be reversed.
@@ -468,7 +548,12 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
     };
     // output lines by kind, in draw order
     let mut out: [(char, Vec<String>); 6] = ['W', 'L', 'P', 'B', 'R', 'G'].map(|k| (k, Vec::new()));
-    let mut push = |kind: char, line: Option<String>| {
+    // one entry per B line: the ability from the building's own tags
+    let mut own: Vec<Option<(u8, &str)>> = Vec::new();
+    let mut push = |kind: char, line: Option<String>, t: Option<&Tags>| {
+        if kind == 'B' && line.is_some() {
+            own.push(t.and_then(special));
+        }
         out.iter_mut().find(|o| o.0 == kind).unwrap().1.extend(line)
     };
     let polygon = |prefix: String, pts: Vec<Pt>| item(prefix, &clip_poly(pts, w, h), h, false);
@@ -518,13 +603,14 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
                     push(
                         kind,
                         item(format!("{kind} {}", road_width(hw)), &piece, h, true),
+                        None,
                     );
                 }
             }
         }
         if let Some(kind) = area_kind(t) {
             if closed(&way.refs) && !(!hw.is_empty() && tag(t, "area") != "yes") {
-                push(kind, outline(prefix(kind, t, id), &way.refs));
+                push(kind, outline(prefix(kind, t, id), &way.refs), Some(t));
             }
         }
     }
@@ -545,9 +631,9 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
             // rings left open by the extract's edge are closed with a straight line
             for refs in stitch(parts.map(|p| p.refs.clone()).collect(), true) {
                 if inner {
-                    push('L', outline("L".into(), &refs));
+                    push('L', outline("L".into(), &refs), None);
                 } else {
-                    push(kind, outline(prefix(kind, &rel.tags, rel.id), &refs));
+                    push(kind, outline(prefix(kind, &rel.tags, rel.id), &refs), Some(&rel.tags));
                 }
             }
         }
@@ -569,10 +655,10 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
     }
     let (water, land) = coast_polys(chains, w, h);
     for p in water {
-        push('W', polygon("W".into(), p));
+        push('W', polygon("W".into(), p), None);
     }
     for p in land {
-        push('L', polygon("L".into(), p));
+        push('L', polygon("L".into(), p), None);
     }
 
     let r = |v: f64| (v * 10.0).round() / 10.0;
@@ -581,16 +667,67 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
         text.push_str(line);
         text.push('\n');
     }
+    // S <ability> <index of the B line>: own tags first, else the best POI inside the footprint.
+    let pois: Vec<(Pt, (u8, &str))> = osm.pois.iter().map(|&(lat, lon, a)| (((lon - west) * kx, h - (lat - s) * ky), a)).collect();
+    let buildings = &out.iter().find(|o| o.0 == 'B').unwrap().1;
+    for (i, (line, own)) in buildings.iter().zip(own).enumerate() {
+        let v: Vec<f64> = line.split(' ').skip(2).filter_map(|x| x.parse().ok()).collect();
+        let poly: Vec<Pt> = v.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        let found = own.or_else(|| pois.iter().filter(|p| contains(&poly, p.0)).map(|p| p.1).min());
+        if let Some((_, ability)) = found {
+            text.push_str(&format!("S {ability} {i}\n"));
+        }
+    }
     text
 }
 
+fn contains(poly: &[Pt], q: Pt) -> bool {
+    let mut inside = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a.1 <= q.1) != (b.1 <= q.1) && q.0 < a.0 + (q.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn numbers<const N: usize>(s: &str) -> Res<[f64; N]> {
+    let v = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<Vec<_>, _>>()?;
+    let v: [f64; N] = v.try_into().map_err(|_| format!("expected {N} numbers: {s}"))?;
+    if v.iter().any(|x| !x.is_finite()) {
+        return Err("numbers must be finite".into());
+    }
+    Ok(v)
+}
+
 fn main() -> Res<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let usage = "usage: import_osm INPUT.osm[.pbf] \"Name\" OUTPUT.map [--crop west,south,east,north] [--focus lon,lat]";
+    let (mut args, mut crop, mut focus) = (Vec::new(), None, None);
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--crop" => {
+                let [w, s, e, n] = numbers(&it.next().ok_or(usage)?)?;
+                if w >= e || s >= n {
+                    return Err("--crop must be west,south,east,north".into());
+                }
+                crop = Some([s, w, n, e]);
+            }
+            "--focus" => focus = Some(numbers(&it.next().ok_or(usage)?)?.into()),
+            _ => args.push(a),
+        }
+    }
     let [input, name, output] = args.as_slice() else {
-        return Err("usage: import_osm INPUT.osm.pbf \"Name\" OUTPUT.map".into());
+        return Err(usage.into());
     };
     let osm = load(input)?;
-    let bbox = data_bbox(input, &osm)?;
+    let area = match crop {
+        Some(c) => c,
+        None => data_bbox(&osm)?,
+    };
+    let bbox = window(area, focus.map(|[lon, lat]: [f64; 2]| (lon, lat)));
+    println!("area (west,south,east,north): {:.5},{:.5},{:.5},{:.5}", bbox[1], bbox[0], bbox[3], bbox[2]);
     std::fs::write(
         output,
         convert(&osm, &name.replace(['\n', '\r'], " "), bbox),
@@ -660,5 +797,26 @@ mod tests {
             clip_line(&[(-5.0, 5.0), (15.0, 5.0)], 10.0, 10.0),
             vec![vec![(0.0, 5.0), (10.0, 5.0)]]
         );
+    }
+
+    #[test]
+    fn xml_poi_inside_a_building_makes_it_special() {
+        let osm = load_xml(
+            r#"<osm><bounds minlat="0" minlon="0" maxlat="0.001" maxlon="0.002"/>
+            <node id="1" lat="0.0002" lon="0.0002"/><node id="2" lat="0.0002" lon="0.0008"/>
+            <node id="3" lat="0.0008" lon="0.0008"/><node id="4" lat="0.0008" lon="0.0002"/>
+            <node id="5" lat="0.0005" lon="0.0005"><tag k="amenity" v="police"/></node>
+            <way id="9"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/><tag k="building" v="yes"/></way></osm>"#,
+        )
+        .unwrap();
+        let map = convert(&osm, "x", data_bbox(&osm).unwrap());
+        assert!(map.ends_with("\nS police 0\n"), "{map}");
+    }
+
+    #[test]
+    fn window_is_wide() {
+        let [s, w, n, e] = window([0.0, 0.0, 0.09, 0.016], Some((0.0, 0.09)));
+        assert!(((e - w) / (n - s) - 16.0 / 9.0).abs() < 1e-3);
+        assert!((n - 0.09).abs() < 1e-9 && w == 0.0);
     }
 }

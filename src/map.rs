@@ -40,6 +40,68 @@ pub struct Line {
     pub pts: Vec<P>,
 }
 
+/// Special building abilities (SPEC Part 6). Militia and the roof abilities are not implemented.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ability {
+    Broadcast,
+    RadioTower,
+    Police,
+    Supply,
+    CommandPost,
+    Budget,
+    Repair,
+    Medic,
+    Airlift,
+    Evacuate,
+    Explosive,
+}
+
+impl Ability {
+    pub const ALL: [Ability; 11] = {
+        use Ability::*;
+        [Broadcast, RadioTower, Police, Supply, CommandPost, Budget, Repair, Medic, Airlift, Evacuate, Explosive]
+    };
+    /// Token used on `S` lines of a map file.
+    pub fn key(self) -> &'static str {
+        ["broadcast", "radio", "police", "supply", "command", "budget", "repair", "medic", "airlift", "evacuate", "explosive"][self as usize]
+    }
+    pub fn name(self) -> &'static str {
+        ["Broadcast", "Radio Tower", "Police", "Supply", "Command Post", "Budget", "Repair", "Medic", "Airlift", "Evacuate", "Explosive"][self as usize]
+    }
+    pub fn class(self) -> &'static str {
+        match self {
+            Ability::Broadcast | Ability::RadioTower | Ability::Police => "Civic",
+            Ability::Supply | Ability::CommandPost => "Armory",
+            Ability::Budget | Ability::Repair => "Trade",
+            Ability::Medic => "Medic",
+            Ability::Airlift => "Airlift",
+            Ability::Evacuate => "Evacuate",
+            Ability::Explosive => "Fuel",
+        }
+    }
+    /// Class colour in the Classes View, RGB.
+    pub fn color(self) -> (u8, u8, u8) {
+        match self.class() {
+            "Civic" => (70, 130, 255),
+            "Armory" => (255, 105, 180),
+            "Trade" => (240, 210, 40),
+            "Fuel" => (180, 60, 230),
+            _ => (60, 200, 90),
+        }
+    }
+}
+
+pub fn point_in(poly: &[P], q: P) -> bool {
+    let mut inside = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a.y <= q.y) != (b.y <= q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 #[derive(Clone, Default)]
 pub struct Map {
     pub name: String,
@@ -51,6 +113,8 @@ pub struct Map {
     pub buildings: Vec<Building>,
     pub roads: Vec<Line>,
     pub bridges: Vec<Line>,
+    /// (index into `buildings`, ability) for every classified building, before the per-cell cap.
+    pub specials: Vec<(usize, Ability)>,
 }
 
 pub fn area(poly: &[P]) -> f32 {
@@ -77,6 +141,15 @@ impl Map {
                 continue;
             }
             if tag.is_empty() {
+                continue;
+            }
+            if tag == "S" {
+                // Unknown abilities are skipped so newer maps still load.
+                let (key, index) = rest.split_once(' ').ok_or_else(bad)?;
+                let index: usize = index.trim().parse().map_err(|_| bad())?;
+                if let Some(a) = Ability::ALL.into_iter().find(|a| a.key() == key) {
+                    m.specials.push((index, a));
+                }
                 continue;
             }
             let mut v: Vec<f32> = rest.split_ascii_whitespace().map(|s| s.parse().map_err(|_| bad())).collect::<Result<_, _>>()?;
@@ -109,6 +182,9 @@ impl Map {
         }
         if m.w == 0.0 {
             return Err("missing size".into());
+        }
+        if m.specials.iter().any(|s| s.0 >= m.buildings.len()) {
+            return Err("S line points at a missing building".into());
         }
         Ok(m)
     }

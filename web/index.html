@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zombie Defense</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #14161a; color: #ddd; font: 16px system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; outline: none; }
+  #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; white-space: pre-wrap; pointer-events: none; }
+  #status[hidden] { display: none; }
+  #status.error { background: #14161aee; color: #ff8a80; pointer-events: auto; }
+  #credit { position: fixed; right: 4px; bottom: 124px; font-size: 11px; opacity: .8; text-shadow: 0 0 3px #000; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="glcanvas" tabindex="1"></canvas>
+<div id="status" role="status">Loading Zombie Defense…</div>
+<div id="credit">© OpenStreetMap contributors</div>
+<script>
+  var failed = false;
+  function fail(msg) {
+    if (failed) return; // the first error is the cause
+    failed = true;
+    var s = document.getElementById("status");
+    s.hidden = false; s.className = "error"; s.setAttribute("role", "alert");
+    s.textContent = "The game could not run.\n\n" + msg + "\n\nTry a current Chrome, Firefox, Edge or Safari with hardware acceleration on.";
+  }
+  window.alert = fail; // miniquad reports WebGL problems with alert()
+  addEventListener("error", function (e) { fail(e.message); });
+  addEventListener("unhandledrejection", function (e) { fail(String(e.reason)); });
+  // miniquad only logs load errors and Rust panics
+  var log = console.error;
+  console.error = function () { log.apply(console, arguments); fail(Array.prototype.join.call(arguments, " ")); };
+  addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  addEventListener("keydown", function (e) { if (/^F[1-5]$/.test(e.key)) e.preventDefault(); }, true);
+  if (!window.WebAssembly) fail("This browser does not support WebAssembly.");
+  else if (!document.createElement("canvas").getContext("webgl")) fail("WebGL is not available.");
+</script>
+<script src="mq_js_bundle.js"></script>
+<script>
+  // runs after the wasm is instantiated; main() follows synchronously, so the timeout fires once it has started
+  miniquad_add_plugin({ name: "page", version: 0, on_init: function () {
+    setTimeout(function () { if (!failed) document.getElementById("status").hidden = true; });
+  } });
+  load("zombiedefense.wasm");
+</script>
+</body>
+</html>

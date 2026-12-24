@@ -1,0 +1,369 @@
+//! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
+
+use crate::map::{p, P};
+use crate::sim::{badge, garrison_range, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST, MAX_COVERAGE, MAX_ZONES};
+use crate::view::{self, BOTTOM, TOP};
+use crate::{Action, App, Tool};
+use macroquad::prelude::*;
+
+const INK: Color = Color::new(0.85, 0.86, 0.90, 1.0);
+const DIM: Color = Color::new(0.52, 0.54, 0.62, 1.0);
+const PANEL: Color = Color::new(0.07, 0.07, 0.10, 0.94);
+
+pub struct Button {
+    pub rect: Rect,
+    pub label: String,
+    /// Right-aligned note, usually the price.
+    pub note: String,
+    pub action: Action,
+    pub active: bool,
+}
+
+fn button(x: f32, y: f32, w: f32, h: f32, label: impl Into<String>, note: impl Into<String>, action: Action, active: bool) -> Button {
+    Button { rect: Rect::new(x, y, w, h), label: label.into(), note: note.into(), action, active }
+}
+
+// shortcut: fixed column positions, fine down to about 1250 px wide; reflow if smaller windows matter.
+const COLUMNS: [(&str, f32); 3] = [("DEPLOY", 12.0), ("CIVILIANS", 396.0), ("BUILD", 580.0)];
+const COLUMN_W: f32 = 176.0;
+
+pub fn buttons(app: &App) -> Vec<Button> {
+    let g = &app.game;
+    let (w, h) = (screen_width(), screen_height());
+    let mut out = Vec::new();
+    let tool = |t: Tool| (Action::Pick(t), app.tool == t);
+    match g.phase {
+        Phase::Planning => {
+            let gate = format!("${GATE_COST}");
+            let columns: [Vec<(&str, &str, Tool)>; 3] = [
+                vec![
+                    ("[1] Garrison", "$15-225", Tool::Place(Kind::Garrison)),
+                    ("[2] Mortar", "$75+", Tool::Place(Kind::Mortar)),
+                    ("[3] Sniper", "$50", Tool::Place(Kind::Sniper)),
+                    ("[4] Spikes", "$1", Tool::Place(Kind::Spikes)),
+                    ("[5] Turret", "$90", Tool::Place(Kind::Turret)),
+                    ("[6] Mine Field", "$15", Tool::Place(Kind::Mine)),
+                    ("[7] C4", "$500", Tool::Place(Kind::C4)),
+                ],
+                vec![("[Q] Corridor", "$/len", Tool::Corridor), ("[E] Hold", "$/rad", Tool::Hold)],
+                vec![("[B] Safe Zone", "$100+", Tool::Zone), ("[Z] Wall", "$25+", Tool::Wall), ("[G] Gate", &gate, Tool::Gate), ("[F] Upgrade", "", Tool::Upgrade), ("[X] Refund", "", Tool::Refund)],
+            ];
+            for (col, rows) in columns.iter().enumerate() {
+                // DEPLOY and BUILD wrap into a second sub-column after four rows.
+                for (i, &(label, note, t)) in rows.iter().enumerate() {
+                    let (a, on) = tool(t);
+                    let x = COLUMNS[col].1 + (i / 4) as f32 * (COLUMN_W + 8.0);
+                    out.push(button(x, h - BOTTOM + 24.0 + (i % 4) as f32 * 23.0, COLUMN_W, 21.0, label, note, a, on));
+                }
+            }
+            let x = w - 232.0;
+            out.push(button(x, h - BOTTOM + 24.0, 220.0, 38.0, "[Spc] READY", "", Action::Ready, true));
+            out.push(button(x, h - BOTTOM + 66.0, 220.0, 22.0, "REFUND ALL", "", Action::RefundAll, false));
+            if !app.custom_map {
+                out.push(button(x, h - BOTTOM + 92.0, 220.0, 22.0, "[M] Map", g.map.name.clone(), Action::SwitchMap, false));
+            }
+        }
+        Phase::Battle => {
+            for (i, (key, name, c)) in [("8", "Paratroopers", Card::Paratroopers), ("9", "Airstrike", Card::Airstrike), ("0", "Cruise", Card::Cruise)].into_iter().enumerate() {
+                let (a, on) = tool(Tool::Card(c));
+                let cost = if c == Card::Cruise && g.cruise_uses > 0 { format!("x{}", g.cruise_uses) } else { format!("{}SP", c.cost()) };
+                out.push(button(12.0 + i as f32 * 178.0, h - 60.0, 170.0, 48.0, format!("[{key}] {name}"), cost, a, on));
+            }
+            if g.units.iter().any(|u| u.kind == Kind::C4 && !u.dead) {
+                out.push(button(12.0, h - 100.0, 170.0, 34.0, "[D] Detonate C4", "", Action::Detonate, false));
+            }
+            let x = w - 132.0;
+            for (i, (label, s)) in [("F1 1/2x", 0.5), ("F2 1x", 1.0), ("F3 2x", 2.0), ("F4 4x", 4.0), ("F5 8x", 8.0)].into_iter().enumerate() {
+                out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, label, "", Action::Speed(s), app.speed == s));
+            }
+            out.push(button(x, h - 46.0, 120.0, 34.0, if app.paused { "[Spc] Resume" } else { "[Spc] Pause" }, "", Action::Pause, app.paused));
+            out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, "[R] Retry", "", Action::Retry, false));
+        }
+        Phase::Won | Phase::Lost => {
+            out.push(button(w * 0.5 - 210.0, h * 0.5 + 40.0, 200.0, 44.0, "[R] Retry", "", Action::Retry, true));
+            out.push(button(w * 0.5 + 10.0, h * 0.5 + 40.0, 200.0, 44.0, "[N] New plan", "", Action::NewPlan, false));
+        }
+    }
+    out
+}
+
+fn top_center(w: f32) -> Rect {
+    Rect::new(w * 0.5 - 250.0, 0.0, 500.0, TOP)
+}
+
+fn stats_box(w: f32) -> Rect {
+    Rect::new(w - 200.0, 0.0, 200.0, 138.0)
+}
+
+/// Whether the screen point belongs to the HUD rather than the map.
+pub fn covers(app: &App, s: Vec2) -> bool {
+    let (w, h) = (screen_width(), screen_height());
+    top_center(w).contains(s)
+        || stats_box(w).contains(s)
+        || app.game.phase == Phase::Planning && s.y > h - BOTTOM
+        || buttons(app).iter().any(|b| b.rect.contains(s))
+}
+
+fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
+    draw_text(s, x, y, size, color);
+}
+
+fn width(s: &str, size: f32) -> f32 {
+    measure_text(s, None, size as u16, 1.0).width
+}
+
+fn centered(s: &str, x: f32, y: f32, size: f32, color: Color) {
+    text(s, x - width(s, size) * 0.5, y, size, color);
+}
+
+fn panel(r: Rect) {
+    draw_rectangle(r.x, r.y, r.w, r.h, PANEL);
+}
+
+/// Boxed lines next to the cursor, kept on screen.
+fn tooltip(at: Vec2, lines: &[(String, Color)]) {
+    let w = lines.iter().map(|l| width(&l.0, 18.0)).fold(0.0, f32::max) + 16.0;
+    let h = lines.len() as f32 * 19.0 + 10.0;
+    let x = if at.x + 18.0 + w > screen_width() { at.x - w - 12.0 } else { at.x + 18.0 };
+    let y = if at.y + 18.0 + h > screen_height() { at.y - h - 12.0 } else { at.y + 18.0 };
+    panel(Rect::new(x, y, w, h));
+    draw_rectangle_lines(x, y, w, h, 1.0, DIM);
+    for (i, (s, c)) in lines.iter().enumerate() {
+        text(s, x + 8.0, y + 18.0 + i as f32 * 19.0, 18.0, *c);
+    }
+}
+
+fn price(r: Result<i32, &'static str>) -> (String, Color) {
+    match r {
+        Ok(cost) => (format!("${cost}"), Color::new(0.45, 1.0, 0.55, 1.0)),
+        Err(e) => (e.to_string(), Color::new(1.0, 0.45, 0.4, 1.0)),
+    }
+}
+
+/// Facing a new cone weapon would get: towards the closest outbreak.
+fn aim_at(g: &Game, from: P) -> f32 {
+    g.outbreaks.iter().min_by(|a, b| a.dist(from).total_cmp(&b.dist(from))).map_or(0.0, |o| (o.y - from.y).atan2(o.x - from.x))
+}
+
+/// Ghost of the active tool under the cursor, plus its tooltip.
+fn ghost(app: &App) {
+    let (g, cam): (&Game, _) = (&app.game, &app.cam);
+    let at = cam.to_world(app.mouse);
+    let mut tips: Vec<(String, Color)> = Vec::new();
+    match app.tool {
+        Tool::Place(kind) => {
+            let q = app.quote(kind, at);
+            let (pos, building) = g.quote_unit(kind, at).map_or((at, None), |q| (q.2, q.3));
+            if building.is_some() || !kind.on_roof() {
+                let ghost = Unit { kind, pos, building, level: 0, base: 0, paid: 0, aim: aim_at(g, pos), ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
+                view::range(cam, g, &ghost);
+            }
+            view::unit_icon(cam, kind, pos, if q.is_ok() { 0.8 } else { 0.35 });
+            tips.push((kind.name().to_string(), INK));
+            tips.push(price(q));
+            if let (Kind::Garrison, Some(b)) = (kind, building) {
+                tips.push((format!("range {:.0} m", garrison_range(g.map.buildings[b].area)), DIM));
+            }
+        }
+        Tool::Zone | Tool::Wall => {
+            let closed = app.tool == Tool::Zone;
+            let mut poly = app.points.clone();
+            poly.push(at);
+            for w in poly.windows(2) {
+                view::line(cam, w[0], w[1], 2.0, SKYBLUE);
+            }
+            if closed && poly.len() > 2 {
+                view::line(cam, at, poly[0], 1.0, Color::new(0.4, 0.75, 1.0, 0.6));
+            }
+            for (i, &q) in app.points.iter().enumerate() {
+                let s = cam.to_screen(q);
+                draw_circle(s.x, s.y, if i == 0 { 7.0 } else { 4.0 }, SKYBLUE);
+            }
+            tips.push((if closed { "Safe zone" } else { "Wall" }.into(), INK));
+            if poly.len() >= if closed { 3 } else { 2 } {
+                let (cost, land, length) = g.quote_wall(&poly, closed);
+                tips.push(price(if cost > g.cash { Err("Not enough cash") } else { Ok(cost) }));
+                if cost > g.cash {
+                    tips.push((format!("needs ${cost}"), DIM));
+                }
+                if closed {
+                    let cov = (g.coverage() + land / g.walkable_land.max(1.0)) * 100.0;
+                    let col = if cov > MAX_COVERAGE * 100.0 { RED } else { INK };
+                    tips.push((format!("coverage {cov:.1}% of {:.0}%", MAX_COVERAGE * 100.0), col));
+                } else {
+                    tips.push((format!("length {length:.0} m"), INK));
+                }
+            }
+            tips.push(("Enter close, Backspace undo".into(), DIM));
+        }
+        Tool::Gate => {
+            tips.push(("Gate".into(), INK));
+            tips.push(price(app.gate_quote(at)));
+        }
+        Tool::Corridor => match app.drag {
+            Some(from) => {
+                view::goal(cam, Order::Corridor, from, at, 75.0);
+                tips.push((format!("Evac corridor ${:.0}", (30.0 + 7.0 * from.dist(at) * 150.0 / 10_000.0).round()), INK));
+            }
+            None => tips.push(("Drag from a crowd to a gate".into(), INK)),
+        },
+        Tool::Hold => match app.drag {
+            Some(from) => {
+                let r = from.dist(at).clamp(10.0, 200.0);
+                view::goal(cam, Order::Hold, from, at, r);
+                tips.push((format!("Hold zone ${:.0}", (r * 3.2).round()), INK));
+            }
+            None => tips.push(("Drag out a hold radius".into(), INK)),
+        },
+        Tool::Upgrade => {
+            tips.push(("Upgrade unit or wall".into(), INK));
+            if let Some(i) = g.unit_near(at) {
+                let u = &g.units[i];
+                view::range(cam, g, u);
+                tips.push((format!("{} level {}", u.kind.name(), u.level + 1), DIM));
+                tips.push(match Game::upgrade_cost(u) {
+                    Some(c) => price(if c > g.cash { Err("Not enough cash") } else { Ok(c) }),
+                    None => price(Err("Cannot upgrade further")),
+                });
+            }
+        }
+        Tool::Refund => tips.push(("Click to refund".into(), INK)),
+        Tool::Card(card) => {
+            tips.push((format!("{card:?}"), INK));
+            match card {
+                Card::Paratroopers => view::circle(cam, at, 12.0, 2.0, SKYBLUE),
+                Card::Cruise => view::danger(cam, at, 28.0),
+                Card::Airstrike => {
+                    let from = app.drag.unwrap_or(at);
+                    let len = from.dist(at);
+                    let (ux, uy) = if len > 5.0 { ((at.x - from.x) / len, (at.y - from.y) / len) } else { (1.0, 0.0) };
+                    for i in 0..6 {
+                        let d = i as f32 * 35.0;
+                        view::danger(cam, p(from.x + ux * d, from.y + uy * d), 70.0);
+                    }
+                    tips.push(("drag to set direction".into(), DIM));
+                }
+            }
+        }
+        Tool::None => hover_info(app, at, &mut tips),
+    }
+    if !tips.is_empty() && !covers(app, app.mouse) {
+        tooltip(app.mouse, &tips);
+    }
+}
+
+fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
+    let g = &app.game;
+    if let Some(u) = g.unit_near(at).map(|i| &g.units[i]) {
+        view::range(&app.cam, g, u);
+        tips.push((format!("{} level {}", u.kind.name(), u.level + 1), INK));
+        if u.kind.on_roof() {
+            tips.push((format!("ammo {}/{}  kills {}", u.ammo, magazine(u.kind, u.level), u.kills), DIM));
+        }
+        if u.kind == Kind::Sniper {
+            tips.push(("Shift+RMB drag to aim".into(), DIM));
+        }
+        return;
+    }
+    for (b, &line) in g.bridges.iter().zip(&app.bridge_lines) {
+        let l = &g.map.bridges[line];
+        if l.pts.windows(2).any(|s| crate::sim::segment_dist(at, s[0], s[1]) <= (l.width * 0.5).max(6.0)) {
+            let s = if b.down { "Bridge destroyed".into() } else { format!("Bridge {:.0}/{:.0} HP", b.hp, b.max_hp) };
+            tips.push((s, INK));
+            return;
+        }
+    }
+}
+
+pub fn draw(app: &App) {
+    let g = &app.game;
+    let (w, h) = (screen_width(), screen_height());
+    if matches!(g.phase, Phase::Planning | Phase::Battle) {
+        ghost(app);
+    }
+
+    let top = top_center(w);
+    panel(top);
+    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0, MAX_COVERAGE * 100.0);
+    centered(&cov, w * 0.5, 20.0, 20.0, INK);
+    let safe = format!("CIVILIANS SAFE: {:.1}% - NEED 4% - ZONES {}/{MAX_ZONES}", g.saved_percent(), g.zone_count());
+    centered(&safe, w * 0.5, 40.0, 20.0, INK);
+
+    let stats = stats_box(w);
+    panel(stats);
+    let rows = [
+        ("Cash", format!("${}", g.cash), GOLD),
+        ("SP", g.sp.to_string(), Color::new(0.75, 0.55, 1.0, 1.0)),
+        ("Civilians Left", format!("{:.1}%", g.saved_percent()), INK),
+        ("Zombies", g.zombies.len().to_string(), Color::from_rgba(112, 255, 168, 255)),
+        ("Zombie Health", format!("{:.0}", g.zombie_hp()), INK),
+        ("Kills", g.kills.to_string(), INK),
+        ("Time", format!("{}:{:02}", g.time as u32 / 60, g.time as u32 % 60), INK),
+        ("FPS", get_fps().to_string(), DIM),
+    ];
+    for (i, (label, value, color)) in rows.iter().enumerate() {
+        let y = 15.0 + i as f32 * 16.0;
+        text(label, stats.x + 10.0, y, 18.0, DIM);
+        text(value, w - 10.0 - width(value, 18.0), y, 18.0, *color);
+    }
+
+    let status = match g.phase {
+        Phase::Planning => format!("{}  PLANNING", g.map.name),
+        Phase::Battle if app.paused => format!("{}  PAUSED - cards can be aimed", g.map.name),
+        Phase::Battle => format!("{}  BATTLE {}x", g.map.name, app.speed),
+        _ => g.map.name.clone(),
+    };
+    panel(Rect::new(0.0, 0.0, width(&status, 18.0).max(width("wheel zoom, WASD pan, Esc", 16.0)) + 20.0, 44.0));
+    text(&status, 10.0, 18.0, 18.0, INK);
+    text("wheel zoom, WASD pan, Esc", 10.0, 36.0, 16.0, DIM);
+
+    if g.phase == Phase::Planning {
+        panel(Rect::new(0.0, h - BOTTOM, w, BOTTOM));
+        for (name, x) in COLUMNS {
+            text(name, x, h - BOTTOM + 18.0, 18.0, DIM);
+        }
+        text("READY UP", w - 232.0, h - BOTTOM + 18.0, 18.0, DIM);
+        let cash_color = if g.cash < 0 { RED } else { Color::new(1.0, 0.95, 0.6, 1.0) };
+        if w > 1350.0 {
+            centered(&format!("${}", g.cash), (950.0 + w - 232.0) * 0.5, h - 40.0, 44.0, cash_color);
+        }
+    }
+
+    let end = matches!(g.phase, Phase::Won | Phase::Lost);
+    if end {
+        let x = w * 0.5;
+        panel(Rect::new(x - 260.0, h * 0.5 - 170.0, 520.0, 280.0));
+        let (title, col) = if g.phase == Phase::Won { ("CITY SAVED", GREEN) } else { ("CITY LOST", RED) };
+        centered(title, x, h * 0.5 - 110.0, 64.0, col);
+        centered(&format!("Score {:.1}%   Badge: {}", g.saved_percent(), badge(g.saved_percent())), x, h * 0.5 - 50.0, 32.0, INK);
+        centered(&format!("{} civilians left, {} zombies killed, {}:{:02}", g.civs.len(), g.kills, g.time as u32 / 60, g.time as u32 % 60), x, h * 0.5 - 5.0, 20.0, DIM);
+    }
+
+    for b in buttons(app) {
+        let r = b.rect;
+        let ready = b.action == Action::Ready;
+        let fill = if ready {
+            Color::new(0.10, 0.36, 0.20, 1.0)
+        } else if b.active {
+            Color::new(0.16, 0.36, 0.42, 1.0)
+        } else if r.contains(app.mouse) {
+            Color::new(0.22, 0.22, 0.30, 1.0)
+        } else {
+            Color::new(0.11, 0.11, 0.15, 0.96)
+        };
+        draw_rectangle(r.x, r.y, r.w, r.h, fill);
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if b.active { INK } else { DIM });
+        let y = r.y + r.h * 0.5 + 5.0;
+        text(&b.label, r.x + 8.0, y, 18.0, INK);
+        text(&b.note, r.x + r.w - 8.0 - width(&b.note, 18.0), y, 18.0, GOLD);
+    }
+
+    if let Some((m, when)) = app.message {
+        if get_time() - when < 2.5 {
+            let y = h - BOTTOM - 46.0;
+            let tw = width(m, 26.0);
+            draw_rectangle((w - tw) * 0.5 - 14.0, y, tw + 28.0, 38.0, Color::new(0.42, 0.05, 0.08, 0.94));
+            centered(m, w * 0.5, y + 26.0, 26.0, WHITE);
+        }
+    }
+}

@@ -1,3 +1,572 @@
 mod map;
+#[cfg(not(target_arch = "wasm32"))]
+mod shots;
 mod sim;
-fn main(){}
+mod ui;
+mod view;
+
+use macroquad::prelude::*;
+use map::{p, Map, P};
+use sim::{Card, Game, Kind, Order, Phase, DT, GATE_COST};
+use view::{Cam, Effect};
+
+const HELSINKI: &str = include_str!("../maps/helsinki.map");
+const KOTKA: &str = include_str!("../maps/kotka.map");
+const CIVILIANS: usize = 6000;
+const SEED: u64 = 7;
+const MAX_STEPS: u32 = 12;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tool {
+    None,
+    Place(Kind),
+    Zone,
+    Wall,
+    Gate,
+    Corridor,
+    Hold,
+    Upgrade,
+    Refund,
+    Card(Card),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Action {
+    Pick(Tool),
+    Ready,
+    RefundAll,
+    Pause,
+    Speed(f32),
+    Detonate,
+    Retry,
+    NewPlan,
+    SwitchMap,
+}
+
+pub struct App {
+    pub game: Game,
+    map: Map,
+    /// The plan as it was at READY, for retry.
+    snapshot: Option<Game>,
+    pub cam: Cam,
+    city: Texture2D,
+    bridges_down: usize,
+    pub bridge_lines: Vec<usize>,
+    walls: Vec<(usize, f32, bool)>,
+    tint: Vec<(usize, usize)>,
+    effects: Vec<Effect>,
+    pub tool: Tool,
+    /// Corners of the zone or wall being drawn.
+    pub points: Vec<P>,
+    /// Where the current drag started.
+    pub drag: Option<P>,
+    aiming: Option<usize>,
+    pub mouse: Vec2,
+    pub paused: bool,
+    pub speed: f32,
+    accum: f32,
+    pub message: Option<(&'static str, f64)>,
+    pub custom_map: bool,
+}
+
+fn down_count(g: &Game) -> usize {
+    g.bridges.iter().filter(|b| b.down).count()
+}
+
+/// Fixed steps to run for `elapsed` game seconds. Backlog beyond the cap is dropped so it never spirals.
+fn take_steps(accum: &mut f32, elapsed: f32) -> u32 {
+    *accum += elapsed;
+    let n = (*accum / DT) as u32;
+    if n > MAX_STEPS {
+        *accum = 0.0;
+        return MAX_STEPS;
+    }
+    *accum -= n as f32 * DT;
+    n
+}
+
+/// Where most civilians are: the starting view centres here.
+fn main_crowd(g: &Game) -> P {
+    let near = |q: P| g.civs.iter().filter(|c| c.pos.dist(q) < 120.0).count();
+    g.civs.iter().step_by(40).map(|c| c.pos).max_by_key(|&q| near(q)).unwrap_or(p(g.map.w * 0.5, g.map.h * 0.5))
+}
+
+impl App {
+    fn new(map: Map, custom_map: bool) -> App {
+        let game = Game::new(map.clone(), CIVILIANS, SEED);
+        App {
+            cam: Cam::cover(map.w, map.h, (screen_width(), screen_height()), main_crowd(&game)),
+            city: view::raster(&game),
+            bridge_lines: view::bridge_lines(&game),
+            game,
+            map,
+            snapshot: None,
+            bridges_down: 0,
+            walls: Vec::new(),
+            tint: Vec::new(),
+            effects: Vec::new(),
+            tool: Tool::None,
+            points: Vec::new(),
+            drag: None,
+            aiming: None,
+            mouse: vec2(0.0, 0.0),
+            paused: false,
+            speed: 1.0,
+            accum: 0.0,
+            message: None,
+            custom_map,
+        }
+    }
+
+    pub fn say(&mut self, r: Result<(), &'static str>) {
+        if let Err(e) = r {
+            self.message = Some((e, get_time()));
+        }
+    }
+
+    fn pick(&mut self, tool: Tool) {
+        let planning = self.game.phase == Phase::Planning;
+        let ok = match tool {
+            Tool::Card(_) => self.game.phase == Phase::Battle,
+            Tool::None => true,
+            _ => planning,
+        };
+        if !ok {
+            return self.say(Err(if planning { "Cards are used during battle" } else { "Only during planning" }));
+        }
+        self.tool = tool;
+        self.points.clear();
+        self.drag = None;
+    }
+
+    pub fn act(&mut self, a: Action) {
+        match a {
+            Action::Pick(t) => self.pick(t),
+            Action::Ready => {
+                if self.game.phase != Phase::Planning {
+                } else if self.game.cash < 0 {
+                    self.say(Err("Cash below $0"));
+                } else {
+                    self.pick(Tool::None);
+                    self.snapshot = Some(self.game.clone());
+                    self.game.start();
+                    self.paused = false;
+                    self.accum = 0.0;
+                }
+            }
+            Action::RefundAll => {
+                self.game.refund_all();
+                self.points.clear();
+            }
+            Action::Pause => self.paused = !self.paused,
+            Action::Speed(s) => self.speed = s,
+            Action::Detonate => {
+                let r = self.game.detonate_c4();
+                self.say(r);
+            }
+            Action::Retry => {
+                if let Some(g) = self.snapshot.take() {
+                    self.restore(g);
+                }
+            }
+            Action::NewPlan => {
+                self.snapshot = None;
+                self.restore(Game::new(self.map.clone(), CIVILIANS, SEED));
+            }
+            Action::SwitchMap => {
+                if self.game.phase == Phase::Planning {
+                    let now = MAPS.iter().position(|m| Map::parse(m.1).is_ok_and(|x| x.name == self.map.name)).unwrap_or(0);
+                    let text = MAPS[(now + 1) % MAPS.len()].1;
+                    let map = Map::parse(text).expect("embedded map");
+                    let mouse = self.mouse;
+                    *self = App::new(map, false);
+                    self.mouse = mouse;
+                }
+            }
+        }
+    }
+
+    fn restore(&mut self, mut g: Game) {
+        g.dirty = true;
+        g.fx.clear();
+        // Fallen bridges stand again: redraw the city from the restored terrain.
+        let redraw = down_count(&g) != self.bridges_down;
+        self.game = g;
+        if redraw {
+            self.bridges_down = usize::MAX;
+        }
+        self.effects.clear();
+        self.tool = Tool::None;
+        self.points.clear();
+        self.drag = None;
+        self.aiming = None;
+        self.paused = false;
+        self.sync();
+    }
+
+    /// Refresh cached drawing data after the game changed.
+    fn sync(&mut self) {
+        if !self.game.dirty {
+            return;
+        }
+        self.game.dirty = false;
+        if down_count(&self.game) != self.bridges_down {
+            self.bridges_down = down_count(&self.game);
+            self.city = view::raster(&self.game);
+        }
+        if self.game.phase == Phase::Planning {
+            self.walls = view::wall_cells(&self.game);
+            self.tint = view::tint_runs(&self.game);
+        }
+    }
+
+    /// Advance the battle and effects by `dt` real seconds; returns the sim steps taken.
+    pub fn update(&mut self, dt: f32) -> u32 {
+        let mut steps = 0;
+        if self.game.phase == Phase::Battle && !self.paused {
+            steps = take_steps(&mut self.accum, dt.min(0.1) * self.speed);
+            for _ in 0..steps {
+                self.game.step();
+            }
+        }
+        if !self.paused {
+            self.effects.retain_mut(|e| {
+                e.ttl -= dt;
+                e.ttl > 0.0
+            });
+        }
+        for fx in self.game.fx.drain(..) {
+            let ttl = match fx {
+                sim::Fx::Shot(..) if self.effects.len() > 1500 => continue,
+                sim::Fx::Shot(..) => 0.08,
+                sim::Fx::Boom(..) => 0.4,
+            };
+            self.effects.push(Effect { fx, ttl });
+        }
+        self.sync();
+        steps
+    }
+
+    /// The corner list closes when clicking the first one again.
+    fn finish_shape(&mut self, loop_back: bool) {
+        let closed = self.tool == Tool::Zone;
+        let mut pts = self.points.clone();
+        if !closed && loop_back {
+            pts.push(pts[0]);
+        }
+        let r = self.game.add_wall(pts, closed);
+        if r.is_ok() {
+            self.points.clear(); // kept on failure so the player can fix it
+        }
+        self.say(r);
+    }
+
+    fn press(&mut self) {
+        let at = self.cam.to_world(self.mouse);
+        match self.tool {
+            Tool::None => {}
+            Tool::Place(k) => {
+                let r = self.game.place(k, at);
+                self.say(r);
+                if k == Kind::Spikes {
+                    self.drag = Some(at);
+                }
+            }
+            Tool::Zone | Tool::Wall => {
+                let near_first = self.points.first().is_some_and(|&q| self.cam.to_screen(q).distance(self.mouse) < 10.0);
+                if near_first && self.points.len() >= 3 {
+                    self.finish_shape(true);
+                } else {
+                    self.points.push(at);
+                }
+            }
+            Tool::Gate => {
+                let r = self.game.add_gate(at);
+                self.say(r);
+            }
+            Tool::Upgrade => {
+                let r = self.game.upgrade(at);
+                self.say(r);
+            }
+            Tool::Refund => {
+                let r = self.game.refund(at);
+                self.say(r);
+            }
+            Tool::Corridor | Tool::Hold | Tool::Card(Card::Airstrike) => self.drag = Some(at),
+            Tool::Card(card) => self.card(card, at, at),
+        }
+    }
+
+    fn card(&mut self, card: Card, at: P, to: P) {
+        let r = self.game.use_card(card, at, to);
+        let again = card == Card::Cruise && self.game.cruise_uses > 0;
+        if r.is_ok() && !again {
+            self.tool = Tool::None;
+        }
+        self.say(r);
+    }
+
+    fn release(&mut self) {
+        let Some(from) = self.drag.take() else { return };
+        let to = self.cam.to_world(self.mouse);
+        match self.tool {
+            Tool::Corridor => {
+                let r = self.game.add_goal(Order::Corridor, from, to);
+                self.say(r);
+            }
+            Tool::Hold => {
+                let r = self.game.add_goal(Order::Hold, from, to);
+                self.say(r);
+            }
+            Tool::Card(card) => self.card(card, from, to),
+            _ => {}
+        }
+    }
+
+    fn input(&mut self, dt: f32) {
+        let last_mouse = self.mouse;
+        self.mouse = mouse_position().into();
+        // Resize or fullscreen: keep the same slice of city across the width.
+        let screen = (screen_width(), screen_height());
+        if screen.0 != self.cam.screen.0 && screen.0 > 0.0 && self.cam.screen.0 > 0.0 {
+            self.cam.zoom *= screen.0 / self.cam.screen.0;
+        }
+        self.cam.screen = screen;
+        let planning = self.game.phase == Phase::Planning;
+        let battle = self.game.phase == Phase::Battle;
+        let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        // D is both "pan right" and "detonate": it detonates only while there is C4 to set off.
+        let live_c4 = battle && self.game.units.iter().any(|u| u.kind == Kind::C4 && !u.dead);
+
+        let down = |k: KeyCode| is_key_down(k) as i32 as f32;
+        let right = down(KeyCode::Right).max(if live_c4 { 0.0 } else { down(KeyCode::D) });
+        let left = down(KeyCode::Left).max(down(KeyCode::A));
+        let pan = 700.0 * dt / self.cam.zoom;
+        self.cam.center.x += (right - left) * pan;
+        self.cam.center.y += (down(KeyCode::S).max(down(KeyCode::Down)) - down(KeyCode::W).max(down(KeyCode::Up))) * pan;
+        let dragging = is_mouse_button_down(MouseButton::Middle) || is_mouse_button_down(MouseButton::Right) && !shift;
+        let just = is_mouse_button_pressed(MouseButton::Middle) || is_mouse_button_pressed(MouseButton::Right);
+        if dragging && !just {
+            let d = (self.mouse - last_mouse) / self.cam.zoom;
+            self.cam.center = p(self.cam.center.x - d.x, self.cam.center.y - d.y);
+        }
+        let wheel = mouse_wheel().1;
+        if wheel != 0.0 {
+            self.cam.zoom_at(self.mouse, if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 });
+        }
+
+        // Shift + right mouse: aim the sniper nearest to where the press started.
+        if shift && is_mouse_button_pressed(MouseButton::Right) {
+            let at = self.cam.to_world(self.mouse);
+            let units = &self.game.units;
+            self.aiming = (0..units.len())
+                .filter(|&i| units[i].kind == Kind::Sniper && !units[i].dead)
+                .min_by(|&a, &b| units[a].pos.dist(at).total_cmp(&units[b].pos.dist(at)));
+        }
+        if !is_mouse_button_down(MouseButton::Right) {
+            self.aiming = None;
+        }
+        let at = self.cam.to_world(self.mouse);
+        if let Some(u) = self.aiming.and_then(|i| self.game.units.get_mut(i)) {
+            if u.pos.dist(at) > 8.0 {
+                u.aim = (at.y - u.pos.y).atan2(at.x - u.pos.x);
+            }
+        }
+
+        use KeyCode as K;
+        let keys = [
+            (K::Key1, Tool::Place(Kind::Garrison)),
+            (K::Key2, Tool::Place(Kind::Mortar)),
+            (K::Key3, Tool::Place(Kind::Sniper)),
+            (K::Key4, Tool::Place(Kind::Spikes)),
+            (K::Key5, Tool::Place(Kind::Turret)),
+            (K::Key6, Tool::Place(Kind::Mine)),
+            (K::Key7, Tool::Place(Kind::C4)),
+            (K::B, Tool::Zone),
+            (K::Z, Tool::Wall),
+            (K::G, Tool::Gate),
+            (K::Q, Tool::Corridor),
+            (K::E, Tool::Hold),
+            (K::F, Tool::Upgrade),
+            (K::X, Tool::Refund),
+            (K::Key8, Tool::Card(Card::Paratroopers)),
+            (K::Key9, Tool::Card(Card::Airstrike)),
+            (K::Key0, Tool::Card(Card::Cruise)),
+        ];
+        for (k, t) in keys {
+            if is_key_pressed(k) {
+                self.pick(t);
+            }
+        }
+        for (k, s) in [(K::F1, 0.5), (K::F2, 1.0), (K::F3, 2.0), (K::F4, 4.0), (K::F5, 8.0)] {
+            if is_key_pressed(k) {
+                self.speed = s;
+            }
+        }
+        if is_key_pressed(K::Space) {
+            self.act(if planning { Action::Ready } else { Action::Pause });
+        }
+        if is_key_pressed(K::D) && live_c4 {
+            self.act(Action::Detonate);
+        }
+        if is_key_pressed(K::R) && !planning {
+            self.act(Action::Retry);
+        }
+        if is_key_pressed(K::N) && !planning {
+            self.act(Action::NewPlan);
+        }
+        if is_key_pressed(K::M) && planning && !self.custom_map {
+            self.act(Action::SwitchMap);
+        }
+        if is_key_pressed(K::Escape) {
+            self.pick(Tool::None);
+        }
+        if is_key_pressed(K::Backspace) {
+            self.points.pop();
+        }
+        if (is_key_pressed(K::Enter) || is_key_pressed(K::KpEnter)) && !self.points.is_empty() {
+            self.finish_shape(false);
+        }
+
+        if is_mouse_button_pressed(MouseButton::Left) {
+            if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+                self.act(b.action);
+            } else if !ui::covers(self, self.mouse) {
+                self.press();
+            }
+        } else if let (true, Tool::Place(Kind::Spikes), Some(a)) = (is_mouse_button_down(MouseButton::Left), self.tool, self.drag) {
+            // Paint along the drag; occupied or blocked cells are skipped silently.
+            let b = self.cam.to_world(self.mouse);
+            let n = (a.dist(b) / 1.5).ceil() as usize;
+            for i in 1..=n {
+                let t = i as f32 / n as f32;
+                if let Err(e @ "Not enough cash") = self.game.place(Kind::Spikes, p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) {
+                    self.say(Err(e));
+                }
+            }
+            self.drag = Some(b);
+        }
+        if is_mouse_button_released(MouseButton::Left) {
+            self.release();
+        }
+    }
+
+    /// Why the hovered placement would fail, or what it costs.
+    pub fn quote(&self, kind: Kind, at: P) -> Result<i32, &'static str> {
+        let (_, cost, _, _) = self.game.quote_unit(kind, at)?;
+        if cost > self.game.cash {
+            return Err("Not enough cash");
+        }
+        Ok(cost)
+    }
+
+    pub fn gate_quote(&self, at: P) -> Result<i32, &'static str> {
+        let g = &self.game;
+        let c = g.cell(at) as isize;
+        let near = (-1..=1).any(|dy| (-1..=1).any(|dx| g.wall_hp.get((c + dy * g.gw as isize + dx) as usize).is_some_and(|&h| h > 0.0)));
+        if !near {
+            Err("Click on a wall")
+        } else if g.cash < GATE_COST {
+            Err("Not enough cash")
+        } else {
+            Ok(GATE_COST)
+        }
+    }
+
+    pub fn draw(&self) {
+        clear_background(Color::from_rgba(12, 12, 18, 255));
+        view::world(&self.cam, &self.game, &self.city, &self.walls, &self.tint, &self.effects, get_time() as f32);
+        ui::draw(self);
+    }
+}
+
+/// Built-in maps by `--map` name; [M] cycles through them.
+const MAPS: [(&str, &str); 2] = [("helsinki", HELSINKI), ("kotka", KOTKA)];
+
+fn load_map(arg: &str) -> Result<(Map, bool), String> {
+    let (text, custom) = match MAPS.iter().find(|m| m.0 == arg) {
+        Some(m) => (m.1.to_string(), false),
+        #[cfg(not(target_arch = "wasm32"))]
+        None => (std::fs::read_to_string(arg).map_err(|e| format!("cannot read map '{arg}': {e}"))?, true),
+        #[cfg(target_arch = "wasm32")]
+        None => return Err(format!("unknown map '{arg}'")),
+    };
+    Map::parse(&text).map(|m| (m, custom)).map_err(|e| format!("cannot load map '{arg}': {e}"))
+}
+
+fn parse_args() -> Result<((Map, bool), Option<String>), String> {
+    let mut args = std::env::args().skip(1);
+    let (mut map, mut shots) = ("helsinki".to_string(), None);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--map" => map = args.next().ok_or("--map needs a name or a path")?,
+            "--shots" => shots = Some(args.next().ok_or("--shots needs a directory")?),
+            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|FILE, --shots DIR)")),
+        }
+    }
+    Ok((load_map(&map)?, shots))
+}
+
+fn fail() {
+    #[cfg(not(target_arch = "wasm32"))]
+    std::process::exit(1);
+}
+
+fn main() {
+    let ((map, custom), shots) = match parse_args() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("zombiedefense: {e}");
+            return fail();
+        }
+    };
+    let mut window = macroquad::miniquad::conf::Conf { window_title: "Zombie Defense".into(), window_width: 1600, window_height: 900, ..Default::default() };
+    if shots.is_some() {
+        window.platform.swap_interval = Some(0);
+    }
+    // Bigger batches: thousands of dots in a handful of draw calls.
+    let conf = macroquad::conf::Conf { draw_call_vertex_capacity: 40_000, draw_call_index_capacity: 60_000, update_on: None, ..window.into() };
+    macroquad::Window::from_config(conf, async move {
+        let mut app = App::new(map, custom);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = shots {
+            if let Err(e) = shots::run(&mut app, &dir).await {
+                eprintln!("zombiedefense: {e}");
+                fail();
+            }
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = shots;
+        loop {
+            let dt = get_frame_time().min(0.1);
+            app.input(dt);
+            app.update(dt);
+            app.draw();
+            next_frame().await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    #[test]
+    fn steps_are_fixed_and_capped() {
+        let mut acc = 0.0;
+        let total: u32 = (0..600).map(|_| take_steps(&mut acc, 1.0 / 60.0)).sum();
+        assert!((199..=200).contains(&total), "10 s of frames is 200 steps, got {total}");
+        assert_eq!(take_steps(&mut acc, 100.0), MAX_STEPS);
+        assert_eq!(take_steps(&mut acc, 0.0), 0, "backlog dropped");
+    }
+
+    #[test]
+    fn zoom_keeps_the_cursor_point() {
+        let mut cam = Cam::fit(1000.0, 1600.0, (1600.0, 900.0));
+        let s = vec2(900.0, 300.0);
+        let before = cam.to_world(s);
+        cam.zoom_at(s, 3.0);
+        assert!(cam.to_world(s).dist(before) < 0.01);
+    }
+}

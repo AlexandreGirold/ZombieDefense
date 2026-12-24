@@ -4,7 +4,7 @@
 //! target is rebuilt twice a second and each zombie just steps downhill, so the cost depends on
 //! the map size and not on the size of the horde.
 
-use crate::map::{area, fill_line, fill_poly, p, Map, Terrain, CELL, P};
+use crate::map::{area, fill_line, fill_poly, p, point_in, Ability, Map, Terrain, CELL, P};
 use std::collections::VecDeque;
 
 pub const DT: f32 = 0.05;
@@ -16,6 +16,7 @@ const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
 const BITE_DPS: f32 = 12.0;
 const UNREACHED: u32 = u32::MAX;
 const BUCKET: f32 = 30.0;
+const SPECIAL_CELL: f32 = 1000.0;
 
 #[derive(Clone)]
 pub struct Rng(u64);
@@ -121,6 +122,23 @@ pub struct Officer {
     pub pos: P,
     cooldown: f32,
     pub dead: bool,
+    /// Index + 1 into `specials` of the police station that sent them, 0 for paratroopers.
+    station: u16,
+    medic_used: bool,
+}
+
+/// A special building that made it under the per-cell cap.
+#[derive(Clone)]
+pub struct Special {
+    pub building: usize,
+    pub ability: Ability,
+    pub pos: P,
+    /// Area radius in metres; blast radius for Explosive; 0 for Police.
+    pub radius: f32,
+    /// Wholly inside an intact zone (Explosive: not yet blown up).
+    pub active: bool,
+    pub destroyed: bool,
+    timer: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -220,6 +238,12 @@ pub struct Game {
     /// Set whenever walls or terrain change, so the renderer can refresh.
     pub dirty: bool,
     pub rng: Rng,
+    pub specials: Vec<Special>,
+    /// Civilians flown or railed out; they count as saved.
+    pub airlifted: u32,
+    /// Wall cells bitten in the last step, and the distance to them for police.
+    attacked: Vec<usize>,
+    to_attack: Vec<u32>,
     prey: Vec<u32>,
     to_wall: Vec<u32>,
     threat: Vec<u32>,
@@ -324,6 +348,10 @@ impl Game {
             kills: 0,
             dirty: true,
             rng: Rng::new(seed),
+            specials: Vec::new(),
+            airlifted: 0,
+            attacked: Vec::new(),
+            to_attack: vec![UNREACHED; n],
             prey: vec![UNREACHED; n],
             to_wall: vec![UNREACHED; n],
             threat: vec![UNREACHED; n],
@@ -335,7 +363,148 @@ impl Game {
             stalled: 0.0,
         };
         g.populate(civs);
+        g.init_specials();
         g
+    }
+
+    // ---------------------------------------------------------------- special buildings
+
+    /// At most 2 per 1000 m cell, largest footprints first.
+    fn init_specials(&mut self) {
+        let map = self.map.clone();
+        let t = ((self.walkable_land / 1e6 - 1.0) / 158.0).clamp(0.0, 1.0);
+        let mut all = map.specials.clone();
+        all.sort_by(|a, b| map.buildings[b.0].area.total_cmp(&map.buildings[a.0].area));
+        let mut per_cell = std::collections::HashMap::<(i32, i32), u8>::new();
+        for (building, ability) in all {
+            let b = &map.buildings[building];
+            let n = per_cell.entry(((b.center.x / SPECIAL_CELL) as i32, (b.center.y / SPECIAL_CELL) as i32)).or_insert(0);
+            if *n >= 2 || self.specials.iter().any(|s| s.building == building) {
+                continue;
+            }
+            *n += 1;
+            let (lo, hi) = match ability {
+                Ability::Broadcast | Ability::Supply => (600.0, 1500.0),
+                Ability::RadioTower | Ability::CommandPost => (650.0, 1625.0),
+                Ability::Budget => (300.0, 750.0),
+                Ability::Repair | Ability::Airlift | Ability::Evacuate => (200.0, 500.0),
+                Ability::Medic => (400.0, 1000.0),
+                Ability::Police | Ability::Explosive => (0.0, 0.0),
+            };
+            let mut radius = lo + (hi - lo) * t;
+            if ability == Ability::Explosive {
+                let span = |f: fn(&P) -> f32| b.poly.iter().map(f).fold(f32::MIN, f32::max) - b.poly.iter().map(f).fold(f32::MAX, f32::min);
+                radius = (55.0 + 4.0 * span(|q| q.x).min(span(|q| q.y))).min(350.0);
+            }
+            let active = ability == Ability::Explosive;
+            self.specials.push(Special { building, ability, pos: b.center, radius, active, destroyed: false, timer: 0.0 });
+        }
+    }
+
+    fn update_specials(&mut self) {
+        for s in &mut self.specials {
+            let poly = &self.map.buildings[s.building].poly;
+            // 100% of the footprint: every corner and every 3 m of every edge.
+            let enclosed = |z: &Zone| {
+                Self::edges(poly, true).all(|(a, b)| {
+                    let steps = (a.dist(b) / CELL).ceil().max(1.0) as usize;
+                    (0..steps).all(|i| {
+                        let t = i as f32 / steps as f32;
+                        point_in(&z.poly, p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+                    })
+                })
+            };
+            s.active = !s.destroyed && (s.ability == Ability::Explosive || self.zones.iter().any(|z| z.closed && !z.breached && enclosed(z)));
+        }
+    }
+
+    /// How many active `ability` buildings reach `at`.
+    pub fn coverage_by(&self, ability: Ability, at: P) -> usize {
+        self.specials.iter().filter(|s| s.active && s.ability == ability && s.pos.dist(at) <= s.radius).count()
+    }
+
+    /// Multiplier for a stacking bonus: `first` for one building, `extra` for each further one.
+    fn bonus(&self, ability: Ability, at: P, first: f32, extra: f32) -> f32 {
+        match self.coverage_by(ability, at) {
+            0 => 1.0,
+            n => 1.0 + first + extra * (n - 1) as f32,
+        }
+    }
+
+    /// Open cell inside a zone closest to a building, where its officers appear.
+    fn doorstep(&self, building: usize) -> Option<P> {
+        let at = self.map.buildings[building].center;
+        let reach = (self.map.buildings[building].area.sqrt() / CELL) as isize + 8;
+        let c = self.cell(at);
+        let (x, y) = ((c % self.gw) as isize, (c / self.gw) as isize);
+        let mut best: Option<P> = None;
+        for ny in (y - reach).max(0)..(y + reach).min(self.gh as isize) {
+            for nx in (x - reach).max(0)..(x + reach).min(self.gw as isize) {
+                let n = ny as usize * self.gw + nx as usize;
+                let q = self.center(n);
+                if self.walkable(n) && self.inside[n] > 0 && best.map_or(true, |b| q.dist(at) < b.dist(at)) {
+                    best = Some(q);
+                }
+            }
+        }
+        best
+    }
+
+    fn run_specials(&mut self) {
+        for i in 0..self.specials.len() {
+            let s = &mut self.specials[i];
+            let period = match s.ability {
+                Ability::Police => 2.0,
+                Ability::Airlift | Ability::Evacuate => 1.0,
+                _ => continue,
+            };
+            if !s.active {
+                continue;
+            }
+            s.timer += DT;
+            if s.timer < period - DT * 0.5 {
+                continue;
+            }
+            s.timer = 0.0;
+            let (pos, radius, building) = (s.pos, s.radius, s.building);
+            if s.ability == Ability::Police {
+                let station = i as u16 + 1;
+                if self.officers.iter().filter(|o| o.station == station).count() < 100 {
+                    if let Some(q) = self.doorstep(building) {
+                        self.officers.push(Officer { pos: q, cooldown: 0.5, dead: false, station, medic_used: false });
+                    }
+                }
+            } else {
+                let mut civs = std::mem::take(&mut self.civs);
+                let mut left = 5;
+                civs.retain(|c| {
+                    let zone = self.inside[self.cell(c.pos)] as usize;
+                    let out = left > 0 && zone > 0 && !self.zones[zone - 1].breached && c.pos.dist(pos) <= radius;
+                    left -= out as u32;
+                    !out
+                });
+                self.airlifted += 5 - left;
+                self.civs = civs;
+            }
+        }
+        if self.tick % 20 == 0 && self.specials.iter().any(|s| s.active && s.ability == Ability::Repair) {
+            for c in 0..self.wall_hp.len() {
+                if self.wall_hp[c] <= 0.0 {
+                    continue;
+                }
+                let z = &self.zones[self.wall_zone[c] as usize];
+                let n = self.coverage_by(Ability::Repair, self.center(c));
+                if z.closed && !z.breached && n > 0 {
+                    self.wall_hp[c] = (self.wall_hp[c] + 20.0 + 20.0 * n as f32).min(WALL_HP[z.level]);
+                }
+            }
+        }
+        if self.tick % 10 == 3 && self.officers.iter().any(|o| o.station > 0) {
+            let mut field = std::mem::take(&mut self.to_attack);
+            let sources = self.attacked.clone();
+            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.walkable(b));
+            self.to_attack = field;
+        }
     }
 
     // ---------------------------------------------------------------- grid helpers
@@ -344,6 +513,11 @@ impl Game {
         let x = ((q.x / CELL) as isize).clamp(0, self.gw as isize - 1) as usize;
         let y = ((q.y / CELL) as isize).clamp(0, self.gh as isize - 1) as usize;
         y * self.gw + x
+    }
+
+    /// Keeps a point on the map.
+    pub fn clamp(&self, q: P) -> P {
+        p(q.x.clamp(0.0, self.map.w - 0.1), q.y.clamp(0.0, self.map.h - 0.1))
     }
 
     pub fn center(&self, c: usize) -> P {
@@ -468,6 +642,7 @@ impl Game {
             let c0 = self.center(clusters[i % clusters.len()]);
             i += 1;
             let q = p(c0.x + self.rng.range(-20.0, 20.0), c0.y + self.rng.range(-20.0, 20.0));
+            let q = self.clamp(q);
             let c = self.cell(q);
             let pos = if reachable.contains(&c) { q } else { c0 };
             let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
@@ -619,6 +794,7 @@ impl Game {
                 self.gate[c] = true;
             }
         }
+        self.update_specials();
         self.reprice_units();
         self.walls_changed();
     }
@@ -632,15 +808,22 @@ impl Game {
         }
     }
 
+    /// What a unit costs in total where it stands: surcharge, minus a Budget building's 20% off placement.
+    fn price(&self, kind: Kind, pos: P, base: i32, upgrades: i32) -> i32 {
+        let (full, placement) = if kind.on_roof() { (self.surcharged(pos, base + upgrades), self.surcharged(pos, base)) } else { (base, base) };
+        if kind != Kind::Spikes && self.coverage_by(Ability::Budget, pos) > 0 {
+            full - (placement as f32 * 0.2).round() as i32
+        } else {
+            full
+        }
+    }
+
     /// Walls moved: charge or return the surcharge. Cash may go negative until READY.
     fn reprice_units(&mut self) {
         for i in 0..self.units.len() {
             let u = &self.units[i];
-            if !u.kind.on_roof() {
-                continue;
-            }
             let upgrades: i32 = (0..u.level).map(|l| upgrade_price(u.kind, u.base, l)).sum();
-            let price = self.surcharged(u.pos, u.base + upgrades);
+            let price = self.price(u.kind, u.pos, u.base, upgrades);
             self.cash -= price - u.paid;
             self.units[i].paid = price;
         }
@@ -666,10 +849,14 @@ impl Game {
 
     fn walls_changed(&mut self) {
         self.dirty = true;
+        self.update_specials();
+        // Broadcast calls people from much further than they would walk on their own.
+        let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
+        let reach = if broadcast { UNREACHED - 1 } else { (150.0 / CELL) as u32 };
         let mut field = std::mem::take(&mut self.to_gate);
         let sources: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0).collect();
         // Walking away from the gate, i.e. towards the outside: the reverse of an entering step.
-        self.flood(&mut field, sources.into_iter(), (150.0 / CELL) as u32, |g, a, b| g.walkable(b) && g.inside[b] == 0 || g.gate[b] && g.gate[a]);
+        self.flood(&mut field, sources.into_iter(), reach, |g, a, b| g.walkable(b) && g.inside[b] == 0 || g.gate[b] && g.gate[a]);
         self.to_gate = field;
         for i in 0..self.goals.len() {
             let g = &self.goals[i];
@@ -712,7 +899,7 @@ impl Game {
             let list = Self::upgrade_cost(&self.units[i]).ok_or("Cannot upgrade further")?;
             let u = &self.units[i];
             let upgrades: i32 = (0..=u.level).map(|l| upgrade_price(u.kind, u.base, l)).sum();
-            let cost = if list > 0 { self.surcharged(u.pos, u.base + upgrades) - u.paid } else { 0 };
+            let cost = if list > 0 { self.price(u.kind, u.pos, u.base, upgrades) - u.paid } else { 0 };
             self.pay(cost)?;
             let u = &mut self.units[i];
             u.level += 1;
@@ -766,7 +953,7 @@ impl Game {
             Kind::Mine => 15,
             Kind::C4 => 500,
         };
-        let cost = if kind.on_roof() { self.surcharged(pos, base) } else { base };
+        let cost = self.price(kind, pos, base, 0);
         Ok((base, cost, pos, building))
     }
 
@@ -906,6 +1093,7 @@ impl Game {
     }
 
     pub fn spawn_zombie(&mut self, pos: P) {
+        let pos = self.clamp(pos);
         let speed = self.rng.range(14.0, 38.0);
         let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
         self.zombies.push(Zombie { pos, speed, off, damage: 0.0, stun: 0.0 });
@@ -916,7 +1104,7 @@ impl Game {
     }
 
     pub fn saved_percent(&self) -> f32 {
-        100.0 * self.civs.len() as f32 / self.initial_civs.max(1) as f32
+        100.0 * (self.civs.len() + self.airlifted as usize) as f32 / self.initial_civs.max(1) as f32
     }
 
     pub fn use_card(&mut self, card: Card, at: P, to: P) -> Result<(), &'static str> {
@@ -937,7 +1125,7 @@ impl Game {
                     let q = p(at.x + self.rng.range(-12.0, 12.0), at.y + self.rng.range(-12.0, 12.0));
                     if self.walkable(self.cell(q)) {
                         let cooldown = 3.0 + self.rng.f();
-                        self.officers.push(Officer { pos: q, cooldown, dead: false });
+                        self.officers.push(Officer { pos: q, cooldown, dead: false, station: 0, medic_used: false });
                         dropped += 1;
                         if dropped == 20 {
                             break;
@@ -998,6 +1186,7 @@ impl Game {
         self.move_civs();
         self.move_zombies();
         self.index_zombies();
+        self.run_specials();
         self.fire_units();
         self.fire_officers();
         self.explode();
@@ -1137,7 +1326,10 @@ impl Game {
                         target = Some(n);
                     }
                 });
-            } else if !sheltered && self.to_gate[c] != UNREACHED && (panicked || self.to_gate[c] <= (60.0 / CELL) as u32) {
+            } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
+                target = self.downhill(c, &self.to_gate, false, step);
+                speed = 23.4;
+            } else if !sheltered && self.to_gate[c] != UNREACHED && (panicked && self.to_gate[c] <= (150.0 / CELL) as u32 || self.to_gate[c] <= (60.0 / CELL) as u32) {
                 let next = self.downhill(c, &self.to_gate, false, step);
                 // Do not run towards the zombies to reach a gate.
                 target = next.filter(|&n| !panicked || self.threat[n].saturating_add(1) >= self.threat[c]);
@@ -1229,6 +1421,7 @@ impl Game {
             z.pos = self.advance(z.pos, target, speed * DT, pass);
         }
         self.zombies = zombies;
+        self.attacked = biters.into_keys().collect();
         if broke {
             self.walls_changed();
         }
@@ -1311,9 +1504,11 @@ impl Game {
                     u.reloads -= 1;
                 }
                 u.ammo = magazine(u.kind, u.level);
-                u.cooldown = 6.0;
+                u.cooldown = 6.0 / self.bonus(Ability::Supply, u.pos, 0.3, 0.15);
                 continue;
             }
+            let haste = self.bonus(Ability::CommandPost, u.pos, 0.25, 0.125);
+            let reach = self.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
             match u.kind {
                 Kind::Garrison | Kind::Turret | Kind::Sniper => {
                     let (min, max, damage, rate, cone) = match u.kind {
@@ -1321,9 +1516,10 @@ impl Game {
                         Kind::Turret => (0.0, 75.0, 4.0, 100.0, None),
                         _ => (50.0, (400.0 + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][u.level], 80.0, 2.5, Some(15f32.to_radians())),
                     };
-                    // Fire rates above the tick rate shoot several times per step.
-                    let shots = ((rate * DT) as u32).max(1).min(u.ammo);
-                    u.cooldown += (shots as f32 / rate).max(DT);
+                    let (max, rate) = (max * reach, rate * haste);
+                    // Fire rates above the tick rate shoot several times per step; the remainder carries over.
+                    let shots = (((DT - u.cooldown) * rate) as u32).max(1).min(u.ammo);
+                    u.cooldown += shots as f32 / rate;
                     for _ in 0..shots {
                         let Some(t) = self.find_target(u, min, max, cone, true) else {
                             u.cooldown = 0.25;
@@ -1340,13 +1536,13 @@ impl Game {
                     }
                 }
                 Kind::Mortar => {
-                    let max = 600.0 + 2.0 * height;
+                    let max = (600.0 + 2.0 * height) * reach;
                     match self.find_target(u, 160.0, max, None, false) {
                         Some(t) => {
                             let at = self.zombies[t].pos;
                             let damage = 10.0 * [1.0, 3.0, 6.0, 12.0][u.level];
                             self.blasts.push(Blast { at, radius: 20.0, damage, delay: 1.5, kills_people: false, heavy: false, unit: Some(ui) });
-                            u.cooldown = 12.0;
+                            u.cooldown = 12.0 / haste;
                             u.ammo -= 1;
                         }
                         None => u.cooldown = 0.5,
@@ -1372,6 +1568,13 @@ impl Game {
         let mut officers = std::mem::take(&mut self.officers);
         let hp = self.zombie_hp();
         for o in &mut officers {
+            let c = self.cell(o.pos);
+            // Police walk to the nearest wall under attack and stop about 12 m short of it.
+            if o.station > 0 && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 {
+                if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b)) {
+                    o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
+                }
+            }
             o.cooldown -= DT;
             if o.cooldown > 0.0 {
                 continue;
@@ -1386,7 +1589,8 @@ impl Game {
                 true
             });
             o.cooldown = 0.5;
-            if let Some(i) = best {
+            // Police hit 85% of the time, paratroopers always.
+            if let Some(i) = best.filter(|_| o.station == 0 || self.rng.f() < 0.85) {
                 self.zombies[i].damage += 5.0;
                 if self.zombies[i].damage >= hp {
                     self.fx.push(Fx::Shot(o.pos, self.zombies[i].pos));
@@ -1426,6 +1630,14 @@ impl Game {
             }
             if b.heavy {
                 self.damage_structures(&b);
+            }
+            // Fuel buildings touched by a blast go up half a second later, zone or no zone.
+            for s in &mut self.specials {
+                let poly = &self.map.buildings[s.building].poly;
+                if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
+                    (s.destroyed, s.active) = (true, false);
+                    self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: 100.0, delay: 0.5, kills_people: true, heavy: true, unit: None });
+                }
             }
         }
     }
@@ -1505,6 +1717,20 @@ impl Game {
         let mut officers = std::mem::take(&mut self.officers);
         for o in &mut officers {
             if !o.dead && self.bitten(o.pos) {
+                if !o.medic_used && self.coverage_by(Ability::Medic, o.pos) > 0 {
+                    o.medic_used = true;
+                    let mut biter: Option<(usize, f32)> = None;
+                    self.zombies_near(o.pos, 2.0 * CELL, |i, d| {
+                        if biter.map_or(true, |(_, best)| d < best) {
+                            biter = Some((i, d));
+                        }
+                        true
+                    });
+                    if let Some((i, _)) = biter {
+                        self.zombies[i].damage = f32::MAX;
+                    }
+                    continue;
+                }
                 o.dead = true;
                 turned.push(o.pos);
             }
@@ -1518,7 +1744,8 @@ impl Game {
     fn check_end(&mut self) {
         if self.saved_percent() < 4.0 {
             self.phase = Phase::Lost;
-        } else if self.zombies.is_empty() {
+        } else if self.zombies.is_empty() || self.civs.is_empty() {
+            // No civilians left in the city but enough flown out: the score is final.
             self.phase = Phase::Won;
         } else {
             // Horde cut off from everyone (blown bridges): count down and call it.
@@ -1689,6 +1916,186 @@ mod tests {
             g.step();
         }
         assert!(g.civs.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod special_tests {
+    use super::*;
+
+    /// The test map with its building (100..130) made special.
+    fn game(ability: Ability) -> Game {
+        let mut m = tests::test_map();
+        m.specials.push((0, ability));
+        let mut g = Game::new(m, 0, 1);
+        g.outbreaks.clear();
+        g.initial_civs = 1;
+        g
+    }
+
+    fn enclose(g: &mut Game) {
+        g.cash = 10_000;
+        g.add_wall(vec![p(60.0, 60.0), p(180.0, 60.0), p(180.0, 180.0), p(60.0, 180.0)], true).unwrap();
+    }
+
+    fn civ(x: f32, y: f32) -> Civ {
+        Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 }
+    }
+
+    /// Battle with a frozen zombie far away, so nothing ends the game.
+    fn run(g: &mut Game, seconds: f32) {
+        if g.phase == Phase::Planning {
+            g.start();
+            g.spawn_zombie(p(560.0, 560.0));
+            g.zombies[0].stun = 1e9;
+        }
+        for _ in 0..(seconds / DT).round() as usize {
+            g.step();
+        }
+    }
+
+    #[test]
+    fn needs_the_whole_footprint_and_an_intact_zone() {
+        let mut g = game(Ability::Supply);
+        g.add_wall(vec![p(60.0, 60.0), p(120.0, 60.0), p(120.0, 180.0), p(60.0, 180.0)], true).unwrap();
+        assert!(!g.specials[0].active, "half inside is not enough");
+        g.refund_all();
+        enclose(&mut g);
+        assert!(g.specials[0].active);
+        let c = (0..g.wall_hp.len()).find(|&c| g.wall_hp[c] > 0.0).unwrap();
+        g.breach(c);
+        g.walls_changed();
+        assert!(!g.specials[0].active);
+    }
+
+    #[test]
+    fn two_per_cell_largest_first() {
+        let m = Map::parse("zmap 1\nname T\nsize 600 600\nB 9 10 10 20 10 20 20\nB 9 100 100 160 100 160 160\nB 9 200 200 230 200 230 230\nS medic 0\nS police 1\nS budget 2\n").unwrap();
+        let g = Game::new(m, 0, 1);
+        assert_eq!(g.specials.iter().map(|s| s.building).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn budget_discounts_and_follows_the_walls() {
+        let mut g = game(Ability::Budget);
+        g.cash = 10_000;
+        g.place(Kind::Mine, p(150.0, 150.0)).unwrap();
+        enclose(&mut g);
+        assert_eq!(g.units[0].paid, 12);
+        g.place(Kind::Turret, p(115.0, 115.0)).unwrap();
+        assert_eq!(g.units[1].paid, 72);
+        g.refund_all();
+        assert_eq!(g.cash, starting_cash(1));
+    }
+
+    #[test]
+    fn airlifted_civilians_stay_saved() {
+        for ability in [Ability::Airlift, Ability::Evacuate] {
+            let mut g = game(ability);
+            enclose(&mut g);
+            g.civs = (0..12).map(|i| civ(70.0 + i as f32, 150.0)).collect();
+            g.initial_civs = 12;
+            run(&mut g, 1.0);
+            assert_eq!((g.airlifted, g.civs.len()), (5, 7));
+            run(&mut g, 3.0);
+            assert_eq!((g.airlifted, g.saved_percent(), g.phase), (12, 100.0, Phase::Won));
+        }
+    }
+
+    #[test]
+    fn police_send_officers_who_walk_to_the_attacked_wall() {
+        let mut g = game(Ability::Police);
+        enclose(&mut g);
+        g.civs = vec![civ(500.0, 500.0)];
+        run(&mut g, 4.1);
+        assert_eq!(g.officers.len(), 2);
+        let wall = g.cell(p(180.0, 120.0));
+        let before = g.officers[0].pos.dist(g.center(wall));
+        let mut field = std::mem::take(&mut g.to_attack);
+        g.flood(&mut field, std::iter::once(wall), UNREACHED - 1, |g, _, b| g.walkable(b));
+        g.to_attack = field;
+        g.fire_officers();
+        assert!(g.officers[0].pos.dist(g.center(wall)) < before);
+    }
+
+    #[test]
+    fn medic_saves_an_officer_once() {
+        let mut g = game(Ability::Medic);
+        enclose(&mut g);
+        g.officers.push(Officer { pos: p(150.0, 150.0), cooldown: 9.0, dead: false, station: 0, medic_used: false });
+        g.spawn_zombie(p(150.0, 150.0));
+        g.index_zombies();
+        g.bite();
+        assert!(!g.officers[0].dead && g.zombies[0].damage > 1e9);
+        g.bite();
+        assert!(g.officers[0].dead);
+    }
+
+    #[test]
+    fn repair_heals_standing_walls() {
+        let mut g = game(Ability::Repair);
+        enclose(&mut g);
+        g.civs = vec![civ(500.0, 500.0)];
+        let c = (0..g.wall_hp.len()).find(|&c| g.wall_hp[c] > 0.0).unwrap();
+        g.wall_hp[c] = 100.0;
+        run(&mut g, 2.0);
+        assert_eq!(g.wall_hp[c], 180.0);
+    }
+
+    #[test]
+    fn broadcast_calls_distant_civilians_in() {
+        let mut g = game(Ability::Broadcast);
+        enclose(&mut g);
+        g.add_gate(p(120.0, 180.0)).unwrap();
+        g.civs = vec![civ(120.0, 420.0)];
+        run(&mut g, 14.0);
+        assert!(g.inside[g.cell(g.civs[0].pos)] > 0);
+    }
+
+    #[test]
+    fn supply_command_post_and_radio_boost_guns() {
+        // one second of a garrison shooting at an unkillable zombie
+        let fire = |ability, at: P| {
+            let mut g = game(ability);
+            enclose(&mut g);
+            g.civs = vec![civ(500.0, 500.0)];
+            g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+            g.start();
+            g.spawn_zombie(at);
+            g.zombies[0].stun = 1e9;
+            g.zombies[0].damage = -1e9;
+            for _ in 0..20 {
+                g.step();
+            }
+            g
+        };
+        let near = p(150.0, 160.0);
+        let used = |g: Game| magazine(Kind::Garrison, 0) - g.units[0].ammo;
+        let (plain, boosted) = (used(fire(Ability::Medic, near)), used(fire(Ability::CommandPost, near)));
+        assert!((19..=22).contains(&plain) && (24..=28).contains(&boosted), "{plain} {boosted}");
+        // garrison range here is 210 m; this zombie is about 270 m away
+        let far = p(115.0, 385.0);
+        assert_eq!(used(fire(Ability::Medic, far)), 0);
+        assert!(used(fire(Ability::RadioTower, far)) > 0);
+        for (ability, wait) in [(Ability::Medic, 6.0), (Ability::Supply, 6.0 / 1.3)] {
+            let mut g = fire(ability, near);
+            g.units[0].ammo = 0;
+            g.units[0].cooldown = 0.0;
+            g.step();
+            assert!((g.units[0].cooldown - wait).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn explosive_goes_off_half_a_second_after_a_blast() {
+        let mut g = game(Ability::Explosive);
+        g.civs = vec![civ(115.0, 200.0), civ(500.0, 500.0)];
+        run(&mut g, 0.05);
+        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, kills_people: false, heavy: false, unit: None });
+        run(&mut g, 0.3);
+        assert!(g.specials[0].destroyed && g.civs.len() == 2);
+        run(&mut g, 0.4);
+        assert_eq!(g.civs.len(), 1, "85 m from a 30 m wide station");
     }
 }
 
