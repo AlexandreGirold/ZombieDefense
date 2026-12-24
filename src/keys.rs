@@ -43,7 +43,7 @@ pub const TABLE: [(Act, &str, K, Option<K>); 35] = [
     (Act::Detonate, "Detonate", K::K, None),
     (Act::Retry, "Retry", K::R, None),
     (Act::NewPlan, "New plan", K::N, None),
-    (Act::SwitchMap, "Switch map", K::M, None),
+    (Act::SwitchMap, "City select", K::M, None),
     (Act::Loadout, "Loadout screen", K::Tab, None),
     (Act::Panel, "Control panel", K::P, None),
     (Act::View, "Next view", K::V, None),
@@ -231,55 +231,67 @@ impl Keys {
     }
 
     pub fn load() -> Keys {
-        Keys::from_text(&store::read().unwrap_or_default(), WEB)
+        Keys::from_text(&store::read("keys").ok().flatten().unwrap_or_default(), WEB)
     }
 
     pub fn save(&self) -> Result<(), &'static str> {
-        store::write(&self.to_text()).ok_or("Could not save the keys")
+        store::write("keys", &self.to_text()).ok_or("Could not save the keys")
     }
 }
 
+/// Named text files in the config directory. `read` is Err when a save exists but cannot be read.
 #[cfg(not(target_arch = "wasm32"))]
-mod store {
+pub mod store {
     use std::path::PathBuf;
 
-    fn path() -> Option<PathBuf> {
+    fn path(name: &str) -> Option<PathBuf> {
         let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
         let base = base.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("zombiedefense/keys.conf"))
+        Some(base.join(format!("zombiedefense/{name}.conf")))
     }
 
-    pub fn read() -> Option<String> {
-        std::fs::read_to_string(path()?).ok()
+    pub fn read(name: &str) -> Result<Option<String>, ()> {
+        let Some(p) = path(name) else { return Ok(None) };
+        match std::fs::read_to_string(p) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(()),
+        }
     }
 
-    pub fn write(s: &str) -> Option<()> {
-        let p = path()?;
+    pub fn write(name: &str, s: &str) -> Option<()> {
+        let p = path(name)?;
         std::fs::create_dir_all(p.parent()?).ok()?;
-        std::fs::write(p, s).ok()
+        // Written whole or not at all.
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, s).ok()?;
+        std::fs::rename(tmp, p).ok()
     }
 }
 
 /// localStorage, through the plugin in web/index.html.
 #[cfg(target_arch = "wasm32")]
-mod store {
+pub mod store {
     #[link(wasm_import_module = "env")]
     extern "C" {
-        fn keys_read(ptr: *mut u8, cap: u32) -> u32;
-        fn keys_write(ptr: *const u8, len: u32) -> u32;
+        fn store_read(name: *const u8, name_len: u32, ptr: *mut u8, cap: u32) -> u32;
+        fn store_write(name: *const u8, name_len: u32, ptr: *const u8, len: u32) -> u32;
     }
 
-    pub fn read() -> Option<String> {
-        let mut buf = vec![0; 4096];
+    pub fn read(name: &str) -> Result<Option<String>, ()> {
+        let mut buf = vec![0; 16384];
         // SAFETY: the plugin writes at most `cap` bytes into the buffer.
-        let n = unsafe { keys_read(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let n = unsafe { store_read(name.as_ptr(), name.len() as u32, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n > buf.len() {
+            return Err(()); // too long, or storage blocked
+        }
         buf.truncate(n);
-        String::from_utf8(buf).ok()
+        String::from_utf8(buf).map(Some).map_err(|_| ())
     }
 
-    pub fn write(s: &str) -> Option<()> {
-        // SAFETY: the plugin only reads `len` bytes.
-        (unsafe { keys_write(s.as_ptr(), s.len() as u32) } == 1).then_some(())
+    pub fn write(name: &str, s: &str) -> Option<()> {
+        // SAFETY: the plugin only reads the given lengths.
+        (unsafe { store_write(name.as_ptr(), name.len() as u32, s.as_ptr(), s.len() as u32) } == 1).then_some(())
     }
 }
 

@@ -48,19 +48,20 @@
   miniquad_add_plugin({ name: "page", version: 0, on_init: function () {
     setTimeout(function () { if (!failed) document.getElementById("status").hidden = true; });
   } });
-  // the key bindings, kept between visits (src/keys.rs)
-  miniquad_add_plugin({ name: "keys", version: 0, register_plugin: function (imports) {
-    imports.env.keys_read = function (ptr, cap) {
+  // key bindings and progress, kept between visits (src/keys.rs, src/progress.rs)
+  miniquad_add_plugin({ name: "store", version: 0, register_plugin: function (imports) {
+    function key(ptr, len) { return "lastblock." + new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len)); }
+    imports.env.store_read = function (name, nameLen, ptr, cap) {
       try {
-        var bytes = new TextEncoder().encode(localStorage.getItem("lastblock.keys") || "");
-        if (bytes.length > cap) return 0;
+        var bytes = new TextEncoder().encode(localStorage.getItem(key(name, nameLen)) || "");
+        if (bytes.length > cap) return -1; // reads as unreadable, so it is not overwritten
         new Uint8Array(wasm_memory.buffer, ptr, bytes.length).set(bytes);
         return bytes.length;
-      } catch (e) { return 0; } // storage blocked
+      } catch (e) { return -1; } // storage blocked
     };
-    imports.env.keys_write = function (ptr, len) {
+    imports.env.store_write = function (name, nameLen, ptr, len) {
       try {
-        localStorage.setItem("lastblock.keys", new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len)));
+        localStorage.setItem(key(name, nameLen), new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len)));
         return 1;
       } catch (e) { return 0; }
     };

@@ -1,9 +1,11 @@
+mod city_ui;
 mod keys;
 mod loadout_ui;
 mod map;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_shots;
 mod models;
+mod progress;
 #[cfg(not(target_arch = "wasm32"))]
 mod shots;
 mod sim;
@@ -151,6 +153,9 @@ pub struct App {
     pub panel: Option<bool>,
     pub keys: Keys,
     pub keys_page: Option<KeysPage>,
+    pub progress: progress::Progress,
+    /// The city screen is open.
+    pub cities: Option<city_ui::CityPage>,
     /// Keys pressed this frame.
     pub pressed: Vec<KeyCode>,
     /// The loadout screen is open.
@@ -292,6 +297,8 @@ impl App {
             panel: None,
             keys: Keys::load(),
             keys_page: None,
+            progress: progress::Progress::load(),
+            cities: None,
             pressed: Vec::new(),
             loadout: false,
             picker: None,
@@ -487,22 +494,79 @@ impl App {
                 }
             }
             Action::SwitchMap => {
-                if self.game.phase == Phase::Planning {
-                    let now = MAPS.iter().position(|m| Map::parse(m.1).is_ok_and(|x| x.name == self.map.name)).unwrap_or(0);
-                    let (_, text, elev) = MAPS[(now + 1) % MAPS.len()];
-                    let mut map = Map::parse(text).expect("embedded map");
-                    map.add_elev(elev).expect("embedded elevation");
-                    let (mouse, tune, stage) = (self.mouse, self.game.tune.clone(), self.game.stage);
-                    let keys = self.keys.clone();
-                    let (quality, auto) = (self.cam.quality, self.auto);
-                    *self = App::new(map.clone(), false);
-                    (self.cam.quality, self.auto) = (quality, auto);
-                    self.keys = keys;
-                    self.mouse = mouse;
-                    self.game.tune = tune;
-                    self.restore(Game::new_stage(map.clone(), sim::civ_base(&map), SEED, stage));
+                if self.game.phase != Phase::Battle && !self.custom_map {
+                    self.open_cities();
                 }
             }
+        }
+    }
+
+    fn open_cities(&mut self) {
+        let stages = MAPS.map(|m| Map::parse(m.1).map_or(1, |m| m.stages.len() + 1));
+        (self.cities, self.panel, self.keys_page, self.loadout) = (Some(city_ui::CityPage { stages, confirm: false }), None, None, false);
+    }
+
+    /// The `MAPS` name of the city being played.
+    fn city_id(&self) -> Option<&'static str> {
+        MAPS.iter().find(|m| !self.custom_map && m.1.lines().any(|l| l.strip_prefix("name ") == Some(self.map.name.as_str()))).map(|m| m.0)
+    }
+
+    fn city_act(&mut self, mut page: city_ui::CityPage, act: Option<city_ui::CityAct>) {
+        use city_ui::CityAct;
+        let confirmed = std::mem::take(&mut page.confirm);
+        self.cities = Some(page);
+        match act {
+            Some(CityAct::Play(i, stage)) => self.play_city(i, stage),
+            Some(CityAct::UnlockAll) => {
+                self.progress.unlock_all = !self.progress.unlock_all;
+                self.drop_locked_perks();
+                let r = self.progress.save();
+                self.say(r);
+            }
+            Some(CityAct::Reset) if confirmed => {
+                self.progress.reset();
+                self.drop_locked_perks();
+                let r = self.progress.save();
+                self.say(r);
+            }
+            Some(CityAct::Reset) => self.cities = Some(city_ui::CityPage { confirm: true, ..page }),
+            Some(CityAct::Back) => self.cities = None,
+            None => {}
+        }
+    }
+
+    fn play_city(&mut self, i: usize, stage: usize) {
+        let (_, text, elev) = MAPS[i];
+        let mut map = Map::parse(text).expect("embedded map");
+        map.add_elev(elev).expect("embedded elevation");
+        let (mouse, tune) = (self.mouse, self.game.tune.clone());
+        let (keys, progress) = (self.keys.clone(), self.progress.clone());
+        let (quality, auto) = (self.cam.quality, self.auto);
+        *self = App::new(map.clone(), false);
+        (self.cam.quality, self.auto) = (quality, auto);
+        (self.keys, self.progress) = (keys, progress);
+        self.mouse = mouse;
+        self.game.tune = tune;
+        self.restore(Game::new_stage(map.clone(), sim::civ_base(&map), SEED, stage));
+    }
+
+    pub fn perk_open(&self, perk: sim::Perk) -> bool {
+        self.progress.unlocked(perk, |city| MAPS.iter().find(|m| m.0 == city).and_then(|m| Map::parse(m.1).ok()).map_or(1, |m| m.stages.len() + 1))
+    }
+
+    fn drop_locked_perks(&mut self) {
+        for i in 0..sim::ROWS[2] {
+            if matches!(self.game.equipped[2][i], Some(Item::Perk(p)) if !self.perk_open(p)) {
+                self.game.equipped[2][i] = None;
+            }
+        }
+    }
+
+    fn record_win(&mut self) {
+        let Some(city) = self.city_id().filter(|_| self.game.phase == Phase::Won) else { return };
+        if self.progress.record(city, self.game.stage, self.game.saved_percent()) {
+            let r = self.progress.save();
+            self.say(r);
         }
     }
 
@@ -535,6 +599,8 @@ impl App {
         self.loadout = false;
         (self.picker, self.grab) = (None, None);
         self.vehicle = None;
+        self.cities = None;
+        self.drop_locked_perks();
         self.sync();
         if new_stage {
             self.bridge_lines = view::bridge_lines(&self.game);
@@ -581,6 +647,7 @@ impl App {
             });
             self.sim_time = macroquad::miniquad::date::now() - start;
             self.trail.alpha = self.accum / DT;
+            self.record_win();
         }
         if !self.paused {
             self.effects.retain_mut(|e| {
@@ -751,7 +818,7 @@ impl App {
         let chars: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
         self.pressed = self.keys.pressed(get_keys_pressed().into_iter().collect(), &chars);
         let down = |a: Act| self.keys.get(a).into_iter().any(is_key_down) as i32 as f32;
-        let pan = if self.keys_page.is_some() { 0.0 } else { 700.0 * dt / self.cam.zoom };
+        let pan = if self.keys_page.is_some() || self.cities.is_some() { 0.0 } else { 700.0 * dt / self.cam.zoom };
         self.cam.center.x += (down(Act::Right) - down(Act::Left)) * pan;
         self.cam.center.y += (down(Act::Down) - down(Act::Up)) * pan;
         let dragging = is_mouse_button_down(MouseButton::Middle) || is_mouse_button_down(MouseButton::Right) && !shift;
@@ -798,6 +865,10 @@ impl App {
             }
         }
 
+        if let Some(page) = self.cities {
+            city_ui::input(self, page);
+            return;
+        }
         if let Some(act) = self.keys_page.as_ref().and_then(|p| p.waiting) {
             self.capture(act);
         } else {
@@ -870,7 +941,7 @@ impl App {
         if self.hit(Act::NewPlan) && matches!(self.game.phase, Phase::Won | Phase::Lost) {
             self.act(Action::NewPlan);
         }
-        if self.hit(Act::SwitchMap) && planning && !self.custom_map {
+        if self.hit(Act::SwitchMap) {
             self.act(Action::SwitchMap);
         }
         if self.hit(Act::Cancel) {
@@ -954,6 +1025,9 @@ impl App {
         vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.vehicle, time);
         self.draw_corners();
         ui::draw(self);
+        if let Some(page) = &self.cities {
+            city_ui::screen(self, page);
+        }
     }
 }
 
@@ -1005,6 +1079,7 @@ fn main() {
             return fail();
         }
     };
+    let chose_map = std::env::args().any(|a| a == "--map");
     let mut window = macroquad::miniquad::conf::Conf { window_title: "Last Block".into(), window_width: 1600, window_height: 900, ..Default::default() };
     if shots.is_some() || models.is_some() {
         window.platform.swap_interval = Some(0);
@@ -1013,6 +1088,12 @@ fn main() {
     let conf = macroquad::conf::Conf { draw_call_vertex_capacity: 40_000, draw_call_index_capacity: 60_000, update_on: None, ..window.into() };
     macroquad::Window::from_config(conf, async move {
         let mut app = App::new(map, custom);
+        // Scripted runs neither read nor write the player's progress.
+        if shots.is_some() || models.is_some() {
+            app.progress.locked = true;
+        } else if !chose_map {
+            app.open_cities();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = shots {
             if let Err(e) = shots::run(&mut app, &dir).await {

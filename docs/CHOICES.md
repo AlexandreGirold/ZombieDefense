@@ -28,3 +28,10 @@
 - Later stages grow with their land but level off towards 45,000 so they step fast enough: stage 3 is Helsinki 23,348 (was 22,644), Paris 42,205 (was 55,007), Paris North 43,369 (was 96,859).
 - Measured over five outbreak layouts, one core of a cloud machine, undefended. Average step ms before -> after: stage 1 0.7-1.1 -> 1.1-4.0; stage 3 Helsinki 2.8 -> 2.9, Paris 9.3 -> 6.9, Paris North 23.0 -> 12.9.
 - Seconds until half is lost, stage 1 before -> after: Helsinki 12-17 -> 12-15, Kotka 27-30 -> 24-26, Paris 23-28 -> 19-23, Paris North 24-27 -> 22-23.
+
+## Saved progress (2026-12-24)
+
+- A city screen opens at start (not with `--map`) and on [M] or its button, in planning and after a battle; it replaces cycling through maps. All four cities are open from the start.
+- "Unlock everything" is ON by default: all perks and all stages. OFF: a stage needs the ones before it, and perks unlock in pairs per city (first after stage 1, second after all stages): Helsinki Extra Safe Zones, Quick Deploy; Kotka Weak Bridges, Hotter Fire; Paris Gas Blasts, Exploding Officers; Paris North Flammable Gas, Collapse Gas. Kotka has a single stage, so winning it opens both of its perks.
+- Saved: the best score of each won stage (the badge follows from it) and the switch; `~/.config/zombiedefense/progress.conf`, or localStorage `lastblock.progress` on the web. Unknown lines are kept; a save that cannot be read is never overwritten until Reset progress (which keeps the switch).
+- Starting a later stage from the city screen starts it fresh: walls, units and unspent cash carry over only through "Next stage". Custom maps record nothing.

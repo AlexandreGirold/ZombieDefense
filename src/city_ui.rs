@@ -1,0 +1,96 @@
+//! The city screen [M]: progress per city, where to go on, the unlock switch and reset.
+
+use crate::keys::Act;
+use crate::progress::UNLOCKS;
+use crate::sim::{stage_badge, Item};
+use crate::ui::{panel, text, DIM, INK};
+use crate::{App, MAPS};
+use macroquad::prelude::*;
+
+#[derive(Clone, Copy)]
+pub enum CityAct {
+    Play(usize, usize),
+    UnlockAll,
+    Reset,
+    Back,
+}
+
+#[derive(Clone, Copy)]
+pub struct CityPage {
+    /// Stages per entry of `MAPS`.
+    pub stages: [usize; MAPS.len()],
+    /// Reset was clicked once.
+    pub confirm: bool,
+}
+
+fn left() -> f32 {
+    ((screen_width() - 900.0) * 0.5).max(10.0)
+}
+
+fn row_y(i: usize) -> f32 {
+    110.0 + i as f32 * 112.0
+}
+
+fn title(city: &str) -> String {
+    city.split('-').map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
+}
+
+fn buttons(app: &App, page: &CityPage) -> Vec<(Rect, String, CityAct, bool)> {
+    let x = left();
+    let mut out = Vec::new();
+    for (i, m) in MAPS.iter().enumerate() {
+        let next = app.progress.next_stage(m.0, page.stages[i]);
+        for s in 1..=page.stages[i] {
+            if app.progress.stage_open(m.0, s) {
+                let label = match app.progress.best(m.0, s) {
+                    Some(v) => format!("Stage {s}: {} {v:.0}%", stage_badge(v, s)),
+                    None if s == next => format!("Stage {s}: continue"),
+                    None => format!("Stage {s}"),
+                };
+                out.push((Rect::new(x + 10.0 + (s - 1) as f32 * 220.0, row_y(i) + 40.0, 210.0, 34.0), label, CityAct::Play(i, s), s == next));
+            }
+        }
+    }
+    let y = row_y(MAPS.len()) + 8.0;
+    let unlock = format!("Unlock everything: {}", if app.progress.unlock_all { "ON" } else { "OFF" });
+    out.push((Rect::new(x, y, 300.0, 36.0), unlock, CityAct::UnlockAll, app.progress.unlock_all));
+    let reset = if page.confirm { "Click again to erase all wins" } else { "Reset progress" };
+    out.push((Rect::new(x + 320.0, y, 300.0, 36.0), reset.into(), CityAct::Reset, page.confirm));
+    out.push((Rect::new(x + 720.0, y, 180.0, 36.0), format!("[{}] Close", app.keys.label(Act::Cancel)), CityAct::Back, false));
+    out
+}
+
+pub fn input(app: &mut App, page: CityPage) {
+    if app.hit(Act::Cancel) || app.hit(Act::SwitchMap) {
+        app.cities = None;
+    } else if is_mouse_button_pressed(MouseButton::Left) {
+        let hit = buttons(app, &page).into_iter().find(|b| b.0.contains(app.mouse));
+        app.city_act(page, hit.map(|b| b.2));
+    }
+}
+
+pub fn screen(app: &App, page: &CityPage) {
+    let x = left();
+    draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.04, 0.04, 0.06, 0.98));
+    text("CITIES", x, 60.0, 34.0, GOLD);
+    let note = if app.progress.locked { "The old save cannot be read. It is kept untouched: nothing is saved until you reset." } else { "Win a stage to clear it. Cleared stages show your best badge and score." };
+    text(note, x, 88.0, 19.0, if app.progress.locked { RED } else { DIM });
+    for (i, m) in MAPS.iter().enumerate() {
+        let y = row_y(i);
+        panel(Rect::new(x, y, 900.0, 104.0));
+        let done = (1..=page.stages[i]).filter(|&s| app.progress.best(m.0, s).is_some()).count();
+        text(&format!("{}   {done}/{} stages cleared", title(m.0), page.stages[i]), x + 10.0, y + 26.0, 24.0, INK);
+        let stages = |c: &str| MAPS.iter().position(|m| m.0 == c).map_or(1, |i| page.stages[i]);
+        let perks: Vec<String> = UNLOCKS.iter().filter(|u| u.1 == m.0).map(|&(p, _, all)| {
+            let when = if app.progress.unlocked(p, stages) { "open".into() } else if all { "clear all stages".into() } else { "clear stage 1".to_string() };
+            format!("{} ({when})", Item::Perk(p).name())
+        }).collect();
+        text(&format!("Perks: {}", perks.join(",  ")), x + 10.0, y + 94.0, 17.0, DIM);
+    }
+    for (r, label, _, active) in buttons(app, page) {
+        let lit = active || r.contains(app.mouse);
+        draw_rectangle(r.x, r.y, r.w, r.h, if lit { Color::new(0.16, 0.36, 0.42, 1.0) } else { Color::new(0.11, 0.11, 0.15, 1.0) });
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if active { INK } else { DIM });
+        text(&label, r.x + 10.0, r.y + r.h * 0.5 + 6.0, 19.0, INK);
+    }
+}

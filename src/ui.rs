@@ -466,7 +466,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(x, h - BOTTOM + 48.0, 220.0, 28.0, k(Act::Loadout, "LOADOUT"), format!("{} SP", g.sp), Action::Loadout, false));
             out.push(button(x, h - BOTTOM + 79.0, 220.0, 19.0, "REFUND ALL", "", Action::RefundAll, false));
             if !app.custom_map {
-                out.push(button(x, h - BOTTOM + 100.0, 220.0, 19.0, k(Act::SwitchMap, "Map"), g.map.name.clone(), Action::SwitchMap, false));
+                out.push(button(x, h - BOTTOM + 100.0, 220.0, 19.0, k(Act::SwitchMap, "City"), g.map.name.clone(), Action::SwitchMap, false));
             }
         }
         Phase::Battle => {
@@ -499,6 +499,9 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(w * 0.5 + 10.0, y, 200.0, 40.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
             if g.phase == Phase::Won && g.stage < g.stage_count() {
                 out.push(button(w * 0.5 - 210.0, y + 48.0, 420.0, 40.0, k(Act::Confirm, "Next stage"), "", Action::NextStage, true));
+            }
+            if !app.custom_map {
+                out.push(button(w * 0.5 - 210.0, y + 96.0, 420.0, 30.0, k(Act::SwitchMap, "City select"), "", Action::SwitchMap, false));
             }
         }
     }
@@ -558,7 +561,7 @@ fn ticks(app: &App) {
 }
 
 fn end_rect() -> Rect {
-    Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - 270.0).max(0.0), 520.0, 540.0)
+    Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - 290.0).max(0.0), 520.0, 580.0)
 }
 
 /// The badge reached, the next step, and what each kind of gun did for its price.

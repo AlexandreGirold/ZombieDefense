@@ -54,6 +54,9 @@ pub fn input(app: &mut App) {
             let hit = choices(app, row).into_iter().find(|c| c.1.contains(at));
             app.picker = None;
             if let Some((item, _)) = hit.filter(|_| left) {
+                if matches!(item, Item::Perk(p) if !app.perk_open(p)) {
+                    return app.say(Err("Locked: see the city screen"));
+                }
                 let r = app.game.choose(row, i, item);
                 app.say(r);
             }
@@ -135,6 +138,7 @@ fn price(app: &App, item: Item) -> String {
         Item::Deploy(Deploy::Ship) => format!("${}+", t.vehicles[VKind::Battleship as usize].cost),
         Item::Card(c) if app.game.level(c) >= MAX_LEVEL => "max".into(),
         Item::Card(c) => format!("{} SP", app.game.card_cost(c)),
+        Item::Perk(p) if !app.perk_open(p) => "LOCKED".into(),
         Item::Perk(_) => "MAP".into(),
     }
 }
