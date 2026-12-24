@@ -417,7 +417,9 @@ impl Game {
                 for _ in 0..w.magazine {
                     let (a, r) = (self.rng.f() * TAU, CLUSTER_RADIUS * self.rng.f().sqrt());
                     let delay = w.reload + self.rng.f();
-                    self.blasts.push(Blast { effect, ..blast(p(at.x + r * a.cos(), at.y + r * a.sin()), delay) });
+                    // Cluster bombs hurt bridges, not walls or buildings.
+                    let structure = if card == Card::Cluster { w.damage } else { 0.0 };
+                    self.blasts.push(Blast { effect, structure, ..blast(p(at.x + r * a.cos(), at.y + r * a.sin()), delay) });
                 }
             }
             Card::Gas => self.blasts.push(Blast { effect: Effect::Gas(w.lasts), ..blast(at, w.reload) }),

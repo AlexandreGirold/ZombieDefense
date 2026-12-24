@@ -510,7 +510,7 @@ impl Game {
                 let at = p(aimed.x + self.rng.range(-1.0, 1.0) * scatter, aimed.y + self.rng.range(-1.0, 1.0) * scatter);
                 // A salvo leaves one missile after another.
                 let flight = v.pos.dist(at) / speed.max(1.0) + 0.1 * n as f32;
-                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: Some((v.pos, flight)) });
+                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy: false, structure: if ship { s.damage } else { 0.0 }, effect: Effect::Damage, unit: None, from: Some((v.pos, flight)) });
             }
             if k != VKind::Gunship {
                 v.ammo -= 1;
@@ -574,7 +574,7 @@ impl Game {
                 }
                 if k == VKind::Battleship {
                     if v.ammo == 0 && v.rearm <= 0.0 {
-                        v.rearm = s.rearm;
+                        v.rearm = s.rearm / self.bonus(Ability::Supply, v.pos, 0.3, 0.15);
                     }
                     continue;
                 }

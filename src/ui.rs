@@ -65,6 +65,7 @@ const KNOBS: &[Knob] = &[
     ("Explosive mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.explosive_share)),
     ("Shielded mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.shielded_share)),
     ("Swimmer mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.swimmer_share)),
+    ("Giant mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.giant_share)),
     ("Mutant HP multiplier", 0.5, 0.5, 20.0, |t| Value::Real(&mut t.mutant_hp_multiplier)),
     ("Shield blocks damage", 1.0, 0.0, 50.0, |t| Value::Real(&mut t.shield_block)),
     ("Mosh pit every (s, 0 off)", 5.0, 0.0, 300.0, |t| Value::Real(&mut t.mosh_interval)),
@@ -603,8 +604,10 @@ fn ghost(app: &App) {
         }
         Tool::Corridor => match app.drag {
             Some(from) => {
-                view::goal(cam, Order::Corridor, from, at, 75.0);
-                tips.push((format!("Evac corridor ${:.0}", (30.0 + 7.0 * from.dist(at) * 150.0 / 10_000.0).round()), INK));
+                let width = app.corridor_width;
+                view::goal(cam, Order::Corridor, from, at, width * 0.5);
+                tips.push((format!("Evac corridor ${}", Game::corridor_cost(from.dist(at), width)), INK));
+                tips.push((format!("{width:.0} m wide, wheel to change"), DIM));
             }
             None => tips.push(("Drag from a crowd to a gate".into(), INK)),
         },

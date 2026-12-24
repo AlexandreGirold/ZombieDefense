@@ -120,6 +120,10 @@ pub struct App {
     pub points: Vec<P>,
     /// Where the current drag started.
     pub drag: Option<P>,
+    /// Strip width of the next evac corridor, set with the wheel while dragging it.
+    pub corridor_width: f32,
+    /// Units already upgraded by the current drag.
+    painted: Vec<usize>,
     /// Sniper being aimed, and where the press was: it turns once the mouse moves away from there.
     pub aiming: Option<(usize, Vec2)>,
     /// (zone, corner) being dragged.
@@ -257,6 +261,8 @@ impl App {
             tool: Tool::None,
             points: Vec::new(),
             drag: None,
+            corridor_width: sim::CORRIDOR_WIDTH,
+            painted: Vec::new(),
             aiming: None,
             corner: None,
             selected: None,
@@ -617,10 +623,13 @@ impl App {
                 self.say(r);
             }
             Tool::Upgrade => {
+                self.drag = Some(at);
+                self.painted = self.game.unit_near(at).into_iter().collect();
                 let r = self.game.upgrade(at);
                 self.say(r);
             }
             Tool::Refund => {
+                self.drag = Some(at);
                 let r = self.game.refund(at);
                 self.say(r);
             }
@@ -673,7 +682,7 @@ impl App {
         let to = self.cam.to_world(self.mouse);
         match self.tool {
             Tool::Corridor => {
-                let r = self.game.add_goal(Order::Corridor, from, to);
+                let r = self.game.add_order(Order::Corridor, from, to, self.corridor_width);
                 self.say(r);
             }
             Tool::Hold => {
@@ -710,7 +719,9 @@ impl App {
             self.cam.center = p(self.cam.center.x - d.x, self.cam.center.y - d.y);
         }
         let wheel = mouse_wheel().1;
-        if wheel != 0.0 {
+        if wheel != 0.0 && self.tool == Tool::Corridor && self.drag.is_some() {
+            self.corridor_width = (self.corridor_width + 25.0 * wheel.signum()).clamp(50.0, 400.0);
+        } else if wheel != 0.0 {
             self.cam.zoom_at(self.mouse, if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 });
         }
         // Pan, zoom and resize all end here.
@@ -839,13 +850,20 @@ impl App {
             } else if !ui::covers(self, self.mouse) {
                 self.press();
             }
-        } else if let (true, Tool::Place(k), Some(a)) = (is_mouse_button_down(MouseButton::Left), self.tool, self.drag) {
+        } else if let (true, tool @ (Tool::Place(_) | Tool::Upgrade | Tool::Refund), Some(a)) = (is_mouse_button_down(MouseButton::Left), self.tool, self.drag) {
             // Paint along the drag; occupied or blocked cells are skipped silently.
             let b = self.cam.to_world(self.mouse);
             let n = (a.dist(b) / 1.5).ceil() as usize;
             for i in 1..=n {
                 let t = i as f32 / n as f32;
-                if let Err(e @ "Not enough cash") = self.game.place(k, p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) {
+                let q = p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                let r = match tool {
+                    Tool::Place(k) if paints(k) => self.game.paint_place(k, q),
+                    Tool::Upgrade => self.game.paint_upgrade(q, &mut self.painted),
+                    Tool::Refund => self.game.paint_refund(q),
+                    _ => Ok(()),
+                };
+                if let Err(e @ "Not enough cash") = r {
                     self.say(Err(e));
                 }
             }
@@ -893,7 +911,7 @@ impl App {
 
 /// Held down and swept, these go on everything they pass; cone guns drag to aim instead.
 fn paints(k: Kind) -> bool {
-    k.on_roof() && k.cone().is_none() || matches!(k, Kind::Spikes | Kind::Oil)
+    k.cone().is_none()
 }
 
 /// Built-in maps by `--map` name; [M] cycles through them.
