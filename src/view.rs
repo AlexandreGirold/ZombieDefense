@@ -2,7 +2,12 @@
 
 use crate::map::{fill_line, fill_poly, p, Map, Terrain, CELL, P};
 use crate::sim::{garrison_range, Fx, Game, Kind, Mutant, Order, Phase, Unit, PIT_RADIUS, PIT_TIME};
+use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
+use macroquad::models::Vertex;
 use macroquad::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 
 /// Height of the top info panel and of the bottom build bar.
 pub const TOP: f32 = 48.0;
@@ -56,14 +61,164 @@ impl Cam {
     }
 }
 
-const WATER: [u8; 4] = [27, 74, 122, 255];
-const GROUND: [u8; 4] = [27, 27, 36, 255];
-const ROAD: [u8; 4] = [38, 38, 50, 255];
-const PARK: [u8; 4] = [33, 66, 40, 255];
+const WATER: [u8; 4] = [28, 76, 138, 255];
+const GROUND: [u8; 4] = [47, 53, 76, 255];
+const ROAD: [u8; 4] = [66, 74, 101, 255];
+const PARK: [u8; 4] = [38, 76, 64, 255];
+const ROOF: [u8; 3] = [122, 110, 91];
+const DECK: [u8; 4] = [92, 96, 114, 255];
+/// From this zoom (pixels per metre) buildings are drawn as raised polygons instead of texture.
+const CLOSE: f32 = 2.2;
+/// Cell size in metres of the horde glow and of the blood stain.
+const HEAT: f32 = 6.0;
 
 /// Texture pixels per metre.
 fn city_scale(map: &Map) -> f32 {
     (4096.0 / map.w.max(map.h)).min(1.5)
+}
+
+/// What the renderer keeps besides the city texture `raster` returns.
+struct Gfx {
+    /// The city without buildings, for close zoom.
+    bare: Texture2D,
+    /// Per building: roof triangles, bounding box, weight of "inside the stage".
+    roofs: Vec<(Vec<[P; 3]>, P, P, f32)>,
+    dot: Texture2D,
+    soft: Texture2D,
+    add: Material,
+    live: Live,
+}
+
+/// Battle history, kept when the city is redrawn mid-battle.
+struct Live {
+    glow: Texture2D,
+    stain: Texture2D,
+    /// One pixel per metre, painted once per death.
+    bodies: Texture2D,
+    /// Per HEAT cell: how recently zombies pressed a wall there (.0) or somebody died (.1).
+    heat: Vec<(f32, f32)>,
+    civs: Vec<P>,
+    zombies: Vec<P>,
+    at: f32,
+    size: (usize, usize),
+}
+
+impl Live {
+    fn cells(map: &Map) -> (usize, usize) {
+        ((map.w / HEAT).ceil() as usize, (map.h / HEAT).ceil() as usize)
+    }
+    fn new(map: &Map) -> Live {
+        let size = Live::cells(map);
+        let blank = |w: usize, h: usize| {
+            let t = Texture2D::from_rgba8(w as u16, h as u16, &vec![0; w * h * 4]);
+            t.set_filter(FilterMode::Linear);
+            t
+        };
+        Live {
+            glow: blank(size.0, size.1),
+            stain: blank(size.0, size.1),
+            bodies: {
+                let t = blank(map.w.ceil() as usize, map.h.ceil() as usize);
+                t.set_filter(FilterMode::Nearest);
+                t
+            },
+            heat: vec![(0.0, 0.0); size.0 * size.1],
+            civs: Vec::new(),
+            zombies: Vec::new(),
+            at: f32::MIN,
+            size,
+        }
+    }
+}
+
+thread_local! {
+    // ManuallyDrop: textures must not be freed by a thread-local destructor after the window is gone.
+    static GFX: RefCell<ManuallyDrop<Option<Gfx>>> = const { RefCell::new(ManuallyDrop::new(None)) };
+}
+
+fn sprite(alpha: impl Fn(f32) -> f32) -> Texture2D {
+    const N: usize = 32;
+    let mut bytes = vec![255u8; N * N * 4];
+    for (i, px) in bytes.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % N) as f32 + 0.5 - 16.0, (i / N) as f32 + 0.5 - 16.0);
+        px[3] = (alpha((x * x + y * y).sqrt() / 16.0).clamp(0.0, 1.0) * 255.0) as u8;
+    }
+    let t = Texture2D::from_rgba8(N as u16, N as u16, &bytes);
+    t.set_filter(FilterMode::Linear);
+    t
+}
+
+fn additive() -> Material {
+    const VERTEX: &str = "#version 100
+attribute vec3 position; attribute vec2 texcoord; attribute vec4 color0;
+varying lowp vec2 uv; varying lowp vec4 color;
+uniform mat4 Model; uniform mat4 Projection;
+void main() { gl_Position = Projection * Model * vec4(position, 1); color = color0 / 255.0; uv = texcoord; }";
+    const FRAGMENT: &str = "#version 100
+varying lowp vec2 uv; varying lowp vec4 color; uniform sampler2D Texture;
+void main() { gl_FragColor = color * texture2D(Texture, uv); }";
+    let blend = BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::One);
+    load_material(
+        ShaderSource::Glsl { vertex: VERTEX, fragment: FRAGMENT },
+        MaterialParams { pipeline_params: PipelineParams { color_blend: Some(blend), ..Default::default() }, ..Default::default() },
+    )
+    .expect("additive shader")
+}
+
+/// Ear clipping. Footprints and zones are simple polygons of a few dozen corners.
+fn triangulate(poly: &[P]) -> Vec<[P; 3]> {
+    let cross = |a: P, b: P, c: P| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let turn = (0..poly.len()).map(|i| cross(poly[0], poly[i], poly[(i + 1) % poly.len()])).sum::<f32>().signum();
+    let mut v = poly.to_vec();
+    let mut out = Vec::new();
+    while v.len() >= 3 {
+        let n = v.len();
+        let ear = (0..n).find(|&i| {
+            let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+            let inside = |q: P| [a, b, c].iter().all(|&k| k.dist(q) > 1e-3) && cross(a, b, q) * turn >= 0.0 && cross(b, c, q) * turn >= 0.0 && cross(c, a, q) * turn >= 0.0;
+            cross(a, b, c) * turn > 0.0 && !v.iter().any(|&q| inside(q))
+        });
+        // No ear (repeated or collinear points): drop a corner and go on.
+        let i = ear.unwrap_or(0);
+        if ear.is_some() {
+            out.push([v[(i + n - 1) % n], v[i], v[(i + 1) % n]]);
+        }
+        v.remove(i);
+    }
+    out
+}
+
+/// Box blur of a `w`-wide grid, `r` cells each way.
+fn blur(v: &mut [f32], w: usize, r: usize) {
+    let h = v.len() / w;
+    let mut line = Vec::new();
+    for (lines, len, step, stride) in [(h, w, 1, w), (w, h, w, 1)] {
+        for l in 0..lines {
+            line.clear();
+            line.extend((0..len).map(|i| v[l * stride + i * step]));
+            let mut sum: f32 = line[..r.min(len)].iter().sum();
+            for i in 0..len {
+                if i + r < len {
+                    sum += line[i + r];
+                }
+                if i > r {
+                    sum -= line[i - r - 1];
+                }
+                v[l * stride + i * step] = sum / (2 * r + 1) as f32;
+            }
+        }
+    }
+}
+
+/// `t` = 1 keeps the colour, 0 turns it into the flat grey of the city outside the stage.
+fn greyed(c: [u8; 3], t: f32) -> [u8; 3] {
+    let v = (c[0] as f32 * 0.3 + c[1] as f32 * 0.55 + c[2] as f32 * 0.15) * 0.45 + 16.0;
+    c.map(|x| (v + (x as f32 - v) * t) as u8)
+}
+
+/// Steepen the blurred stage mask so the edge is soft but not a wide fog.
+fn edge(t: f32) -> f32 {
+    ((t - 0.5) * 2.5 + 0.5).clamp(0.0, 1.0)
 }
 
 /// The static city. `g.terrain` decides where water is, so fallen bridges disappear.
@@ -96,21 +251,82 @@ pub fn raster(g: &Game) -> Texture2D {
             }
         });
     }
-    // Extrusion: walls and shadow first so they never paint over a neighbour's roof.
+    for b in &map.bridges {
+        fill_line(&b.pts, b.width.max(2.0 * CELL), s, w, h, |x, y| match terrain(x, y) {
+            Terrain::Bridge => set(x, y, DECK),
+            // Cells a fallen bridge turned into water.
+            Terrain::Water => set(x, y, WATER),
+            _ => {}
+        });
+    }
+
+    // Long shadows towards the north-east: walk each diagonal keeping the height of the sun ray.
+    let mut tall = vec![0.0f32; w * h];
     for b in &map.buildings {
-        let d = (b.height * 0.22).clamp(1.5, 8.0);
-        for (k, c) in [(1.0, [12, 12, 18, 255]), (0.66, [78, 73, 58, 255]), (0.33, [78, 73, 58, 255])] {
-            let moved: Vec<P> = b.poly.iter().map(|q| p(q.x + d * k * 0.6, q.y + d * k)).collect();
-            fill_poly(&moved, s, w, h, |x, y| set(x, y, c));
+        fill_poly(&b.poly, s, w, h, |x, y| tall[y * w + x] = b.height.max(4.0));
+    }
+    let drop = std::f32::consts::SQRT_2 / s / 1.7;
+    let mut ray = tall.clone();
+    let mut shade = vec![0.0f32; w * h];
+    for y in (0..h - 1).rev() {
+        for x in 1..w {
+            let i = y * w + x;
+            let from = ray[i + w - 1] - drop;
+            if from > tall[i] + 0.5 {
+                ray[i] = from;
+                shade[i] = 1.0;
+            }
+        }
+    }
+    blur(&mut shade, w, 1);
+    for (c, k) in img.bytes.chunks_exact_mut(4).zip(&shade) {
+        for (x, dark) in c.iter_mut().zip([0.46, 0.43, 0.32]) {
+            *x = (*x as f32 * (1.0 - k * dark)) as u8;
+        }
+    }
+
+    // Stage mask at cell resolution, blurred into a soft, rounded edge.
+    let mut mask: Vec<f32> = (0..g.gw * g.gh).map(|c| g.playable(c) as u8 as f32).collect();
+    blur(&mut mask, g.gw, 7);
+    blur(&mut mask, g.gw, 3);
+    let grey_out = |img: &mut Image| {
+        if g.stage_poly().is_none() {
+            return;
+        }
+        for (i, c) in img.bytes.chunks_exact_mut(4).enumerate() {
+            // Bilinear between cell centres.
+            let fx = (((i % w) as f32 + 0.5) / s / CELL - 0.5).max(0.0);
+            let fy = (((i / w) as f32 + 0.5) / s / CELL - 0.5).max(0.0);
+            let (x, y) = ((fx as usize).min(g.gw - 2), (fy as usize).min(g.gh - 2));
+            let (tx, ty) = ((fx - x as f32).min(1.0), (fy - y as f32).min(1.0));
+            let m = |dx: usize, dy: usize| mask[(y + dy) * g.gw + x + dx];
+            let t = edge((m(0, 0) * (1.0 - tx) + m(1, 0) * tx) * (1.0 - ty) + (m(0, 1) * (1.0 - tx) + m(1, 1) * tx) * ty);
+            if t < 0.999 {
+                let grey = greyed([c[0], c[1], c[2]], t);
+                c[..3].copy_from_slice(&grey);
+            }
+        }
+    };
+
+    let mut full = Image { bytes: img.bytes.clone(), width: img.width, height: img.height };
+    grey_out(&mut img);
+    let bare = Texture2D::from_image(&img);
+    // Crisp stepped edges when zoomed far into it.
+    bare.set_filter(FilterMode::Nearest);
+
+    let px: &mut [u8] = &mut full.bytes;
+    let mut set = |x: usize, y: usize, c: [u8; 4]| px[(y * w + x) * 4..][..4].copy_from_slice(&c);
+    // Extrusion: side walls first so they never paint over a neighbour's roof.
+    for b in &map.buildings {
+        let d = (b.height * 0.3).clamp(2.0, 12.0);
+        for k in [1.0, 0.75, 0.5, 0.25] {
+            let moved: Vec<P> = b.poly.iter().map(|q| p(q.x, q.y + d * k)).collect();
+            fill_poly(&moved, s, w, h, |x, y| set(x, y, [68, 60, 54, 255]));
         }
     }
     for b in &map.buildings {
-        let v = (b.height * 0.7).min(28.0) as u8;
-        let roof = [134 + v, 127 + v, 104 + v, 255];
-        fill_poly(&b.poly, s, w, h, |x, y| set(x, y, roof));
-        let mut ring = b.poly.clone();
-        ring.push(b.poly[0]);
-        fill_line(&ring, 1.0 / s, s, w, h, |x, y| set(x, y, [roof[0] - 34, roof[1] - 33, roof[2] - 28, 255]));
+        let roof = roof_color(b.height);
+        fill_poly(&b.poly, s, w, h, |x, y| set(x, y, [roof[0], roof[1], roof[2], 255]));
     }
     // Passages the simulation carves through footprints.
     for r in &map.roads {
@@ -120,34 +336,100 @@ pub fn raster(g: &Game) -> Texture2D {
             }
         });
     }
-    for b in &map.bridges {
-        fill_line(&b.pts, b.width.max(2.0 * CELL), s, w, h, |x, y| {
-            if terrain(x, y) == Terrain::Bridge {
-                set(x, y, [92, 90, 98, 255])
-            }
-        });
-    }
-    // Cells a fallen bridge turned into water.
-    for y in 0..h {
-        for x in 0..w {
-            if terrain(x, y) == Terrain::Water {
-                img.bytes[(y * w + x) * 4..][..4].copy_from_slice(&WATER);
-            }
-        }
-    }
-    // Outside the current stage: dark grey, no colour.
-    for y in 0..h {
-        for x in 0..w {
-            if !g.playable(g.cell(p((x as f32 + 0.5) / s, (y as f32 + 0.5) / s))) {
-                let px = &mut img.bytes[(y * w + x) * 4..][..3];
-                let v = ((px[0] as u32 + px[1] as u32 + px[2] as u32) / 8) as u8 + 8;
-                px.fill(v);
-            }
-        }
-    }
-    let t = Texture2D::from_image(&img);
+    grey_out(&mut full);
+
+    let roofs = map
+        .buildings
+        .iter()
+        .map(|b| {
+            let lo = b.poly.iter().fold(b.center, |a, q| p(a.x.min(q.x), a.y.min(q.y)));
+            let hi = b.poly.iter().fold(b.center, |a, q| p(a.x.max(q.x), a.y.max(q.y)));
+            (triangulate(&b.poly), lo, hi, edge(mask[g.cell(b.center)]))
+        })
+        .collect();
+    GFX.with(|c| {
+        let mut slot = c.borrow_mut();
+        let live = match ManuallyDrop::into_inner(std::mem::replace(&mut *slot, ManuallyDrop::new(None))) {
+            Some(old) if g.phase == Phase::Battle && old.live.size == Live::cells(map) => old.live,
+            _ => Live::new(map),
+        };
+        let gfx = Gfx { bare, roofs, dot: sprite(|r| (1.0 - r) * 8.0), soft: sprite(|r| (1.0 - r * r).max(0.0).powi(2)), add: additive(), live };
+        *slot = ManuallyDrop::new(Some(gfx));
+    });
+
+    let t = Texture2D::from_image(&full);
     t.set_filter(FilterMode::Linear);
     t
+}
+
+/// Roof colour of a building a unit holds: dark teal, leaning towards the unit's own colour.
+fn unit_tint(kind: Kind) -> [u8; 3] {
+    match kind {
+        Kind::Mortar => [96, 96, 66],
+        Kind::Sniper => [70, 78, 134],
+        Kind::Turret => [96, 134, 142],
+        _ => [24, 104, 108],
+    }
+}
+
+fn health_color(left: f32) -> Color {
+    Color::new(1.0, (left * 1.1 - 0.1).clamp(0.1, 0.9), 0.15, 1.0)
+}
+
+fn roof_color(height: f32) -> [u8; 3] {
+    let v = (height * 0.6).min(22.0) as u8;
+    [ROOF[0] + v, ROOF[1] + v, ROOF[2] + v]
+}
+
+/// Where the top of something `h` metres tall, standing at screen point `s`, appears.
+fn lift(cam: &Cam, s: Vec2, h: f32) -> Vec2 {
+    if cam.zoom < CLOSE {
+        return s;
+    }
+    let m = cam.mid();
+    s + (s - vec2(m.0, m.1)) * (h / 450.0).min(0.12) - vec2(0.0, h.min(60.0) * 0.16 * cam.zoom)
+}
+
+/// Untextured or sprite triangles, sent in chunks that fit one macroquad draw call.
+struct Batch(Mesh);
+
+impl Batch {
+    fn new(texture: Option<&Texture2D>) -> Batch {
+        Batch(Mesh { vertices: Vec::new(), indices: Vec::new(), texture: texture.cloned() })
+    }
+    fn push<const N: usize>(&mut self, v: [(Vec2, Vec2); N], idx: &[u16], color: Color) {
+        if self.0.indices.len() + idx.len() > 4800 {
+            self.flush();
+        }
+        let base = self.0.vertices.len() as u16;
+        self.0.vertices.extend(v.map(|(at, uv)| Vertex::new2(at.extend(0.0), uv, color)));
+        self.0.indices.extend(idx.iter().map(|i| base + i));
+    }
+    fn tri(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color) {
+        self.push([(a, Vec2::ZERO), (b, Vec2::ZERO), (c, Vec2::ZERO)], &[0, 1, 2], color);
+    }
+    fn quad(&mut self, v: [(Vec2, Vec2); 4], color: Color) {
+        self.push(v, &[0, 1, 2, 0, 2, 3], color);
+    }
+    /// The sprite centred on `s`, `d` pixels across.
+    fn dot(&mut self, s: Vec2, d: f32, color: Color) {
+        let h = d * 0.5;
+        self.quad([(s + vec2(-h, -h), vec2(0.0, 0.0)), (s + vec2(h, -h), vec2(1.0, 0.0)), (s + vec2(h, h), vec2(1.0, 1.0)), (s + vec2(-h, h), vec2(0.0, 1.0))], color);
+    }
+    /// A line whose brightness falls off across its width like the sprite does.
+    fn line(&mut self, a: Vec2, b: Vec2, width: f32, color: Color) {
+        let d = (b - a).normalize_or_zero();
+        let n = vec2(-d.y, d.x) * width * 0.5;
+        let (top, bottom) = (vec2(0.5, 0.0), vec2(0.5, 1.0));
+        self.quad([(a + n, top), (b + n, top), (b - n, bottom), (a - n, bottom)], color);
+    }
+    fn flush(&mut self) {
+        if !self.0.indices.is_empty() {
+            draw_mesh(&self.0);
+            self.0.vertices.clear();
+            self.0.indices.clear();
+        }
+    }
 }
 
 /// Which `map.bridges` entry each `g.bridges` entry came from (only those over water have one).
@@ -237,25 +519,149 @@ fn teal_range(cam: &Cam, at: P, radius: f32) {
     circle(cam, at, radius, 1.5, Color::new(0.4, 1.0, 0.95, 0.8));
 }
 
-/// Fill a building footprint with 2 m strips (cheap, and fine for concave shapes).
+/// Colour a building's roof.
 pub fn fill_building(cam: &Cam, g: &Game, building: usize, color: Color) {
-    const ROW: f32 = 2.0;
-    let b = &g.map.buildings[building];
-    if !cam.sees(cam.to_screen(b.center), 200.0 * cam.zoom) {
+    let height = g.map.buildings[building].height;
+    GFX.with(|c| {
+        let slot = c.borrow();
+        let Some(gfx) = slot.as_ref() else { return };
+        let (tris, lo, hi, _) = &gfx.roofs[building];
+        let (a, b) = (cam.to_screen(*lo), cam.to_screen(*hi));
+        if b.x < -100.0 || b.y < -100.0 || a.x > cam.screen.0 + 100.0 || a.y > cam.screen.1 + 100.0 {
+            return;
+        }
+        let mut batch = Batch::new(None);
+        for t in tris {
+            let [a, b, c] = t.map(|q| lift(cam, cam.to_screen(q), height));
+            batch.tri(a, b, c, color);
+        }
+        batch.flush();
+    });
+}
+
+/// Visible buildings as raised blocks, far from the view centre first.
+fn raised(cam: &Cam, g: &Game, gfx: &Gfx, tinted: &HashMap<usize, [u8; 3]>) {
+    let (from, to) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(cam.screen.0, cam.screen.1)));
+    let mid = p((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+    let mut seen: Vec<(f32, usize)> = gfx
+        .roofs
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, lo, hi, _))| hi.x > from.x - 30.0 && hi.y > from.y - 30.0 && lo.x < to.x + 30.0 && lo.y < to.y + 40.0)
+        .map(|(i, (_, lo, hi, _))| (mid.dist(p((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)), i))
+        .collect();
+    seen.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut batch = Batch::new(None);
+    for (_, i) in seen {
+        let (tris, _, _, stage) = &gfx.roofs[i];
+        let b = &g.map.buildings[i];
+        let roof = tinted.get(&i).copied().unwrap_or_else(|| roof_color(b.height));
+        let col = |k: f32| {
+            let c = greyed(roof.map(|x| (x as f32 * k) as u8), *stage);
+            Color::from_rgba(c[0], c[1], c[2], 255)
+        };
+        for k in 0..b.poly.len() {
+            let (u, v) = (b.poly[k], b.poly[(k + 1) % b.poly.len()]);
+            let (a, c) = (cam.to_screen(u), cam.to_screen(v));
+            let (at, ct) = (lift(cam, a, b.height), lift(cam, c, b.height));
+            // Walls facing east-west are lighter than those facing north-south.
+            let side = 0.46 + 0.24 * ((v.y - u.y).abs() / u.dist(v).max(0.01));
+            batch.quad([(a, Vec2::ZERO), (c, Vec2::ZERO), (ct, Vec2::ZERO), (at, Vec2::ZERO)], col(side));
+        }
+        for t in tris {
+            let [a, c, d] = t.map(|q| lift(cam, cam.to_screen(q), b.height));
+            batch.tri(a, c, d, col(1.0));
+        }
+    }
+    batch.flush();
+}
+
+/// Who is in `was` but no longer in `now`. The sim removes people and zombies keeping the order.
+fn gone(was: &[P], now: &[P]) -> Vec<P> {
+    let mut j = 0;
+    let near = |a: P, j: usize| now.get(j).is_some_and(|&b| a.dist(b) < 4.0);
+    let mut out = Vec::new();
+    for &a in was {
+        if near(a, j) {
+            j += 1;
+        } else if near(a, j + 1) {
+            j += 2;
+        } else {
+            out.push(a);
+        }
+    }
+    // shortcut: a reordered list would look like mass death; drop such a sample.
+    if out.len() > was.len() / 8 + 40 {
+        out.clear();
+    }
+    out
+}
+
+/// Ten times a game second: paint new bodies and refresh the horde glow and blood stain.
+fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)]) {
+    if (g.time - live.at).abs() < 0.1 {
         return;
     }
-    let mut run: Option<(usize, usize, usize)> = None; // row, first, end
-    let flush = |r: Option<(usize, usize, usize)>| {
-        if let Some((y, x0, x1)) = r {
-            let a = cam.to_screen(p(x0 as f32 * ROW, y as f32 * ROW));
-            draw_rectangle(a.x, a.y, (x1 - x0) as f32 * ROW * cam.zoom, ROW * cam.zoom, color);
+    if g.time < live.at {
+        *live = Live::new(&g.map);
+    }
+    live.at = g.time;
+    let (w, h) = live.size;
+    let at = |q: P| ((q.y / HEAT) as usize).min(h - 1) * w + ((q.x / HEAT) as usize).min(w - 1);
+
+    let civs: Vec<P> = g.civs.iter().map(|c| c.pos).collect();
+    let zombies: Vec<P> = g.zombies.iter().map(|z| z.pos).collect();
+    let (dead_civs, dead_zombies) = (gone(&live.civs, &civs), gone(&live.zombies, &zombies));
+    for &q in &dead_civs {
+        live.heat[at(q)].1 = (live.heat[at(q)].1 + 0.25).min(1.0);
+    }
+    for q in dead_civs.into_iter().chain(dead_zombies) {
+        // Scatter a little so bodies in one spot read as a pile, not a pixel.
+        let k = (q.x * 37.0 + q.y * 91.0) as i32;
+        let (x, y) = (q.x as i32 + k.rem_euclid(5) - 2, q.y as i32 + (k / 5).rem_euclid(5) - 2);
+        if x >= 0 && y >= 0 && x < live.bodies.width() as i32 && y < live.bodies.height() as i32 {
+            let grey = Image { bytes: vec![138, 138, 150, 185], width: 1, height: 1 };
+            live.bodies.update_part(&grey, x, y, 1, 1);
         }
-    };
-    fill_poly(&b.poly, 1.0 / ROW, (g.map.w / ROW) as usize + 1, (g.map.h / ROW) as usize + 1, |x, y| match &mut run {
-        Some((ry, _, end)) if *ry == y && *end == x => *end += 1,
-        _ => flush(run.replace((y, x, x + 1))),
+    }
+    live.civs = civs;
+    live.zombies = zombies;
+
+    let mut pressed = vec![false; w * h];
+    for &(c, ..) in walls {
+        pressed[at(g.center(c))] = true;
+    }
+    let mut count = vec![0.0f32; w * h];
+    for &q in &live.zombies {
+        count[at(q)] += 1.0;
+    }
+    for (i, v) in live.heat.iter_mut().enumerate() {
+        v.0 *= 0.93;
+        v.1 *= 0.992;
+        if pressed[i] && g.phase == Phase::Battle {
+            v.0 = (v.0 + 0.05 * count[i]).min(1.0);
+        }
+    }
+    let upload = |t: &Texture2D, bytes: Vec<u8>| t.update(&Image { bytes, width: w as u16, height: h as u16 });
+
+    let mut glow: Vec<f32> = count.iter().map(|&n| (n / 4.0).min(2.0)).collect();
+    blur(&mut glow, w, 1);
+    blur(&mut glow, w, 1);
+    // Green, turning yellow where the horde is thickest.
+    upload(&live.glow, glow.iter().flat_map(|&v| [(40.0 + 200.0 * (v - 0.35).clamp(0.0, 1.0)) as u8, 255, 70, (v.min(1.0) * 150.0) as u8]).collect());
+
+    let mut red: Vec<f32> = live.heat.iter().map(|v| v.0).collect();
+    let mut purple: Vec<f32> = live.heat.iter().map(|v| v.1).collect();
+    for v in [&mut red, &mut purple] {
+        blur(v, w, 2);
+        blur(v, w, 1);
+    }
+    let stain = red.iter().zip(&purple).flat_map(|(&r, &u)| {
+        let (r, u) = ((r * 2.5).min(1.0), (u * 2.2).min(1.0));
+        let k = r / (r + u).max(0.001);
+        [(125.0 + 110.0 * k) as u8, (28.0 + 14.0 * k) as u8, (150.0 - 95.0 * k) as u8, (r.max(u) * 110.0) as u8]
     });
-    flush(run);
+    upload(&live.stain, stain.collect());
 }
 
 /// The classes view: special buildings in their class colour, brighter once enclosed.
@@ -265,6 +671,12 @@ pub fn classes(cam: &Cam, g: &Game) {
         let alpha = if s.active { 255 } else { 190 };
         fill_building(cam, g, s.building, Color::from_rgba(r, gr, b, alpha));
     }
+}
+
+/// Inside a populated, unbreached zone a unit reloads for free.
+pub fn supplied(g: &Game, u: &Unit) -> bool {
+    let zone = g.inside[g.cell(u.pos)] as usize;
+    zone > 0 && !g.zones[zone - 1].breached && g.zones[zone - 1].people > 0
 }
 
 /// Range indicator of a unit (or of the ghost about to be placed).
@@ -355,88 +767,225 @@ pub struct Effect {
     pub ttl: f32,
 }
 
-pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)], tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
-    let o = cam.to_screen(p(0.0, 0.0));
-    let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
-    draw_texture_ex(city, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
+pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
+    // Special buildings keep their class colour; buildings a unit sits in are dark teal.
+    let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
+    let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, unit_tint(u.kind)))).collect();
+    for s in &g.specials {
+        let (r, gr, b) = if s.destroyed { (90, 90, 90) } else { s.ability.color() };
+        // Muted, so a whole station does not outshine the battle.
+        tinted.entry(s.building).or_insert([r, gr, b].map(|x| (x as f32 * 0.66) as u8));
+    }
 
-    // Soft edge around the stage.
-    if let Some(poly) = g.stage_poly() {
-        for (a, b) in Game::edges(poly, true) {
-            line(cam, a, b, (10.0 * cam.zoom).max(14.0), Color::new(0.5, 0.55, 0.65, 0.12));
-            line(cam, a, b, 2.0, Color::new(0.6, 0.65, 0.75, 0.55));
+    let o = cam.to_screen(p(0.0, 0.0));
+    let stretched = |t: &Texture2D, size: Vec2| draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
+    // `fill_building` borrows GFX too, so copy the handles out.
+    let Some((dot_tex, soft, add, glow, stain)) = GFX.with(|c| {
+        let mut slot = c.borrow_mut();
+        let gfx = slot.as_mut()?;
+        history(g, &mut gfx.live, walls);
+        let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
+        stretched(if cam.zoom < CLOSE { city } else { &gfx.bare }, size);
+        let bodies = &gfx.live.bodies;
+        stretched(bodies, vec2(bodies.width(), bodies.height()) * cam.zoom);
+        if cam.zoom >= CLOSE {
+            raised(cam, g, gfx, &tinted);
+        }
+        Some((gfx.dot.clone(), gfx.soft.clone(), gfx.add.clone(), gfx.live.glow.clone(), gfx.live.stain.clone()))
+    }) else {
+        return;
+    };
+    if cam.zoom < CLOSE {
+        for (&b, &[r, gr, bl]) in &tinted {
+            if g.playable(g.cell(g.map.buildings[b].center)) {
+                fill_building(cam, g, b, Color::from_rgba(r, gr, bl, 240));
+            }
         }
     }
-    for &(c, len) in tint {
-        let q = g.center(c);
-        let a = cam.to_screen(p(q.x - CELL * 0.5, q.y - CELL * 0.5));
-        draw_rectangle(a.x, a.y, len as f32 * CELL * cam.zoom, CELL * cam.zoom, Color::new(0.1, 0.8, 0.85, 0.13));
+    for &b in &held {
+        let building = &g.map.buildings[b];
+        for (a, z) in Game::edges(&building.poly, true) {
+            let (a, z) = (lift(cam, cam.to_screen(a), building.height), lift(cam, cam.to_screen(z), building.height));
+            draw_line(a.x, a.y, z.x, z.y, 1.5, Color::new(0.35, 0.95, 0.9, 0.9));
+        }
+    }
+
+    // The grid is a whole number of cells, a little larger than the map.
+    let heat_size = vec2(stain.width(), stain.height()) * HEAT * cam.zoom;
+    stretched(&stain, heat_size);
+
+    // Safe zones: pale cyan while they hold, dark red-purple once breached.
+    let mut fill = Batch::new(None);
+    for z in g.zones.iter().filter(|z| z.closed) {
+        let color = if z.breached { Color::new(0.42, 0.04, 0.2, 0.45) } else { Color::new(0.3, 0.65, 1.0, 0.27) };
+        for t in triangulate(&z.poly) {
+            let [a, b, c] = t.map(|q| cam.to_screen(q));
+            fill.tri(a, b, c, color);
+        }
+    }
+    fill.flush();
+    for u in g.units.iter().filter(|u| !u.dead) {
+        let range = match (u.kind, u.building) {
+            (Kind::Garrison, Some(b)) => garrison_range(g.map.buildings[b].area),
+            (Kind::Turret, _) => 75.0,
+            _ => continue,
+        };
+        disc(cam, u.pos, range, Color::new(0.15, 0.85, 0.9, 0.045));
+        circle(cam, u.pos, range, 1.0, Color::new(0.45, 0.95, 1.0, 0.25));
     }
     for o in &g.goals {
         goal(cam, o.order, o.from, o.to, o.radius);
     }
+
+    // Additive light: the horde, then the walls.
+    gl_use_material(&add);
+    // Fainter close up, where the dots speak for themselves.
+    draw_texture_ex(&glow, o.x, o.y, Color::new(1.0, 1.0, 1.0, (2.5 / cam.zoom).clamp(0.4, 1.0)), DrawTextureParams { dest_size: Some(heat_size), ..Default::default() });
+    let mut light = Batch::new(Some(&soft));
+    let wide = (15.0 * cam.zoom).clamp(22.0, 56.0);
     for z in &g.zones {
-        // Thick two-layer glow along the whole outline; the solid wall cells go on top.
-        let (r, gr, b_) = if z.breached { (1.0, 0.25, 0.25) } else { (0.2, 0.6, 1.0) };
+        let outer = if z.breached { Color::new(0.8, 0.1, 0.25, 0.4) } else { Color::new(0.05, 0.35, 1.0, 0.75) };
         for (a, b) in Game::edges(&z.poly, z.closed) {
-            line(cam, a, b, (7.0 * cam.zoom).max(10.0), Color::new(r, gr, b_, 0.16));
-            line(cam, a, b, (1.5 * cam.zoom).max(2.5), Color::new(r, gr, b_, 0.65));
+            let (a, b) = (cam.to_screen(a), cam.to_screen(b));
+            light.line(a, b, wide, outer);
+            light.line(a, b, wide * 0.4, outer);
+            for end in [a, b] {
+                light.dot(end, wide, Color::new(outer.r, outer.g, outer.b, 0.25));
+            }
         }
     }
-    // Soft halo first, then the wall itself.
-    for &(c, full, gate) in walls {
-        let hp = g.wall_hp[c];
-        let color = if hp <= 0.0 {
-            Color::new(0.6, 0.08, 0.08, 0.85)
-        } else if hp < full {
-            Color::new(1.0, 0.25, 0.2, 1.0)
-        } else if gate {
-            YELLOW
-        } else {
-            Color::new(0.25, 1.0, 1.0, 1.0)
-        };
-        dot(cam, g.center(c), CELL, 2.5, color);
+    // Where the wall fell it burns red-orange.
+    for &(c, ..) in walls {
+        if g.wall_hp[c] <= 0.0 {
+            light.dot(cam.to_screen(g.center(c)), (11.0 * cam.zoom).max(16.0), Color::new(1.0, 0.35, 0.08, 0.3));
+        }
+    }
+    light.flush();
+    gl_use_default_material();
+
+    for z in &g.zones {
+        let core = if z.breached { Color::new(1.0, 0.42, 0.45, 0.75) } else { Color::new(0.3, 0.68, 1.0, 1.0) };
+        for (a, b) in Game::edges(&z.poly, z.closed) {
+            line(cam, a, b, (1.2 * cam.zoom).max(3.0), core);
+        }
+    }
+    // Damaged cells shade from yellow to red; one health bar per damaged stretch, showing its weakest cell.
+    let mut bars: Vec<(P, f32)> = Vec::new();
+    for &(c, full, _) in walls {
+        let left = (g.wall_hp[c] / full).clamp(0.0, 1.0);
+        if left >= 0.995 {
+            continue;
+        }
+        let q = g.center(c);
+        if left <= 0.0 {
+            dot(cam, q, CELL, 2.5, Color::new(1.0, 0.45, 0.15, 0.9));
+            continue;
+        }
+        dot(cam, q, CELL * 1.2, 3.5, health_color(left));
+        match bars.iter_mut().find(|b| b.0.dist(q) < 25.0) {
+            Some(b) => b.1 = b.1.min(left),
+            None => bars.push((q, left)),
+        }
     }
     for &gate in &g.gates {
         if g.gate[g.cell(gate)] {
-            dot(cam, gate, CELL * 3.0, 7.0, Color::new(1.0, 0.85, 0.1, 0.95));
+            dot(cam, gate, CELL * 2.6, 7.0, Color::new(1.0, 0.8, 0.2, 1.0));
         }
     }
+
+    let mut dots = Batch::new(Some(&dot_tex));
+    let mut put = |q: P, metres: f32, min_px: f32, color: Color| {
+        let s = cam.to_screen(q);
+        let d = (metres * cam.zoom).max(min_px);
+        if cam.sees(s, d) {
+            dots.dot(s, d, color);
+        }
+    };
+    for (i, c) in g.civs.iter().enumerate() {
+        put(trail.at(&trail.civs, i, c.pos), 1.3, 3.0, WHITE);
+    }
+    for (i, z) in g.zombies.iter().enumerate() {
+        let (color, size) = match z.kind {
+            Mutant::Plain => (Color::from_rgba(108, 255, 150, 255), 1.0),
+            Mutant::Explosive => (Color::from_rgba(190, 100, 255, 255), 1.3),
+            Mutant::Shielded => (Color::from_rgba(255, 220, 40, 255), 1.3),
+            Mutant::Swimmer => (Color::from_rgba(255, 70, 170, 255), 1.3),
+        };
+        put(trail.at(&trail.zombies, i, z.pos), 1.7 * size, 3.4 * size, color);
+    }
+    for (i, of) in g.officers.iter().enumerate() {
+        put(trail.at(&trail.officers, i, of.pos), 2.2, 4.0, Color::new(0.35, 0.6, 1.0, 1.0));
+    }
+    dots.flush();
+
     for u in g.units.iter().filter(|u| !u.dead) {
-        unit_icon(cam, u.kind, u.pos, 1.0);
+        let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
+        let top = lift(cam, cam.to_screen(u.pos), height);
+        unit_icon(cam, u.kind, cam.to_world(top), 1.0);
+        if cam.zoom >= CLOSE && u.kind.on_roof() && u.kind != Kind::Turret {
+            // A green pip while the zone supplies it, else the reloads left.
+            let at = top + vec2(unit_size(cam) * 0.5, -unit_size(cam) * 0.5);
+            if supplied(g, u) {
+                draw_circle(at.x, at.y, 4.0, BLACK);
+                draw_circle(at.x, at.y, 3.0, GREEN);
+            } else {
+                let n = u.reloads.to_string();
+                draw_rectangle(at.x - 2.0, at.y - 9.0, 8.0 * n.len() as f32 + 4.0, 14.0, Color::new(0.0, 0.0, 0.0, 0.85));
+                draw_text(&n, at.x, at.y + 2.0, 16.0, if u.reloads > 2 { WHITE } else { ORANGE });
+            }
+        }
         if u.fuse.is_some() {
             circle(cam, u.pos, 6.0, 2.0, RED);
         }
     }
-    for (i, c) in g.civs.iter().enumerate() {
-        dot(cam, trail.at(&trail.civs, i, c.pos), 1.2, 2.5, WHITE);
+    for (q, left) in bars {
+        let s = cam.to_screen(q) - vec2(14.0, 12.0);
+        draw_rectangle(s.x - 1.0, s.y - 1.0, 30.0, 6.0, Color::new(0.0, 0.0, 0.0, 0.8));
+        draw_rectangle(s.x, s.y, 28.0 * left, 4.0, health_color(left));
     }
-    // Glow under the horde; skipped for huge hordes to spare the fill rate.
-    if g.zombies.len() < 8000 {
-        for (i, z) in g.zombies.iter().enumerate() {
-            dot(cam, trail.at(&trail.zombies, i, z.pos), 4.5, 7.0, Color::new(0.3, 1.0, 0.6, 0.10));
-        }
+    // Breaches, and walls or gates about to give.
+    for q in g.alerts() {
+        circle(cam, q, 11.0f32.max(12.0 / cam.zoom), 2.0, Color::new(1.0, 0.2, 0.2, 0.95));
     }
-    for (i, z) in g.zombies.iter().enumerate() {
-        let (color, size) = match z.kind {
-            Mutant::Plain => (Color::from_rgba(112, 255, 168, 255), 1.0),
-            Mutant::Explosive => (Color::from_rgba(180, 80, 255, 255), 1.3),
-            Mutant::Shielded => (Color::from_rgba(255, 220, 40, 255), 1.3),
-            Mutant::Swimmer => (Color::from_rgba(255, 50, 160, 255), 1.3),
-        };
-        dot(cam, trail.at(&trail.zombies, i, z.pos), 2.2 * size, 3.5 * size, color);
-    }
-    for (i, of) in g.officers.iter().enumerate() {
-        dot(cam, trail.at(&trail.officers, i, of.pos), 2.4, 3.5, Color::new(0.3, 0.55, 1.0, 1.0));
-    }
+
+    // Short bright tracers, impact flashes and blasts.
+    gl_use_material(&add);
+    let mut light = Batch::new(Some(&soft));
     for e in effects {
         match e.fx {
-            Fx::Shot(a, b) => line(cam, a, b, 1.0, Color::new(1.0, 0.95, 0.55, 0.55)),
+            Fx::Shot(a, b) => {
+                let (a, b) = (cam.to_screen(a), cam.to_screen(b));
+                let len = a.distance(b).max(1.0);
+                let dir = (b - a) / len;
+                // A short slug flying from the muzzle to the target over the effect's life.
+                let t = (1.0 - e.ttl / 0.08).clamp(0.0, 1.0);
+                let head = len * (0.2 + 0.8 * t);
+                let tail = (head - (5.0 * cam.zoom).clamp(9.0, 34.0)).max(0.0);
+                light.line(a + dir * tail, a + dir * head, 7.0, Color::new(1.0, 0.7, 0.25, 0.9));
+                light.line(a + dir * (tail + head) * 0.5, a + dir * head, 4.0, WHITE);
+                if t < 0.4 {
+                    light.dot(a, (4.0 * cam.zoom).clamp(12.0, 40.0), Color::new(1.0, 0.85, 0.45, 1.0));
+                } else {
+                    let spark = (3.0 * cam.zoom).clamp(8.0, 28.0);
+                    light.dot(b, spark, Color::new(1.0, 0.95, 0.8, 1.0));
+                    for side in [-1.0, 1.0] {
+                        let fly = (vec2(-dir.y, dir.x) * side - dir).normalize_or_zero();
+                        light.line(b, b + fly * spark, 3.0, Color::new(1.0, 0.8, 0.3, 0.9));
+                    }
+                }
+            }
             Fx::Boom(at, r) => {
                 let k = (e.ttl / 0.4).clamp(0.0, 1.0);
-                disc(cam, at, r * (1.2 - 0.5 * k), Color::new(1.0, 0.55, 0.1, 0.65 * k));
-                circle(cam, at, r, 2.0, Color::new(1.0, 0.9, 0.4, k));
+                light.dot(cam.to_screen(at), r * (4.0 - 1.5 * k) * cam.zoom, Color::new(1.0, 0.5, 0.15, k));
+                light.dot(cam.to_screen(at), r * 1.6 * cam.zoom, Color::new(1.0, 0.9, 0.6, k * k));
             }
+        }
+    }
+    light.flush();
+    gl_use_default_material();
+    for e in effects {
+        if let Fx::Boom(at, r) = e.fx {
+            circle(cam, at, r * (1.4 - e.ttl), 1.5, Color::new(1.0, 0.9, 0.5, (e.ttl / 0.4).clamp(0.0, 1.0)));
         }
     }
     // Mosh pits: a glowing ring that fills as the mutation nears.
@@ -462,7 +1011,8 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
             }
         }
     }
-    if g.phase == Phase::Planning {
+    // Outbreak places are secret until the battle starts, unless the control panel says otherwise.
+    if (g.phase == Phase::Planning && g.tune.show_outbreaks == 1) || (g.phase == Phase::Battle && g.time < 6.0) {
         let pulse = 0.5 + 0.5 * (time * 4.0).sin();
         for &at in &g.outbreaks {
             let r = (28.0f32).max(14.0 / cam.zoom);
@@ -479,5 +1029,31 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
                 draw_triangle(edge + dir * 14.0, edge + side, edge - side, Color::new(1.0, 0.15, 0.15, 0.6 + 0.4 * pulse));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concave_roof_triangles_cover_the_footprint() {
+        // An L shape, both windings.
+        let mut poly = vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, 1.0), p(1.0, 1.0), p(1.0, 3.0), p(0.0, 3.0)];
+        for _ in 0..2 {
+            let area: f32 = triangulate(&poly).iter().map(|t| crate::map::area(t)).sum();
+            assert!((area - 6.0).abs() < 1e-3, "{area}");
+            poly.reverse();
+        }
+    }
+
+    #[test]
+    fn the_removed_are_found() {
+        let at = |x: f32| p(x * 10.0, 0.0);
+        let was = [at(1.0), at(2.0), at(3.0), at(4.0)];
+        // The second died, the others stepped a little, one newcomer.
+        let now = [p(10.5, 0.0), p(30.5, 0.0), p(40.5, 0.0), at(9.0)];
+        let dead = gone(&was, &now);
+        assert!(dead.len() == 1 && dead[0].dist(at(2.0)) < 0.1);
     }
 }

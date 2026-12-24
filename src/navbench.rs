@@ -274,3 +274,78 @@ fn bench_clip() {
     }
     println!("clip: {} zombies, {} civilians left", g.zombies.len(), g.civs.len());
 }
+
+/// The numbers the review asked for, on a map as given by ZMAP.
+#[test]
+#[ignore]
+fn bench_review() {
+    for (civ_base, n) in [(2_000, 5_000), (2_000, 20_000), (8_000, 5_000), (8_000, 20_000)] {
+        let mut g = battle(n, civ_base);
+        // Whole city: walk on to the last stage.
+        while let Some(mut next) = g.next_stage() {
+            next.initial_civs = 1;
+            g = next;
+        }
+        g.start();
+        let spots: Vec<P> = g.civs.iter().map(|c| c.pos).collect();
+        while g.zombies.len() < n {
+            let c = spots[(g.rng.f() * spots.len() as f32) as usize % spots.len()];
+            let q = p(c.x + g.rng.range(-60.0, 60.0), c.y + g.rng.range(-60.0, 60.0));
+            g.spawn_zombie(q);
+        }
+        g.zombies.retain(|z| g.terrain[((z.pos.y / CELL) as usize).min(g.gh - 1) * g.gw + ((z.pos.x / CELL) as usize).min(g.gw - 1)] == Terrain::Ground);
+        let crowd = g.civs.clone();
+        println!("cells {} civilians {} zombies {}", g.terrain.len(), crowd.len(), g.zombies.len());
+        for _ in 0..10 {
+            g.step();
+        }
+        let (mut steps, mut most, mut still, mut panicked) = (Vec::new(), 0, 0, 0);
+        for _ in 0..200 {
+            let before: Vec<(P, f32)> = g.civs.iter().map(|c| (c.pos, c.panic)).collect();
+            let mut h = g.clone();
+            h.move_civs();
+            for ((q, panic), c) in before.iter().zip(&h.civs) {
+                if *panic > 0.0 && *panic <= 4.0 {
+                    panicked += 1;
+                    still += (q.dist(c.pos) < 0.01) as usize;
+                }
+            }
+            // Keep people alive to run from, or the battle is over in seconds.
+            let gone = crowd.len().saturating_sub(g.civs.len());
+            g.civs.extend(crowd.iter().take(gone).copied());
+            g.phase = Phase::Battle;
+            g.zombies.truncate(n);
+            steps.push(ms(|| g.step()));
+            g.fx.clear();
+            let mut count = HashMap::new();
+            for z in &g.zombies {
+                *count.entry(g.cell(z.pos)).or_insert(0) += 1;
+            }
+            most = most.max(count.values().copied().max().unwrap_or(0));
+        }
+        let mut plain = battle(n, civ_base);
+        let mut pile = 0;
+        for _ in 0..200 {
+            plain.step();
+            plain.fx.clear();
+            let mut count = HashMap::new();
+            for z in &plain.zombies {
+                *count.entry(plain.cell(z.pos)).or_insert(0) += 1;
+            }
+            pile = pile.max(count.values().copied().max().unwrap_or(0));
+        }
+        println!("{n}: (no refill) most in one cell {pile}");
+        let avg = |mut f: Box<dyn FnMut()>| (0..20).map(|_| ms(&mut f)).sum::<f64>() / 20.0;
+        let mut h = g.clone();
+        let civs = avg(Box::new(move || { h.tick += 1; h.move_civs() }));
+        let mut h = g.clone();
+        let zeds = avg(Box::new(move || { h.tick += 1; h.move_zombies() }));
+        let mut h = g.clone();
+        let field = avg(Box::new(move || { h.tick += 1; h.sweep_fields() }));
+        let mut h = g.clone();
+        let bite = avg(Box::new(move || h.bite()));
+        println!("{n}: parts ms: civs {civs:.1} zombies {zeds:.1} field {field:.1} bite {bite:.1} people index {:.1}", ms(|| g.index_people()));
+        steps.sort_by(f64::total_cmp);
+        println!("{n}: most zombies in one cell {most}, step median {:.1} ms, worst {:.1} ms, panicked standing still {:.2}%", steps[100], steps[199], 100.0 * still as f64 / panicked.max(1) as f64);
+    }
+}

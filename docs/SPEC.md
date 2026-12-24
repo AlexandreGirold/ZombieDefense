@@ -6,6 +6,10 @@
 >
 > **Owner decision (2026-12-24):** outbreak places are random on every try and hidden during planning (a panel switch can show them); rings appear once the battle starts. This replaces the visible, layout-tied outbreak rings below.
 >
+> **Owner decision (2026-12-24):** outbreaks start inside the city, well away from the stage boundary (distance is a tuning value). Map-edge waves are off (not built).
+>
+> **Owner decision (2026-12-24):** bigger stage area means more separate hordes (3 per km², at least 3, both tuning values), spread apart.
+>
 > **Owner decision (2026-12-24):** no co-op for now. Do not build or prepare for the 4-player co-op in Part 10.
 
 make it run on linux (mint) for now 

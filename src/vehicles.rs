@@ -94,6 +94,26 @@ impl Game {
         self.vehicles.iter().map(|v| v.passengers).sum()
     }
 
+    /// Seconds until a flyer that left to rearm is back, if any of this kind is out.
+    pub fn rearming(&self, kind: VKind) -> Option<f32> {
+        if !matches!(kind, VKind::Helicopter | VKind::Gunship) {
+            return None;
+        }
+        let full = self.stats(kind).rearm;
+        self.vehicles
+            .iter()
+            .filter(|v| v.kind == kind)
+            .filter_map(|v| {
+                let leaving = if kind == VKind::Helicopter { v.ammo == 0 } else { v.clock <= 0.0 };
+                if v.away > 0.0 {
+                    Some(v.away)
+                } else {
+                    leaving.then_some(full)
+                }
+            })
+            .min_by(f32::total_cmp)
+    }
+
     /// Buy a vehicle in battle (the caller takes the skill points).
     pub(super) fn deploy(&mut self, kind: VKind, at: P) -> Result<(), &'static str> {
         let at = self.clamp(at);
@@ -485,7 +505,10 @@ impl Game {
                 }
                 if matches!(k, VKind::Helicopter | VKind::Gunship) && (k == VKind::Helicopter && v.ammo == 0 || k == VKind::Gunship && v.clock <= 0.0) {
                     // Off the map to rearm, then straight back.
-                    let exit = self.off_map(v.pos);
+                    let edge = self.off_map(v.pos);
+                    // Well past the edge, so the player sees it go.
+                    let past = |a: f32, max: f32| if a <= 0.0 { -150.0 } else if a >= max - 0.2 { max + 150.0 } else { a };
+                    let exit = p(past(edge.x, self.map.w), past(edge.y, self.map.h));
                     let d = v.pos.dist(exit).max(0.01);
                     let t = (s.speed * DT / d).min(1.0);
                     v.heading = (exit.y - v.pos.y).atan2(exit.x - v.pos.x);
@@ -660,6 +683,8 @@ mod tests {
         g.vehicles[0].ammo = 0;
         run(&mut g, 5.0);
         assert!(g.vehicles[0].away > 20.0);
+        assert!(g.rearming(VKind::Helicopter).is_some_and(|s| s > 20.0));
+        assert!(g.vehicles[0].pos.x < 0.0 || g.vehicles[0].pos.y < 0.0 || g.vehicles[0].pos.x > g.map.w || g.vehicles[0].pos.y > g.map.h);
         run(&mut g, 35.0);
         assert!(g.vehicles[0].away <= 0.0 && g.vehicles[0].ammo > 0);
     }

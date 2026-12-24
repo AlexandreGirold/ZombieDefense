@@ -39,6 +39,11 @@ pub struct Tuning {
     pub die_out_wait: f32,
     /// 1 shows where the outbreaks will start while planning, 0 keeps it secret.
     pub show_outbreaks: u32,
+    /// Outbreaks start at least this share of the stage's shorter side away from its edge.
+    pub outbreak_edge_margin: f32,
+    /// Separate hordes per square kilometre of stage, and the fewest there can be.
+    pub outbreaks_per_km2: f32,
+    pub outbreaks_min: u32,
     // Civilians
     pub civ_calm_speed: f32,
     pub civ_panic_speed: f32,
@@ -98,6 +103,9 @@ impl Default for Tuning {
             die_out_count: 100,
             die_out_wait: 60.0,
             show_outbreaks: 0,
+            outbreak_edge_margin: 0.2,
+            outbreaks_per_km2: 3.0,
+            outbreaks_min: 3,
             civ_calm_speed: 3.0,
             civ_panic_speed: 13.0,
             civ_panic_radius: 40.0,

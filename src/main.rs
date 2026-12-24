@@ -13,7 +13,7 @@ mod vehicle_view;
 mod view;
 
 use macroquad::prelude::*;
-use map::{p, Map, P};
+use map::{p, Ability, Map, P};
 use sim::{Card, Game, Kind, Order, Phase, DT, GATE_COST};
 use view::{Cam, Effect, Trail};
 
@@ -57,11 +57,21 @@ pub enum Action {
     Turn(usize, i32),
     ResetTuning,
     NextStage,
+    /// Choose the selected special building's ability.
+    Ability(Ability),
     Loadout,
     Buy(Card),
     Sell(Card),
     /// Control panel: the other page.
     Page,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sel {
+    /// Index into `Game::specials`.
+    Special(usize),
+    /// Index into `Game::units`; only snipers.
+    Unit(usize),
 }
 
 pub struct App {
@@ -82,7 +92,10 @@ pub struct App {
     pub points: Vec<P>,
     /// Where the current drag started.
     pub drag: Option<P>,
-    aiming: Option<usize>,
+    /// Sniper being aimed, and where the press was: it turns once the mouse moves away from there.
+    pub aiming: Option<(usize, Vec2)>,
+    /// What was clicked with no tool active.
+    pub selected: Option<Sel>,
     pub mouse: Vec2,
     pub paused: bool,
     pub speed: f32,
@@ -99,7 +112,7 @@ pub struct App {
     /// The control panel shows vehicle numbers.
     pub vehicle_page: bool,
     /// Vehicle taking orders.
-    pub selected: Option<usize>,
+    pub vehicle: Option<usize>,
     fleet: models::Fleet,
 }
 
@@ -155,6 +168,7 @@ impl App {
             points: Vec::new(),
             drag: None,
             aiming: None,
+            selected: None,
             mouse: vec2(0.0, 0.0),
             paused: false,
             speed: 1.0,
@@ -166,7 +180,7 @@ impl App {
             loadout: false,
             hint_closed: false,
             vehicle_page: false,
-            selected: None,
+            vehicle: None,
             fleet: models::Fleet::new(),
         }
     }
@@ -194,6 +208,7 @@ impl App {
         self.tool = tool;
         self.points.clear();
         self.drag = None;
+        self.selected = None;
     }
 
     pub fn act(&mut self, a: Action) {
@@ -229,6 +244,7 @@ impl App {
             }
             Action::RefundAll => {
                 self.game.refund_all();
+                self.selected = None;
                 self.points.clear();
             }
             Action::Classes => self.classes = !self.classes,
@@ -269,6 +285,12 @@ impl App {
                 self.game.tune = Default::default();
                 self.game.apply_tuning();
             }
+            Action::Ability(a) => {
+                if let Some(Sel::Special(i)) = self.selected {
+                    let r = self.game.set_ability(i, a);
+                    self.say(r);
+                }
+            }
             Action::SwitchMap => {
                 if self.game.phase == Phase::Planning {
                     let now = MAPS.iter().position(|m| Map::parse(m.1).is_ok_and(|x| x.name == self.map.name)).unwrap_or(0);
@@ -304,10 +326,11 @@ impl App {
         self.points.clear();
         self.drag = None;
         self.aiming = None;
+        self.selected = None;
         self.paused = false;
         self.panel = None;
         self.loadout = false;
-        self.selected = None;
+        self.vehicle = None;
         self.sync();
         if new_stage {
             self.bridge_lines = view::bridge_lines(&self.game);
@@ -387,18 +410,28 @@ impl App {
     fn press(&mut self) {
         let at = self.cam.to_world(self.mouse);
         match self.tool {
-            // Click a vehicle to select it, then click where it should go.
-            Tool::None => match (self.game.vehicle_at(at, (12.0f32).max(24.0 / self.cam.zoom)), self.selected) {
-                (Some(i), _) => self.selected = Some(i),
-                (None, Some(i)) => self.game.order_vehicle(i, at),
-                (None, None) => {}
-            },
+            // A vehicle wins the click; else whatever else is there; else the selected vehicle goes there.
+            Tool::None => {
+                let hit = self.game.vehicle_at(at, (12.0f32).max(24.0 / self.cam.zoom));
+                self.selected = if hit.is_some() { None } else { ui::pick_at(self, self.mouse) };
+                if let (Some(Sel::Unit(i)), Phase::Planning) = (self.selected, self.game.phase) {
+                    self.aiming = Some((i, self.mouse));
+                }
+                match (hit, self.vehicle) {
+                    (Some(i), _) => self.vehicle = Some(i),
+                    (None, Some(i)) if self.selected.is_none() => self.game.order_vehicle(i, at),
+                    _ => self.vehicle = None,
+                }
+            }
             Tool::Ship => {
                 let r = self.game.place_ship(at);
                 self.say(r);
             }
             Tool::Place(k) => {
                 let r = self.game.place(k, at);
+                if k == Kind::Sniper && r.is_ok() {
+                    self.aiming = Some((self.game.units.len() - 1, self.mouse));
+                }
                 self.say(r);
                 if k == Kind::Spikes {
                     self.drag = Some(at);
@@ -488,17 +521,22 @@ impl App {
         if shift && is_mouse_button_pressed(MouseButton::Right) {
             let at = self.cam.to_world(self.mouse);
             let units = &self.game.units;
+            // No press point: it turns at once.
             self.aiming = (0..units.len())
                 .filter(|&i| units[i].kind == Kind::Sniper && !units[i].dead)
-                .min_by(|&a, &b| units[a].pos.dist(at).total_cmp(&units[b].pos.dist(at)));
+                .min_by(|&a, &b| units[a].pos.dist(at).total_cmp(&units[b].pos.dist(at)))
+                .map(|i| (i, vec2(f32::MAX, f32::MAX)));
         }
-        if !is_mouse_button_down(MouseButton::Right) {
+        if !is_mouse_button_down(MouseButton::Right) && !is_mouse_button_down(MouseButton::Left) {
             self.aiming = None;
         }
         let at = self.cam.to_world(self.mouse);
-        if let Some(u) = self.aiming.and_then(|i| self.game.units.get_mut(i)) {
-            if u.pos.dist(at) > 8.0 {
+        if let Some((i, from)) = self.aiming {
+            // A plain click (mouse not moved) keeps the direction.
+            if let Some(u) = self.game.units.get_mut(i).filter(|u| self.mouse.distance(from) > 6.0 && u.pos.dist(at) > 1.0) {
                 u.aim = (at.y - u.pos.y).atan2(at.x - u.pos.x);
+                // Once dragging, coming back over the press point still aims.
+                self.aiming = Some((i, vec2(f32::MAX, f32::MAX)));
             }
         }
 
@@ -555,8 +593,8 @@ impl App {
             }
         }
         if shift && is_key_pressed(K::Q) {
-            self.game.cycle_stance(self.selected);
-            if self.selected.is_none() {
+            self.game.cycle_stance(self.vehicle);
+            if self.vehicle.is_none() {
                 self.game.pursue = !self.game.pursue;
                 self.message = Some((if self.game.pursue { "Paratroopers: PURSUE" } else { "Paratroopers: GUARD" }, get_time()));
             }
@@ -591,6 +629,7 @@ impl App {
         }
         if is_key_pressed(K::Escape) {
             self.selected = None;
+            self.vehicle = None;
             self.pick(Tool::None);
         }
         if is_key_pressed(K::Backspace) {
@@ -658,7 +697,7 @@ impl App {
             view::classes(&self.cam, &self.game);
         }
         let time = self.game.time + if self.game.phase == Phase::Planning { get_time() as f32 } else { 0.0 };
-        vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.selected, time);
+        vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.vehicle, time);
         ui::draw(self);
     }
 }

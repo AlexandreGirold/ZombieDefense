@@ -1,10 +1,10 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
-use crate::map::{p, point_in, P};
-use crate::sim::{stage_badge, garrison_range, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::map::{p, point_in, Ability, P};
+use crate::sim::{sniper_range, stage_badge, garrison_range, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
-use crate::{Action, App, Tool};
+use crate::{Action, App, Sel, Tool};
 use macroquad::prelude::*;
 
 pub(crate) const INK: Color = Color::new(0.85, 0.86, 0.90, 1.0);
@@ -43,6 +43,9 @@ const KNOBS: &[Knob] = &[
     ("Zombie HP maximum", 5.0, 1.0, 200.0, |t| Value::Real(&mut t.zombie_hp_max)),
     ("Bite damage to walls /s", 2.0, 0.0, 200.0, |t| Value::Real(&mut t.bite_wall_dps)),
     ("Show outbreak places (0/1)", 1.0, 0.0, 1.0, |t| Value::Whole(&mut t.show_outbreaks)),
+    ("Outbreak distance from edge", 0.05, 0.0, 0.4, |t| Value::Real(&mut t.outbreak_edge_margin)),
+    ("Hordes per km2", 0.5, 0.5, 40.0, |t| Value::Real(&mut t.outbreaks_per_km2)),
+    ("Fewest hordes", 1.0, 1.0, 40.0, |t| Value::Whole(&mut t.outbreaks_min)),
     ("Zombies per outbreak", 5.0, 1.0, 500.0, |t| Value::Whole(&mut t.outbreak_size)),
     ("Civilian walk speed", 1.0, 0.0, 30.0, |t| Value::Real(&mut t.civ_calm_speed)),
     ("Civilian panic speed", 1.0, 0.0, 40.0, |t| Value::Real(&mut t.civ_panic_speed)),
@@ -142,6 +145,137 @@ fn control_panel(app: &App) {
     }
 }
 
+// shortcut: copy of view.rs `lift` (private there) so clicks hit roofs as drawn; use a view fn once one is public.
+fn roof_screen(app: &App, q: P, height: f32) -> Vec2 {
+    let (cam, s) = (&app.cam, app.cam.to_screen(q));
+    if cam.zoom < 2.2 {
+        return s;
+    }
+    s + (s - vec2(cam.screen.0, cam.screen.1) * 0.5) * (height / 450.0).min(0.12) - vec2(0.0, height.min(60.0) * 0.16 * cam.zoom)
+}
+
+/// What a click with no tool selects: a sniper's icon first, then a special building's roof or footprint.
+pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
+    let g = &app.game;
+    let at = app.cam.to_world(s);
+    let height = |b: Option<usize>| b.map_or(0.0, |b| g.map.buildings[b].height);
+    let sniper = g.units.iter().position(|u| u.kind == Kind::Sniper && !u.dead && roof_screen(app, u.pos, height(u.building)).distance(s) <= view::unit_size(&app.cam).max(12.0));
+    if let Some(i) = sniper {
+        return Some(Sel::Unit(i));
+    }
+    let special = g.specials.iter().position(|x| {
+        let b = &g.map.buildings[x.building];
+        let roof: Vec<P> = b.poly.iter().map(|&q| roof_screen(app, q, b.height)).map(|v| p(v.x, v.y)).collect();
+        point_in(&roof, p(s.x, s.y)) || g.building_under(at) == Some(x.building)
+    });
+    if let Some(i) = special {
+        return Some(Sel::Special(i));
+    }
+    // Anywhere else on a sniper's roof.
+    g.units.iter().position(|u| u.kind == Kind::Sniper && !u.dead && u.building.is_some() && u.building == g.building_under(at)).map(Sel::Unit)
+}
+
+/// The 30 degree field of fire of a cone weapon.
+fn cone(app: &App, u: &Unit) {
+    let g = &app.game;
+    let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
+    let r = sniper_range(height, u.level) * g.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
+    let half = 15f32.to_radians();
+    let at = |i: i32, d: f32| {
+        let a = u.aim - half + 2.0 * half * i as f32 / 10.0;
+        p(u.pos.x + a.cos() * d, u.pos.y + a.sin() * d)
+    };
+    let col = Color::new(0.8, 0.9, 1.0, 0.85);
+    for i in 0..10 {
+        let [a, b, c, d] = [at(i, 50.0), at(i, r), at(i + 1, r), at(i + 1, 50.0)].map(|q| app.cam.to_screen(q));
+        let fill = Color::new(0.75, 0.45, 1.0, 0.16);
+        draw_triangle(a, b, c, fill);
+        draw_triangle(a, c, d, fill);
+        for d in [50.0, r] {
+            view::line(&app.cam, at(i, d), at(i + 1, d), 1.5, col);
+        }
+    }
+    for i in [0, 10] {
+        view::line(&app.cam, at(i, 50.0), at(i, r), 1.5, col);
+    }
+}
+
+fn range_of(app: &App, u: &Unit) {
+    if u.kind == Kind::Sniper {
+        cone(app, u);
+    } else {
+        view::range(&app.cam, &app.game, u);
+    }
+}
+
+fn effect(a: Ability) -> [&'static str; 2] {
+    match a {
+        Ability::Broadcast => ["Calls outside civilians calmly to your", "gates, overriding panic."],
+        Ability::RadioTower => ["Units in radius get +50% firing range", "(+25% per extra tower)."],
+        Ability::Police => ["Sends out an officer every 2 s (max 100)", "to guard attacked walls."],
+        Ability::Supply => ["Units in radius reload 30% faster", "(+15% per extra Supply)."],
+        Ability::CommandPost => ["Guns in radius fire 25% faster", "(+12.5% per extra post)."],
+        Ability::Budget => ["Placing units in radius costs 20% less", "(not Spikes)."],
+        Ability::Repair => ["Heals standing safe zone walls in radius,", "40 HP/s (+20 per extra Repair)."],
+        Ability::Medic => ["Officers in radius survive their", "first zombie bite."],
+        Ability::Airlift => ["Flies 5 civilians per second out of the", "zone; they count as saved."],
+        Ability::Evacuate => ["Evacuates 5 civilians per second from", "the zone; they count as saved."],
+        Ability::Explosive => ["Explodes when a blast touches it,", "killing people nearby."],
+    }
+}
+
+/// The other abilities a selected special building can switch between.
+fn choices(app: &App, i: usize) -> Vec<Ability> {
+    let class = app.game.specials[i].ability.class();
+    let all: Vec<Ability> = Ability::ALL.into_iter().filter(|a| a.class() == class).collect();
+    if all.len() > 1 && app.game.phase == Phase::Planning { all } else { Vec::new() }
+}
+
+/// Below the stats box, on the right.
+fn info_rect(app: &App, i: usize) -> Rect {
+    let n = choices(app, i).len() as f32;
+    Rect::new(screen_width() - 312.0, 162.0, 300.0, 160.0 + if n > 0.0 { n * 26.0 + 8.0 } else { 0.0 })
+}
+
+fn selection(app: &App) {
+    let g = &app.game;
+    match app.selected {
+        Some(Sel::Unit(i)) => {
+            if let Some(u) = g.units.get(i).filter(|u| !u.dead) {
+                cone(app, u);
+            }
+        }
+        Some(Sel::Special(i)) => {
+            let Some(s) = g.specials.get(i) else { return };
+            let (r, gr, b) = s.ability.color();
+            let color = Color::from_rgba(r, gr, b, 255);
+            view::fill_building(&app.cam, g, s.building, Color::new(1.0, 1.0, 1.0, 0.35));
+            if s.radius > 0.0 {
+                view::circle(&app.cam, s.pos, s.radius, 2.0, color);
+            }
+            let q = info_rect(app, i);
+            panel(q);
+            draw_rectangle_lines(q.x, q.y, q.w, q.h, 2.0, color);
+            let x = q.x + 10.0;
+            text(&format!("{} building", s.ability.class()), x, q.y + 22.0, 22.0, color);
+            let height = format!("Height {:.0} m", g.map.buildings[s.building].height);
+            let radius = if s.radius > 0.0 { format!("   Radius {:.0} m", s.radius) } else { String::new() };
+            text(&format!("{height}{radius}"), x, q.y + 44.0, 17.0, DIM);
+            text(s.ability.name(), x, q.y + 72.0, 22.0, INK);
+            for (k, line) in effect(s.ability).iter().enumerate() {
+                text(line, x, q.y + 94.0 + k as f32 * 18.0, 16.0, INK);
+            }
+            let (state, col) = match (s.destroyed, s.active) {
+                (true, _) => ("Destroyed", DIM),
+                (_, true) => ("Active", Color::new(0.45, 1.0, 0.55, 1.0)),
+                _ => ("Needs Safezone", Color::new(1.0, 0.6, 0.4, 1.0)),
+            };
+            text(state, x, q.y + 144.0, 20.0, col);
+        }
+        None => {}
+    }
+}
+
 pub fn buttons(app: &App) -> Vec<Button> {
     if app.panel.is_some() {
         return panel_buttons(app.vehicle_page);
@@ -194,7 +328,10 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 let (a, on) = tool(Tool::Card(c));
                 let key = if i < 10 { format!("[{}] ", (i + 1) % 10) } else { String::new() };
                 let (x, y) = (12.0 + (i % 6) as f32 * 188.0, h - 48.0 - (i / 6) as f32 * 38.0);
-                out.push(button(x, y, 182.0, 34.0, format!("{key}{}", c.name()), format!("x{}", g.uses_left(c)), a, on));
+                out.push(button(x, y, 182.0, 34.0, format!("{key}{}", c.name()), match c {
+                    Card::Vehicle(k) if g.rearming(k).is_some() => format!("REARM {:.0}s", g.rearming(k).unwrap().ceil()),
+                    _ => format!("x{}", g.uses_left(c)),
+                }, a, on));
             }
             if g.units.iter().any(|u| u.kind == Kind::C4 && !u.dead) {
                 out.push(button(12.0, h - 86.0 - (g.owned().len().saturating_sub(1) / 6) as f32 * 38.0, 170.0, 34.0, "[K] Detonate C4", "", Action::Detonate, false));
@@ -216,6 +353,12 @@ pub fn buttons(app: &App) -> Vec<Button> {
             }
         }
     }
+    if let Some(Sel::Special(i)) = app.selected {
+        let q = info_rect(app, i);
+        for (k, a) in choices(app, i).into_iter().enumerate() {
+            out.push(button(q.x + 10.0, q.y + 160.0 + k as f32 * 26.0, q.w - 20.0, 23.0, a.name(), "", Action::Ability(a), app.game.specials[i].ability == a));
+        }
+    }
     out
 }
 
@@ -234,6 +377,7 @@ pub fn covers(app: &App, s: Vec2) -> bool {
         || top_center(w).contains(s)
         || stats_box(w).contains(s)
         || app.game.phase == Phase::Planning && s.y > h - BOTTOM
+        || matches!(app.selected, Some(Sel::Special(i)) if info_rect(app, i).contains(s))
         || buttons(app).iter().any(|b| b.rect.contains(s))
 }
 
@@ -294,12 +438,19 @@ fn ghost(app: &App) {
     let at = cam.to_world(app.mouse);
     let mut tips: Vec<(String, Color)> = Vec::new();
     match app.tool {
+        // While dragging a new sniper's direction, its cone replaces the ghost.
+        Tool::Place(Kind::Sniper) if app.aiming.is_some() => {
+            if let Some(u) = app.aiming.and_then(|(i, _)| g.units.get(i)) {
+                cone(app, u);
+                tips.push(("drag to set direction".into(), DIM));
+            }
+        }
         Tool::Place(kind) => {
             let q = app.quote(kind, at);
             let (pos, building) = g.quote_unit(kind, at).map_or((at, None), |q| (q.2, q.3));
             if building.is_some() || !kind.on_roof() {
                 let ghost = Unit { kind, pos, building, level: 0, base: 0, paid: 0, aim: aim_at(g, pos), ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
-                view::range(cam, g, &ghost);
+                range_of(app, &ghost);
             }
             view::unit_icon(cam, kind, pos, if q.is_ok() { 0.8 } else { 0.35 });
             tips.push((kind.name().to_string(), INK));
@@ -369,7 +520,7 @@ fn ghost(app: &App) {
             tips.push(("Upgrade unit or wall".into(), INK));
             if let Some(i) = g.unit_near(at) {
                 let u = &g.units[i];
-                view::range(cam, g, u);
+                range_of(app, u);
                 tips.push((format!("{} level {}", u.kind.name(), u.level + 1), DIM));
                 tips.push(match Game::upgrade_cost(u) {
                     Some(c) => price(if c > g.cash { Err("Not enough cash") } else { Ok(c) }),
@@ -416,14 +567,28 @@ fn ghost(app: &App) {
 fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
     let g = &app.game;
     if let Some(u) = g.unit_near(at).map(|i| &g.units[i]) {
-        view::range(&app.cam, g, u);
+        range_of(app, u);
         tips.push((format!("{} level {}", u.kind.name(), u.level + 1), INK));
         if u.kind.on_roof() {
             tips.push((format!("ammo {}/{}  kills {}", u.ammo, magazine(u.kind, u.level), u.kills), DIM));
         }
-        if u.kind == Kind::Sniper {
-            tips.push(("Shift+RMB drag to aim".into(), DIM));
+        if u.kind.on_roof() {
+            let reloads = match u.kind {
+                Kind::Turret => "none, one magazine".into(),
+                _ if view::supplied(g, u) => "unlimited (safe zone)".into(),
+                _ => format!("{} left", u.reloads),
+            };
+            tips.push((format!("reloads: {reloads}"), DIM));
         }
+        if u.kind == Kind::Sniper {
+            tips.push(("Click, then drag to aim".into(), DIM));
+        }
+        return;
+    }
+    let wall = app.walls.iter().filter(|w| g.center(w.0).dist(at) < 2.0 * crate::map::CELL).min_by(|a, b| g.center(a.0).dist(at).total_cmp(&g.center(b.0).dist(at)));
+    if let Some(&(c, full, gate)) = wall {
+        let name = if gate { "Gate" } else { "Wall" };
+        tips.push((format!("{name} {:.0}/{full:.0} HP", g.wall_hp[c].max(0.0)), INK));
         return;
     }
     let under = g.building_under(at);
@@ -456,6 +621,7 @@ pub fn draw(app: &App) {
     let (w, h) = (screen_width(), screen_height());
     if matches!(g.phase, Phase::Planning | Phase::Battle) {
         ghost(app);
+        selection(app);
     }
 
     let top = top_center(w);
