@@ -354,8 +354,10 @@ fn bench_review() {
 #[test]
 #[ignore]
 fn bench_late() {
-    let map = Map::parse(include_str!("../maps/paris.map")).unwrap();
-    let mut g = Game::new(map, 6000, 7);
+    let file = std::env::var("MAP").unwrap_or_else(|_| "maps/paris.map".into());
+    let map = Map::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let seed: u64 = std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
+    let mut g = Game::new(map, 6000, seed);
     g = g.next_stage().unwrap().next_stage().unwrap();
     let civs = g.civs.len();
     // Defended: safe zones with guns round five crowds, as a player at stage 3 would have.
@@ -374,7 +376,22 @@ fn bench_late() {
                 guns += 1;
             }
         }
-        println!("zones {} guns {guns}", g.zone_count());
+        // A gate in the middle of each side, wherever the ground takes one.
+        for z in 0..g.zones.len() {
+            let pts = g.zones[z].poly.clone();
+            for k in 0..pts.len() {
+                let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+                for t in [0.5, 0.3, 0.7] {
+                    if g.add_gate(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)).is_ok() {
+                        break;
+                    }
+                }
+            }
+        }
+        println!("zones {} guns {guns} gate cells {}", g.zone_count(), g.gate.iter().filter(|&&x| x).count());
+    }
+    if let Ok(v) = std::env::var("REACH") {
+        g.tune.civ_gate_reach = v.parse().unwrap();
     }
     g.start();
     let mut steps = Vec::new();
@@ -410,6 +427,8 @@ fn bench_late() {
             }
         }
     }
+    let inside = g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
+    println!("end {:.0} s: {} alive, {inside} of them in a zone", g.time, g.civs.len());
     let n = steps.len();
     let avg = steps.iter().sum::<f64>() / n as f64;
     steps.sort_by(f64::total_cmp);

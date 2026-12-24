@@ -21,7 +21,7 @@ const ROAMERS: f32 = 0.5;
 const ROAM_BEYOND: f32 = 45.0;
 
 /// Stable noise in 0..1.
-fn noise(a: u64, b: u64) -> f32 {
+pub(super) fn noise(a: u64, b: u64) -> f32 {
     let mut x = a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     x ^= x >> 29;
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -516,13 +516,34 @@ impl Game {
 mod tests {
     use super::*;
 
+    /// The corridor's straight line passes well away from the only bridge, so the walk along the
+    /// streets leaves the strip on the way.
+    #[test]
+    fn a_long_corridor_over_a_bridge_delivers_people() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.add_wall(vec![p(420.0, 270.0), p(480.0, 270.0), p(480.0, 330.0), p(420.0, 330.0)], true).unwrap();
+        g.add_gate(p(420.0, 300.0)).unwrap();
+        g.add_goal(Order::Corridor, p(60.0, 560.0), p(420.0, 300.0)).unwrap();
+        g.civs = (0..20).map(|i| Civ { pos: p(50.0 + i as f32, 550.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+        g.initial_civs = 20;
+        g.start();
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies[0].stun = 1e9;
+        for _ in 0..(90.0 / DT) as usize {
+            g.step();
+        }
+        let inside = g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
+        assert_eq!(inside, 20, "arrived");
+    }
+
     #[test]
     fn walls_hide_and_the_scared_run_away() {
         let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
         g.outbreaks.clear();
         assert!(g.clear(p(60.0, 115.0), p(90.0, 115.0)));
         assert!(!g.clear(p(60.0, 115.0), p(160.0, 115.0)), "a building is in the way");
-        g.civs = vec![Civ { pos: p(450.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(450.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         g.start();
         g.spawn_zombie(p(430.0, 300.0));
@@ -539,7 +560,7 @@ mod tests {
         g.outbreaks.clear();
         g.add_wall(vec![p(130.0, 300.0), p(190.0, 360.0), p(130.0, 420.0), p(70.0, 360.0)], true).unwrap();
         g.wall_hp.iter_mut().for_each(|h| *h = h.min(5.0));
-        g.civs = vec![Civ { pos: p(130.0, 360.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(130.0, 360.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         (g.tune.civ_calm_speed, g.tune.civ_panic_speed) = (0.0, 0.0);
         g.start();
@@ -561,7 +582,7 @@ mod tests {
         let square = vec![p(60.0, 300.0), p(120.0, 300.0), p(120.0, 360.0), p(60.0, 360.0)];
         g.add_wall(square, true).unwrap();
         g.add_gate(p(120.0, 330.0)).unwrap();
-        g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         g.start();
         // West of the zone: the wall is right there, the gate is on the far side.
@@ -572,5 +593,52 @@ mod tests {
             g.step();
         }
         assert!(hp(&g, true) < gate && hp(&g, false) == wall);
+    }
+
+    /// A crowd against a zone's west wall with the only gate on the far side walks round to it.
+    #[test]
+    fn people_walk_round_to_a_gate_without_orders() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.add_wall(vec![p(420.0, 250.0), p(500.0, 250.0), p(500.0, 350.0), p(420.0, 350.0)], true).unwrap();
+        g.add_gate(p(500.0, 300.0)).unwrap();
+        g.civs = (0..60).map(|i| Civ { pos: p(400.0 + (i % 6) as f32 * 2.0, 280.0 + (i / 6) as f32 * 4.0), off: p((i as f32 / 60.0) - 0.5, ((i * 7 % 60) as f32 / 60.0) - 0.5), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+        g.initial_civs = 60;
+        (g.tune.die_out_count, g.tune.civ_gate_reach) = (0, 300.0);
+        g.start();
+        // A zombie stuck far away keeps the round going.
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies[0].stun = 1e9;
+        let inside = |g: &Game| g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
+        for _ in 0..(20.0 / DT) as usize {
+            g.step();
+        }
+        // They set off one by one.
+        assert!(inside(&g) < 60);
+        for _ in 0..(70.0 / DT) as usize {
+            g.step();
+        }
+        assert_eq!(inside(&g), 60);
+    }
+
+    #[test]
+    fn people_do_not_walk_into_the_horde_to_reach_a_gate() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.add_wall(vec![p(420.0, 270.0), p(480.0, 270.0), p(480.0, 330.0), p(420.0, 330.0)], true).unwrap();
+        g.add_gate(p(420.0, 300.0)).unwrap();
+        g.civs = vec![Civ { pos: p(340.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
+        g.initial_civs = 1;
+        (g.tune.civ_calm_speed, g.tune.civ_panic_radius) = (0.0, 0.0);
+        g.start();
+        // Between them and the gate, on the road.
+        for i in 0..5 {
+            g.spawn_zombie(p(385.0, 296.0 + i as f32 * 2.0));
+        }
+        g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
+        for _ in 0..(10.0 / DT) as usize {
+            g.step();
+        }
+        assert!(g.civs[0].pos.x < 350.0, "{}", g.civs[0].pos.x);
     }
 }
