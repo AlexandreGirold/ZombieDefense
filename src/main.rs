@@ -7,7 +7,7 @@ mod ui;
 mod view;
 
 use macroquad::prelude::*;
-use map::{p, Map, P};
+use map::{p, Ability, Map, P};
 use sim::{Card, Game, Kind, Order, Phase, DT, GATE_COST};
 use view::{Cam, Effect, Trail};
 
@@ -49,6 +49,16 @@ pub enum Action {
     Turn(usize, i32),
     ResetTuning,
     NextStage,
+    /// Choose the selected special building's ability.
+    Ability(Ability),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sel {
+    /// Index into `Game::specials`.
+    Special(usize),
+    /// Index into `Game::units`; only snipers.
+    Unit(usize),
 }
 
 pub struct App {
@@ -69,7 +79,10 @@ pub struct App {
     pub points: Vec<P>,
     /// Where the current drag started.
     pub drag: Option<P>,
-    aiming: Option<usize>,
+    /// Sniper being aimed, and where the press was: it turns once the mouse moves away from there.
+    pub aiming: Option<(usize, Vec2)>,
+    /// What was clicked with no tool active.
+    pub selected: Option<Sel>,
     pub mouse: Vec2,
     pub paused: bool,
     pub speed: f32,
@@ -134,6 +147,7 @@ impl App {
             points: Vec::new(),
             drag: None,
             aiming: None,
+            selected: None,
             mouse: vec2(0.0, 0.0),
             paused: false,
             speed: 1.0,
@@ -164,6 +178,7 @@ impl App {
         self.tool = tool;
         self.points.clear();
         self.drag = None;
+        self.selected = None;
     }
 
     pub fn act(&mut self, a: Action) {
@@ -185,6 +200,7 @@ impl App {
             }
             Action::RefundAll => {
                 self.game.refund_all();
+                self.selected = None;
                 self.points.clear();
             }
             Action::Classes => self.classes = !self.classes,
@@ -225,6 +241,12 @@ impl App {
                 self.game.tune = Default::default();
                 self.game.apply_tuning();
             }
+            Action::Ability(a) => {
+                if let Some(Sel::Special(i)) = self.selected {
+                    let r = self.game.set_ability(i, a);
+                    self.say(r);
+                }
+            }
             Action::SwitchMap => {
                 if self.game.phase == Phase::Planning {
                     let now = MAPS.iter().position(|m| Map::parse(m.1).is_ok_and(|x| x.name == self.map.name)).unwrap_or(0);
@@ -260,6 +282,7 @@ impl App {
         self.points.clear();
         self.drag = None;
         self.aiming = None;
+        self.selected = None;
         self.paused = false;
         self.panel = None;
         self.sync();
@@ -341,9 +364,17 @@ impl App {
     fn press(&mut self) {
         let at = self.cam.to_world(self.mouse);
         match self.tool {
-            Tool::None => {}
+            Tool::None => {
+                self.selected = ui::pick_at(self, self.mouse);
+                if let (Some(Sel::Unit(i)), Phase::Planning) = (self.selected, self.game.phase) {
+                    self.aiming = Some((i, self.mouse));
+                }
+            }
             Tool::Place(k) => {
                 let r = self.game.place(k, at);
+                if k == Kind::Sniper && r.is_ok() {
+                    self.aiming = Some((self.game.units.len() - 1, self.mouse));
+                }
                 self.say(r);
                 if k == Kind::Spikes {
                     self.drag = Some(at);
@@ -434,17 +465,22 @@ impl App {
         if shift && is_mouse_button_pressed(MouseButton::Right) {
             let at = self.cam.to_world(self.mouse);
             let units = &self.game.units;
+            // No press point: it turns at once.
             self.aiming = (0..units.len())
                 .filter(|&i| units[i].kind == Kind::Sniper && !units[i].dead)
-                .min_by(|&a, &b| units[a].pos.dist(at).total_cmp(&units[b].pos.dist(at)));
+                .min_by(|&a, &b| units[a].pos.dist(at).total_cmp(&units[b].pos.dist(at)))
+                .map(|i| (i, vec2(f32::MAX, f32::MAX)));
         }
-        if !is_mouse_button_down(MouseButton::Right) {
+        if !is_mouse_button_down(MouseButton::Right) && !is_mouse_button_down(MouseButton::Left) {
             self.aiming = None;
         }
         let at = self.cam.to_world(self.mouse);
-        if let Some(u) = self.aiming.and_then(|i| self.game.units.get_mut(i)) {
-            if u.pos.dist(at) > 8.0 {
+        if let Some((i, from)) = self.aiming {
+            // A plain click (mouse not moved) keeps the direction.
+            if let Some(u) = self.game.units.get_mut(i).filter(|u| self.mouse.distance(from) > 6.0 && u.pos.dist(at) > 1.0) {
                 u.aim = (at.y - u.pos.y).atan2(at.x - u.pos.x);
+                // Once dragging, coming back over the press point still aims.
+                self.aiming = Some((i, vec2(f32::MAX, f32::MAX)));
             }
         }
 

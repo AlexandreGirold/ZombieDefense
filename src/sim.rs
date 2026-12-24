@@ -405,6 +405,15 @@ impl Game {
                 g.spikes[c] = true;
             }
         }
+        // Chosen abilities carry over (before rebuild_walls, which applies them).
+        for s in &mut g.specials {
+            if let Some(old) = self.specials.iter().find(|o| o.building == s.building) {
+                s.ability = old.ability;
+            }
+        }
+        for i in 0..g.specials.len() {
+            g.specials[i].radius = g.special_radius(g.specials[i].ability, g.specials[i].building);
+        }
         g.rebuild_walls();
         g.base_cash = g.cash
             + g.units.iter().map(|u| u.paid).sum::<i32>()
@@ -567,7 +576,6 @@ impl Game {
     /// At most 2 per 1000 m cell, largest footprints first.
     fn init_specials(&mut self) {
         let map = self.map.clone();
-        let t = ((self.walkable_land / 1e6 - 1.0) / 158.0).clamp(0.0, 1.0);
         let mut all = map.specials.clone();
         all.sort_by(|a, b| map.buildings[b.0].area.total_cmp(&map.buildings[a.0].area));
         let mut per_cell = std::collections::HashMap::<(i32, i32), u8>::new();
@@ -578,22 +586,43 @@ impl Game {
                 continue;
             }
             *n += 1;
-            let (lo, hi) = match ability {
-                Ability::Broadcast | Ability::Supply => (600.0, 1500.0),
-                Ability::RadioTower | Ability::CommandPost => (650.0, 1625.0),
-                Ability::Budget => (300.0, 750.0),
-                Ability::Repair | Ability::Airlift | Ability::Evacuate => (200.0, 500.0),
-                Ability::Medic => (400.0, 1000.0),
-                Ability::Police | Ability::Explosive => (0.0, 0.0),
-            };
-            let mut radius = lo + (hi - lo) * t;
-            if ability == Ability::Explosive {
-                let span = |f: fn(&P) -> f32| b.poly.iter().map(f).fold(f32::MIN, f32::max) - b.poly.iter().map(f).fold(f32::MAX, f32::min);
-                radius = (55.0 + 4.0 * span(|q| q.x).min(span(|q| q.y))).min(350.0);
-            }
+            let radius = self.special_radius(ability, building);
             let active = ability == Ability::Explosive;
             self.specials.push(Special { building, ability, pos: b.center, radius, active, destroyed: false, timer: 0.0 });
         }
+    }
+
+    /// Area radius (blast radius for Explosive), growing with the stage's land area.
+    fn special_radius(&self, ability: Ability, building: usize) -> f32 {
+        let t = ((self.walkable_land / 1e6 - 1.0) / 158.0).clamp(0.0, 1.0);
+        let (lo, hi) = match ability {
+            Ability::Broadcast | Ability::Supply => (600.0, 1500.0),
+            Ability::RadioTower | Ability::CommandPost => (650.0, 1625.0),
+            Ability::Budget => (300.0, 750.0),
+            Ability::Repair | Ability::Airlift | Ability::Evacuate => (200.0, 500.0),
+            Ability::Medic => (400.0, 1000.0),
+            Ability::Police => (0.0, 0.0),
+            Ability::Explosive => {
+                let poly = &self.map.buildings[building].poly;
+                let span = |f: fn(&P) -> f32| poly.iter().map(f).fold(f32::MIN, f32::max) - poly.iter().map(f).fold(f32::MAX, f32::min);
+                return (55.0 + 4.0 * span(|q| q.x).min(span(|q| q.y))).min(350.0);
+            }
+        };
+        lo + (hi - lo) * t
+    }
+
+    /// Give special building `i` another ability of its class (planning only).
+    pub fn set_ability(&mut self, i: usize, ability: Ability) -> Result<(), &'static str> {
+        self.planning()?;
+        let s = self.specials.get(i).ok_or("No special building")?;
+        if ability.class() != s.ability.class() {
+            return Err("Not an ability of this class");
+        }
+        let radius = self.special_radius(ability, s.building);
+        (self.specials[i].ability, self.specials[i].radius) = (ability, radius);
+        self.walls_changed();
+        self.reprice_units();
+        Ok(())
     }
 
     fn update_specials(&mut self) {
@@ -619,7 +648,7 @@ impl Game {
     }
 
     /// Multiplier for a stacking bonus: `first` for one building, `extra` for each further one.
-    fn bonus(&self, ability: Ability, at: P, first: f32, extra: f32) -> f32 {
+    pub fn bonus(&self, ability: Ability, at: P, first: f32, extra: f32) -> f32 {
         match self.coverage_by(ability, at) {
             0 => 1.0,
             n => 1.0 + first + extra * (n - 1) as f32,
@@ -1322,13 +1351,27 @@ impl Game {
             return;
         }
         let mut rng = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        // Well inside the city: never near the edge of the stage.
+        let square = [p(0.0, 0.0), p(self.map.w, 0.0), p(self.map.w, self.map.h), p(0.0, self.map.h)];
+        let outline: Vec<P> = self.stage_poly().map_or(square.to_vec(), <[P]>::to_vec);
+        let span = |v: fn(&P) -> f32| outline.iter().map(v).fold(f32::MIN, f32::max) - outline.iter().map(v).fold(f32::MAX, f32::min);
+        let margin = self.tune.outbreak_edge_margin * span(|q| q.x).min(span(|q| q.y));
+        let inland = |q: P| Self::edges(&outline, true).all(|(a, b)| segment_dist(q, a, b) >= margin);
+        let mut spots: Vec<P> = self.civs.iter().map(|c| c.pos).filter(|&q| inland(q)).collect();
+        if spots.is_empty() {
+            spots = self.civs.iter().map(|c| c.pos).collect();
+        }
+        // More ground, more hordes, spread over it.
+        let km2 = area(&outline) / 1e6;
+        let count = ((km2 * self.tune.outbreaks_per_km2).round() as usize).clamp((self.tune.outbreaks_min as usize).max(1), 40);
+        let spacing = (area(&outline) / count as f32).sqrt();
         let mut picks: Vec<P> = Vec::new();
-        for i in 0..300 {
-            let q = self.civs[(rng.f() * self.civs.len() as f32) as usize % self.civs.len()].pos;
+        for i in 0..1000 {
+            let q = spots[(rng.f() * spots.len() as f32) as usize % spots.len()];
             // The wanted spacing shrinks if the area is too small for it.
-            if picks.iter().all(|o| o.dist(q) > 200.0 - i as f32) {
+            if picks.iter().all(|o| o.dist(q) > spacing * (1.0 - i as f32 / 1000.0)) {
                 picks.push(q);
-                if picks.len() == 3 {
+                if picks.len() == count {
                     break;
                 }
             }
@@ -1917,7 +1960,9 @@ impl Game {
         (1..steps).all(|i| {
             let t = i as f32 / steps as f32;
             let c = self.cell(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
-            self.terrain[c] != Terrain::Building || self.building_at[c] == own || self.map.buildings[self.building_at[c] as usize - 1].height < eye + (1.5 - eye) * t
+            // Scenery outside the stage is Building terrain with no building: it blocks.
+            self.terrain[c] != Terrain::Building
+                || self.building_at[c] > 0 && (self.building_at[c] == own || self.map.buildings[self.building_at[c] as usize - 1].height < eye + (1.5 - eye) * t)
         })
     }
 
@@ -1986,7 +2031,7 @@ impl Game {
                     let (min, max, damage, rate, cone) = match u.kind {
                         Kind::Garrison => (0.0, garrison_range(self.map.buildings[u.building.unwrap()].area), 5.0, 20.0, None),
                         Kind::Turret => (0.0, 75.0, 4.0, 100.0, None),
-                        _ => (50.0, (400.0 + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][u.level], 80.0, 2.5, Some(15f32.to_radians())),
+                        _ => (50.0, sniper_range(height, u.level), 80.0, 2.5, Some(15f32.to_radians())),
                     };
                     let (max, rate) = (max * reach, rate * haste);
                     // Fire rates above the tick rate shoot several times per step; the remainder carries over.
@@ -2252,6 +2297,11 @@ impl Game {
     }
 }
 
+/// Metres, before Radio Tower bonuses.
+pub fn sniper_range(height: f32, level: usize) -> f32 {
+    (400.0 + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][level]
+}
+
 pub fn magazine(kind: Kind, level: usize) -> u32 {
     let m = [1, 3, 6, 12][level];
     match kind {
@@ -2475,6 +2525,36 @@ mod tests {
     }
 
     #[test]
+    fn outbreaks_keep_away_from_the_edge() {
+        let mut g = Game::new(test_map(), 2000, 1);
+        let margin = g.tune.outbreak_edge_margin * 600.0;
+        for seed in 0..20 {
+            g.randomize_outbreaks(seed);
+            for o in &g.outbreaks {
+                assert!(o.x >= margin && o.y >= margin && o.x <= 600.0 - margin && o.y <= 600.0 - margin);
+            }
+        }
+    }
+
+    #[test]
+    fn bigger_areas_get_more_hordes() {
+        let mut g = Game::new(test_map(), 2000, 1);
+        g.randomize_outbreaks(1);
+        assert_eq!(g.outbreaks.len(), 3);
+        g.tune.outbreaks_per_km2 = 25.0;
+        g.randomize_outbreaks(1);
+        assert_eq!(g.outbreaks.len(), 9);
+    }
+
+    #[test]
+    fn sight_over_ground_with_no_building_does_not_panic() {
+        let mut g = Game::new(test_map(), 0, 1);
+        let c = g.cell(p(50.0, 50.0));
+        g.terrain[c] = Terrain::Building;
+        assert!(!g.line_of_sight(p(20.0, 50.0), p(80.0, 50.0), None));
+    }
+
+    #[test]
     fn horde_crosses_the_bridge() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
@@ -2522,6 +2602,20 @@ mod special_tests {
         for _ in 0..(seconds / DT).round() as usize {
             g.step();
         }
+    }
+
+    #[test]
+    fn chosen_ability_is_same_class_and_carries_over() {
+        let mut g = game(Ability::Supply);
+        assert!(g.set_ability(0, Ability::Budget).is_err());
+        g.set_ability(0, Ability::CommandPost).unwrap();
+        assert_eq!((g.specials[0].ability, g.specials[0].radius), (Ability::CommandPost, 650.0));
+        let mut m = (*g.map).clone();
+        m.stages = vec![vec![p(0.0, 0.0), p(m.w, 0.0), p(m.w, m.h), p(0.0, m.h)]];
+        g.map = Rc::new(m);
+        assert_eq!(g.next_stage().unwrap().specials[0].ability, Ability::CommandPost);
+        g.start();
+        assert!(g.set_ability(0, Ability::Supply).is_err(), "planning only");
     }
 
     #[test]
@@ -3023,5 +3117,33 @@ mod review_tests {
         let (from, to) = (p(55.0, 115.0), p(200.0, 115.0));
         assert!(g.line_of_sight(from, to, Some(1)));
         assert!(!g.line_of_sight(from, to, None));
+    }
+}
+
+#[cfg(test)]
+mod horde_bench {
+    use super::*;
+
+    /// `cargo test --release horde_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn horde_time() {
+        let map = Map::parse(include_str!("../maps/paris.map")).unwrap();
+        let last = map.stages.len() + 1;
+        let mut g = Game::new_stage(map, 6000, 7, last.min(3));
+        g.randomize_outbreaks(5);
+        let count = g.outbreaks.len();
+        g.start();
+        let (mut total, mut worst, mut steps) = (0.0, 0.0f64, 0);
+        while steps < 1200 && g.phase == Phase::Battle {
+            let t = std::time::Instant::now();
+            g.step();
+            g.fx.clear();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            total += ms;
+            worst = worst.max(ms);
+            steps += 1;
+        }
+        println!("paris stage {}: {count} hordes, {} people at start, avg {:.2} ms, worst {worst:.1} ms over {steps} steps", g.stage, g.initial_civs, total / steps as f64);
     }
 }
