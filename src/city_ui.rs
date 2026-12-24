@@ -48,7 +48,7 @@ fn buttons(app: &App, page: &CityPage) -> Vec<(Rect, String, CityAct, bool)> {
         for s in 1..=last {
             if app.progress.stage_open(m.0, s) {
                 let label = match app.progress.best(m.0, s) {
-                    Some(v) => format!("Stage {s}: {} {v:.0}%", stage_badge(v, s)),
+                    Some(v) => format!("Stage {s}: {} {v:.1}%", stage_badge(v, s)),
                     None if s == next => format!("Stage {s}: continue"),
                     None => format!("Stage {s}"),
                 };

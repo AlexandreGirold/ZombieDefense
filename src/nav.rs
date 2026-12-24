@@ -528,6 +528,32 @@ impl Game {
         self.sweep = s;
     }
 
+    /// The swimmers' field: a new round every 2 s, a slice each step, since the whole map at once
+    /// stalled big cities for over 100 ms.
+    pub(super) fn update_swim(&mut self) {
+        let mut s = std::mem::take(&mut self.swim_sweep);
+        if !s.busy && self.tick % 40 == 8 && self.zombies.iter().any(|z| z.kind == Mutant::Swimmer) {
+            s.busy = true;
+            s.field.clear();
+            s.field.resize(self.terrain.len(), UNREACHED);
+            s.fill = Fill::new(self.max_barrier());
+            for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
+                let c = self.cell(q);
+                if self.walkable(c) {
+                    s.fill.source(&mut s.field, c);
+                }
+            }
+        }
+        if s.busy {
+            let budget = (self.terrain.len() / 20).max(SWEEP_CELLS);
+            if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.swim_open(b), |n| self.barrier(n)) {
+                std::mem::swap(&mut self.swim, &mut s.field);
+                s.busy = false;
+            }
+        }
+        self.swim_sweep = s;
+    }
+
     /// Calm people with nothing to do amble about, and stand still half of the time.
     pub(super) fn wander(&self, civ: &mut Civ, i: u64, speed: f32) {
         let mood = (self.tick + i * 7) / 60;
@@ -566,6 +592,22 @@ mod tests {
         }
         let inside = g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
         assert_eq!(inside, 20, "arrived");
+    }
+
+    #[test]
+    fn the_swimmer_field_arrives_within_two_seconds() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.civs = vec![Civ { pos: p(450.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
+        g.initial_civs = 1;
+        g.start();
+        g.spawn_zombie(p(20.0, 20.0));
+        (g.zombies[0].kind, g.zombies[0].stun) = (Mutant::Swimmer, 1e9);
+        let c = g.cell(p(430.0, 300.0));
+        for _ in 0..40 {
+            g.step();
+        }
+        assert!(g.swim[c] < UNREACHED);
     }
 
     #[test]
