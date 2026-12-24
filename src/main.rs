@@ -28,6 +28,8 @@ const KOTKA_ELEV: &str = include_str!("../maps/kotka.elev");
 const CIVILIANS: usize = 6000;
 const SEED: u64 = 7;
 const MAX_STEPS: u32 = 12;
+/// Real seconds a frame may spend stepping the battle, so fast speeds never freeze the window.
+const STEP_BUDGET: f64 = 0.012;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
@@ -147,20 +149,57 @@ pub struct App {
     /// Vehicle taking orders.
     pub vehicle: Option<usize>,
     fleet: models::Fleet,
-    /// Seconds of slow frames piled up towards dropping the quality.
-    slow: f32,
+    auto: AutoQuality,
+    /// Real seconds the last sim step took, and all the steps of the last frame.
+    step_cost: f64,
+    sim_time: f64,
 }
 
 pub const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 
-/// Count slow frames (under 25 fps) against fast ones; true after 3 s more slow than fast.
-fn too_slow(slow: &mut f32, dt: f32) -> bool {
-    *slow = (*slow + if dt > 0.04 { dt } else { -dt }).max(0.0);
-    let drop = *slow > 3.0;
-    if drop {
-        *slow = 0.0;
+#[derive(Default, Clone, Copy)]
+struct AutoQuality {
+    /// Seconds of slow frames piled up towards dropping the quality.
+    slow: f32,
+    /// Seconds of fast frames towards raising it again, and how often it was dropped.
+    calm: f32,
+    dropped: u8,
+    drops_ever: u8,
+}
+
+impl AutoQuality {
+    /// Judge a frame of `dt` seconds of which `draw` went on drawing, not simulating.
+    /// Drops after 3 s more slow (under 25 fps) than fast; gives a level back after a calm spell,
+    /// which doubles with every drop so it cannot flicker.
+    fn judge(&mut self, quality: u8, dt: f32, draw: f32) -> u8 {
+        self.slow = (self.slow + if draw > 0.04 { dt } else { -dt }).max(0.0);
+        self.calm = if draw < 0.025 && self.dropped > 0 { self.calm + dt } else { 0.0 };
+        if self.slow > 3.0 && quality > 0 {
+            (self.slow, self.calm, self.dropped, self.drops_ever) = (0.0, 0.0, self.dropped + 1, self.drops_ever.saturating_add(1));
+            return quality - 1;
+        }
+        if self.calm > 10.0 * (1u32 << self.drops_ever.min(8)) as f32 {
+            (self.calm, self.dropped) = (0.0, self.dropped - 1);
+            return quality + 1;
+        }
+        quality
     }
-    drop
+}
+
+/// Run up to `due` steps within the frame's time budget; the rest are dropped.
+/// `step` is told which one is the last, `cost` carries the previous step's duration.
+fn run_steps(due: u32, cost: &mut f64, now: impl Fn() -> f64, mut step: impl FnMut(bool)) -> u32 {
+    let start = now();
+    for i in 0..due {
+        let before = now();
+        let last = i + 1 == due || before - start + 2.0 * *cost > STEP_BUDGET;
+        step(last);
+        *cost = now() - before;
+        if last {
+            return i + 1;
+        }
+    }
+    0
 }
 
 fn down_count(g: &Game) -> usize {
@@ -235,7 +274,9 @@ impl App {
             vehicle_page: false,
             vehicle: None,
             fleet: models::Fleet::new(),
-            slow: 0.0,
+            auto: AutoQuality::default(),
+            step_cost: 0.0,
+            sim_time: 0.0,
         }
     }
 
@@ -303,7 +344,8 @@ impl App {
             Action::Page => self.vehicle_page = !self.vehicle_page,
             Action::Quality => {
                 self.cam.quality = (self.cam.quality + 1) % 3;
-                self.slow = 0.0;
+                // The player's choice stands: nothing to give back.
+                self.auto = AutoQuality::default();
             }
             Action::Ready => {
                 if self.game.phase != Phase::Planning {
@@ -399,7 +441,9 @@ impl App {
                     map.add_elev(elev).expect("embedded elevation");
                     let (mouse, tune, stage) = (self.mouse, self.game.tune.clone(), self.game.stage);
                     let keys = self.keys.clone();
+                    let (quality, auto) = (self.cam.quality, self.auto);
                     *self = App::new(map.clone(), false);
+                    (self.cam.quality, self.auto) = (quality, auto);
                     self.keys = keys;
                     self.mouse = mouse;
                     self.game.tune = tune;
@@ -467,17 +511,20 @@ impl App {
     /// Advance the battle and effects by `dt` real seconds; returns the sim steps taken.
     pub fn update(&mut self, dt: f32) -> u32 {
         let mut steps = 0;
+        self.sim_time = 0.0;
         if self.game.phase == Phase::Battle && !self.paused {
-            steps = take_steps(&mut self.accum, dt.min(0.1) * self.speed);
-            for i in 0..steps {
-                if i + 1 == steps {
-                    let g = &self.game;
-                    self.trail.civs = g.civs.iter().map(|c| c.pos).collect();
-                    self.trail.zombies = g.zombies.iter().map(|z| z.pos).collect();
-                    self.trail.officers = g.officers.iter().map(|o| o.pos).collect();
+            let due = take_steps(&mut self.accum, dt.min(0.1) * self.speed);
+            let start = macroquad::miniquad::date::now();
+            let (game, trail) = (&mut self.game, &mut self.trail);
+            steps = run_steps(due, &mut self.step_cost, macroquad::miniquad::date::now, |last| {
+                if last {
+                    trail.civs = game.civs.iter().map(|c| c.pos).collect();
+                    trail.zombies = game.zombies.iter().map(|z| z.pos).collect();
+                    trail.officers = game.officers.iter().map(|o| o.pos).collect();
                 }
-                self.game.step();
-            }
+                game.step();
+            });
+            self.sim_time = macroquad::miniquad::date::now() - start;
             self.trail.alpha = self.accum / DT;
         }
         if !self.paused {
@@ -878,11 +925,16 @@ fn main() {
         loop {
             let dt = get_frame_time().min(0.1);
             app.input(dt);
+            // The last frame's length included its sim steps: what is left was drawing.
+            let draw = get_frame_time() - app.sim_time as f32;
             app.update(dt);
             // The first seconds load textures and are no measure.
-            if get_time() > 2.0 && app.cam.quality > 0 && too_slow(&mut app.slow, get_frame_time()) {
-                app.cam.quality -= 1;
-                app.message = Some((["Slow frames: graphics now Low", "Slow frames: graphics now Medium"][app.cam.quality as usize], get_time()));
+            if get_time() > 2.0 {
+                let quality = app.auto.judge(app.cam.quality, get_frame_time(), draw);
+                if quality < app.cam.quality {
+                    app.message = Some((["Slow frames: graphics now Low", "Slow frames: graphics now Medium"][quality as usize], get_time()));
+                }
+                app.cam.quality = quality;
             }
             app.draw();
             next_frame().await;
@@ -904,12 +956,33 @@ mod app_tests {
     }
 
     #[test]
-    fn only_lasting_slowness_drops_quality() {
-        let mut slow = 0.0;
-        // A hitch now and then never adds up.
-        assert!((0..2000).all(|i| !too_slow(&mut slow, if i % 10 == 0 { 0.1 } else { 0.016 })));
-        let frames = (1..).find(|_| too_slow(&mut slow, 0.05)).unwrap();
+    fn only_lasting_slow_drawing_drops_quality_and_calm_restores_it() {
+        let mut auto = AutoQuality::default();
+        // A hitch now and then, or long frames that were all simulation, never add up.
+        assert!((0..2000).all(|i| auto.judge(2, 0.1, if i % 10 == 0 { 0.1 } else { 0.016 }) == 2));
+        let frames = (1..).find(|_| auto.judge(2, 0.05, 0.05) == 1).unwrap();
         assert!((60..=62).contains(&frames), "{frames}");
+        let calm = (1..).find(|_| auto.judge(1, 0.016, 0.016) == 2).unwrap();
+        assert!((1240..=1260).contains(&calm), "20 s after one drop, {calm}");
+        assert!((0..5000).all(|_| auto.judge(2, 0.016, 0.016) == 2), "never above where it was");
+    }
+
+    #[test]
+    fn steps_stop_when_the_time_budget_is_spent() {
+        let run = |step_ms: f64| {
+            let (clock, mut cost, mut lasts) = (std::cell::Cell::new(0.0), 0.0, 0);
+            let n = run_steps(12, &mut cost, || clock.get(), |last| {
+                lasts += last as u32;
+                clock.set(clock.get() + step_ms / 1000.0);
+            });
+            // Again, now that the cost of a step is known.
+            let again = run_steps(12, &mut cost, || clock.get(), |_| clock.set(clock.get() + step_ms / 1000.0));
+            assert_eq!(lasts, 1);
+            (n, again)
+        };
+        assert_eq!(run(0.1), (12, 12));
+        assert_eq!(run(22.0).1, 1);
+        assert!((4..=5).contains(&run(2.5).1));
     }
 
     #[test]

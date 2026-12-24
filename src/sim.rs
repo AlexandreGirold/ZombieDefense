@@ -13,6 +13,8 @@ pub const PIT_TIME: f32 = 10.0;
 const PIT_PULL: usize = 150;
 
 pub const DT: f32 = 0.05;
+/// Walkable m² below which a stage gets a single outbreak (Helsinki stage 1).
+const SMALL_STAGE: f32 = 250_000.0;
 pub const MAX_ZONES: usize = 4;
 pub const MAX_COVERAGE: f32 = 0.30;
 pub const MAX_LINE_WALL: f32 = 300.0;
@@ -645,15 +647,15 @@ impl Game {
 
     // ---------------------------------------------------------------- special buildings
 
-    /// At most 2 per 1000 m cell, largest footprints first.
+    /// At most 2 of each class per 1000 m cell, largest footprints first.
     fn init_specials(&mut self) {
         let map = self.map.clone();
         let mut all = map.specials.clone();
         all.sort_by(|a, b| map.buildings[b.0].area.total_cmp(&map.buildings[a.0].area));
-        let mut per_cell = std::collections::HashMap::<(i32, i32), u8>::new();
+        let mut per_cell = std::collections::HashMap::<(i32, i32, &str), u8>::new();
         for (building, ability) in all {
             let b = &map.buildings[building];
-            let n = per_cell.entry(((b.center.x / SPECIAL_CELL) as i32, (b.center.y / SPECIAL_CELL) as i32)).or_insert(0);
+            let n = per_cell.entry(((b.center.x / SPECIAL_CELL) as i32, (b.center.y / SPECIAL_CELL) as i32, ability.class())).or_insert(0);
             if !self.play[self.cell(b.center)] || *n >= 2 || self.specials.iter().any(|s| s.building == building) {
                 continue;
             }
@@ -763,17 +765,20 @@ impl Game {
         let reach = (self.map.buildings[building].area.sqrt() / CELL) as isize + 8;
         let c = self.cell(at);
         let (x, y) = ((c % self.gw) as isize, (c / self.gw) as isize);
-        let mut best: Option<P> = None;
+        // Each officer takes a spot of their own, so a squad does not look like one dot.
+        let taken: std::collections::HashSet<usize> = self.officers.iter().map(|o| self.cell(o.pos)).collect();
+        let mut best: Option<(bool, f32, P)> = None;
         for ny in (y - reach).max(0)..(y + reach).min(self.gh as isize) {
             for nx in (x - reach).max(0)..(x + reach).min(self.gw as isize) {
                 let n = ny as usize * self.gw + nx as usize;
                 let q = self.center(n);
-                if self.walkable(n) && self.inside[n] > 0 && best.map_or(true, |b| q.dist(at) < b.dist(at)) {
-                    best = Some(q);
+                let rank = (taken.contains(&n), q.dist(at));
+                if self.walkable(n) && self.inside[n] > 0 && best.map_or(true, |b| rank < (b.0, b.1)) {
+                    best = Some((rank.0, rank.1, q));
                 }
             }
         }
-        best
+        best.map(|b| b.2)
     }
 
     fn run_specials(&mut self) {
@@ -1467,9 +1472,21 @@ impl Game {
         if spots.is_empty() {
             spots = self.civs.iter().map(|c| c.pos).collect();
         }
+        // A packed little stage is lost in seconds: one horde only, starting where few people are.
+        let small = self.walkable_land < SMALL_STAGE;
+        if small {
+            let at: Vec<P> = self.civs.iter().map(|c| c.pos).collect();
+            let mut quiet: Vec<(usize, P)> = (0..200)
+                .map(|_| spots[(rng.f() * spots.len() as f32) as usize % spots.len()])
+                .map(|q| (at.iter().filter(|c| c.dist(q) < 80.0).count(), q))
+                .collect();
+            quiet.sort_by_key(|s| s.0);
+            spots = quiet.into_iter().take(40).map(|s| s.1).collect();
+        }
         // More ground, more hordes, spread over it.
         let km2 = area(&outline) / 1e6;
         let count = ((km2 * self.tune.outbreaks_per_km2).round() as usize).clamp((self.tune.outbreaks_min as usize).max(1), 40);
+        let count = if small { 1 } else { count };
         let spacing = (area(&outline) / count as f32).sqrt();
         let mut picks: Vec<P> = Vec::new();
         for i in 0..1000 {
@@ -1578,7 +1595,12 @@ impl Game {
             let (effect, structure) = if u.kind == Kind::C4 { (Effect::Damage, 800.0) } else { (Effect::Fire(w.damage, w.lasts), 0.0) };
             self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, unit: None, from: None });
         }
-        if any { Ok(()) } else { Err("C4 arms 15 s after READY") }
+        let waiting = !armed && self.units.iter().any(|u| !u.dead && u.kind == Kind::C4);
+        match any {
+            true => Ok(()),
+            false if waiting => Err("C4 arms 15 s after READY"),
+            false => Err("No C4 or napalm placed"),
+        }
     }
 
     /// Advance the battle by one fixed step of `DT` seconds.
@@ -2387,17 +2409,21 @@ impl Game {
 
     fn fire_officers(&mut self) {
         let mut officers = std::mem::take(&mut self.officers);
+        // One officer to a cell: the others fan out instead of piling up.
+        let mut taken: std::collections::HashSet<usize> = officers.iter().map(|o| self.cell(o.pos)).collect();
         for o in &mut officers {
             let c = self.cell(o.pos);
             // Police walk to the nearest wall under attack and stop about 12 m short of it.
             if o.station > 0 && !self.hunts(o.station) && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 * STRAIGHT {
-                if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b)) {
+                if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b) && !taken.contains(&b)) {
+                    taken.insert(n);
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
             }
             // Pursuing paratroopers close in to about 40 m.
             if self.hunts(o.station) && self.to_horde.len() > c && self.to_horde[c] != UNREACHED && self.to_horde[c] > steps(40.0) {
-                if let Some(n) = self.downhill(c, &self.to_horde, false, |_, b| self.walkable(b)) {
+                if let Some(n) = self.downhill(c, &self.to_horde, false, |_, b| self.walkable(b) && !taken.contains(&b)) {
+                    taken.insert(n);
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
             }
@@ -3090,8 +3116,8 @@ mod special_tests {
     }
 
     #[test]
-    fn two_per_cell_largest_first() {
-        let m = Map::parse("zmap 1\nname T\nsize 600 600\nB 9 10 10 20 10 20 20\nB 9 100 100 160 100 160 160\nB 9 200 200 230 200 230 230\nS medic 0\nS police 1\nS budget 2\n").unwrap();
+    fn two_per_class_per_cell_largest_first() {
+        let m = Map::parse("zmap 1\nname T\nsize 600 600\nB 9 10 10 20 10 20 20\nB 9 100 100 160 100 160 160\nB 9 200 200 230 200 230 230\nS radio 0\nS police 1\nS broadcast 2\n").unwrap();
         let g = Game::new(m, 0, 1);
         assert_eq!(g.specials.iter().map(|s| s.building).collect::<Vec<_>>(), [1, 2]);
     }
@@ -3268,6 +3294,53 @@ mod special_tests {
             g.step();
             assert!((g.units[0].cooldown - wait).abs() < 0.01);
         }
+    }
+
+    /// Every building ability that was crowded off the maps, on the maps themselves.
+    #[test]
+    fn crowded_out_abilities_work_on_the_real_maps() {
+        use Ability::*;
+        const CHECKED: [Ability; 6] = [Supply, CommandPost, Speed, Range, Airlift, Evacuate];
+        let mut seen = [0; 6];
+        for text in [include_str!("../maps/paris.map"), include_str!("../maps/helsinki.map"), include_str!("../maps/kotka.map")] {
+            let map = Map::parse(text).unwrap();
+            for stage in 1..=map.stages.len() {
+                let base = Game::new_stage(map.clone(), 0, 7, stage);
+                for (n, ability) in CHECKED.into_iter().enumerate() {
+                    let Some(i) = base.specials.iter().position(|s| s.ability.class() == ability.class()) else { continue };
+                    seen[n] += 1;
+                    let mut g = base.clone();
+                    g.set_ability(i, ability).unwrap();
+                    let s = g.specials[i].clone();
+                    g.specials[i].active = true;
+                    match ability {
+                        Speed | Range => {
+                            let gun = Unit { kind: Kind::Sniper, pos: s.pos, building: Some(s.building), level: 0, base: 0, paid: 0, aim: 0.0, ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
+                            let boosted = g.reach(&gun).unwrap().1;
+                            assert!(g.roof_has(gun.building, ability));
+                            g.specials[i].active = false;
+                            let factor = boosted / g.reach(&gun).unwrap().1;
+                            assert!((factor - if ability == Range { 1.4 } else { 1.0 }).abs() < 0.01, "{ability:?} {factor}");
+                        }
+                        Supply | CommandPost => assert!(g.bonus(ability, s.pos, 0.3, 0.15) >= 1.3, "{ability:?}"),
+                        _ => {
+                            // Someone in a safe zone beside the building is flown out.
+                            let at = s.pos;
+                            g.zones.push(Zone { poly: vec![p(at.x - 9.0, at.y - 9.0), p(at.x + 9.0, at.y - 9.0), p(at.x + 9.0, at.y + 9.0), p(at.x - 9.0, at.y + 9.0)], closed: true, level: 0, paid: 0, base: 0, breached: false, people: 0, land: 0.0 });
+                            let c = g.cell(at);
+                            g.inside[c] = g.zones.len() as u16;
+                            g.civs = vec![civ(at.x, at.y)];
+                            for _ in 0..20 {
+                                g.run_specials();
+                            }
+                            assert_eq!(g.airlifted, 1, "{ability:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // No map has a helipad or hangar, so there is no Airlift building to check.
+        assert!(seen.iter().zip(CHECKED).all(|(&n, a)| (n > 0) == (a != Airlift)), "{seen:?}");
     }
 
     #[test]
