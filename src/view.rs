@@ -31,21 +31,22 @@ impl Cam {
     fn mid(&self) -> (f32, f32) {
         (self.screen.0 * 0.5, (TOP + self.screen.1 - BOTTOM) * 0.5)
     }
-    /// `min_zoom` zooms further in (to the current stage's width).
+    /// No margins: the map covers the window. `min_zoom` zooms further in (to the current stage's width).
     pub fn cover(map_w: f32, map_h: f32, screen: (f32, f32), center: P, min_zoom: f32) -> Cam {
-        let mut cam = Cam { center, zoom: min_zoom, screen, quality: 2 };
-        cam.clamp(map_w, map_h);
+        let zoom = min_zoom.max(screen.0 / map_w).max(screen.1 / map_h).min(14.0);
+        let mut cam = Cam { center, zoom, screen, quality: 2 };
+        let (x, y) = cam.mid();
+        let keep = |v: f32, before: f32, after: f32, len: f32| v.min(len - after / zoom).max(before / zoom);
+        cam.center = p(keep(center.x, x, screen.0 - x, map_w), keep(center.y, y, screen.1 - y, map_h));
         cam
     }
-    /// Never show anything beside the map: zoom at least to cover the window, centre kept inside.
+    /// The furthest zoom shows the whole map between the bars, with some air around it.
+    /// Map edges stay out of the part between the bars until the map is smaller than that; then it is centred.
     pub fn clamp(&mut self, map_w: f32, map_h: f32) {
-        let (w, h) = self.screen;
-        let cover = (w / map_w).max(h / map_h);
-        self.zoom = self.zoom.min(14.0).max(cover);
-        // `before`/`after`: metres visible either side of the centre (the battle view is the whole window).
-        let keep = |v: f32, before: f32, after: f32, len: f32| if before + after >= len { (len + before - after) * 0.5 } else { v.clamp(before, len - after) };
-        let (mid_x, mid_y) = self.mid();
-        self.center = p(keep(self.center.x, mid_x / self.zoom, (w - mid_x) / self.zoom, map_w), keep(self.center.y, mid_y / self.zoom, (h - mid_y) / self.zoom, map_h));
+        let (w, h) = (self.screen.0, (self.screen.1 - TOP - BOTTOM).max(1.0));
+        self.zoom = self.zoom.min(14.0).max((w / map_w).min(h / map_h) * 0.8);
+        let keep = |v: f32, half: f32, len: f32| if half * 2.0 >= len { len * 0.5 } else { v.clamp(half, len - half) };
+        self.center = p(keep(self.center.x, w * 0.5 / self.zoom, map_w), keep(self.center.y, h * 0.5 / self.zoom, map_h));
     }
     pub fn to_screen(&self, q: P) -> Vec2 {
         let m = self.mid();
@@ -71,6 +72,8 @@ impl Cam {
     }
 }
 
+/// Behind the map.
+pub const BACKGROUND: Color = Color::new(0.047, 0.047, 0.07, 1.0);
 const WATER: [u8; 4] = [24, 62, 118, 255];
 const GROUND: [u8; 4] = [47, 53, 76, 255];
 const ROAD: [u8; 4] = [66, 74, 101, 255];
@@ -1381,6 +1384,34 @@ pub struct Effect {
     pub ttl: f32,
 }
 
+/// Beyond the map: the city mirrored at its edge, darker and fading into the background.
+fn surroundings(cam: &Cam, city: &Texture2D, o: Vec2, size: Vec2, strength: f32) {
+    let end = o + size;
+    if o.x >= 0.0 || o.y >= 0.0 || end.x <= cam.screen.0 || end.y <= cam.screen.1 {
+        let wide = size.y * 0.16;
+        // Per axis: the strip before the map, the map itself, the strip after it, as (from, to) in pixels.
+        let strips = |o: f32, len: f32| [(o, o - wide), (o, o + len), (o + len, o + len + wide)];
+        // Mirrored at both ends.
+        let uv = |v: f32, o: f32, len: f32| { let t = ((v - o) / len).abs(); if t > 1.0 { 2.0 - t } else { t } };
+        let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: Some(city.clone()) };
+        for (i, (x0, x1)) in strips(o.x, size.x).into_iter().enumerate() {
+            for (j, (y0, y1)) in strips(o.y, size.y).into_iter().enumerate() {
+                if (i, j) == (1, 1) {
+                    continue;
+                }
+                let base = mesh.vertices.len() as u16;
+                for (x, y, faded) in [(x0, y0, false), (x1, y0, i != 1), (x1, y1, true), (x0, y1, j != 1)] {
+                    let color = Color::new(0.45, 0.45, 0.5, if faded { 0.0 } else { strength });
+                    mesh.vertices.push(Vertex::new(x, y, 0.0, uv(x, o.x, size.x), uv(y, o.y, size.y), color));
+                }
+                // Split from the map's corner outwards, so the fade is even round the corners.
+                mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|k| base + k));
+            }
+        }
+        draw_mesh(&mesh);
+    }
+}
+
 /// Everything that changes rarely: city, bodies, buildings, stain, zones, gun reach, glows, terrain view.
 fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: &Handles, held: &[usize], tinted: &HashMap<usize, [u8; 3]>, reveal: Option<&Reveal>) {
     let o = cam.to_screen(p(0.0, 0.0));
@@ -1398,6 +1429,7 @@ fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: 
     }
     stretched(if cam.zoom < cam.close() { city } else { &h.bare }, size);
     gl_use_default_material();
+    surroundings(cam, city, o, size, reveal.map_or(1.0, |r| r.grown));
     if cam.quality == 2 {
         stretched(&h.bodies, vec2(h.bodies.width(), h.bodies.height()) * cam.zoom);
     }
@@ -1589,6 +1621,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
                 let mut into = Camera2D::from_display_rect(Rect::new(0.0, 0.0, cam.screen.0, cam.screen.1));
                 into.render_target = Some(rt.clone());
                 set_camera(&into);
+                clear_background(BACKGROUND);
                 ground();
                 set_default_camera();
             }
@@ -1655,6 +1688,8 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     // Before the battle people stroll on screen only, so plans, prices and places do not change.
     let planning = g.phase == crate::sim::Phase::Planning;
     let clock = macroquad::time::get_time() as f32;
+    // Far out people shrink, or a crowd is one white blot; zombies do not.
+    let crowd = (cam.zoom / 0.55).clamp(0.65, 1.0);
     for (i, c) in g.civs.iter().enumerate() {
         let mut q = trail.at(&trail.civs, i, c.pos);
         if planning {
@@ -1665,7 +1700,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
         // New streets fill with people a moment after the edge has passed.
         let size = reveal.map_or(1.0, |r| r.shown(c.pos));
         if size > 0.0 {
-            put(q, 1.3 * size, 3.0 * size, WHITE);
+            put(q, 1.3 * size, 3.0 * size * crowd, WHITE);
         }
     }
     for (i, z) in g.zombies.iter().enumerate() {

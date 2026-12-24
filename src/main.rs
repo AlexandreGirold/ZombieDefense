@@ -1204,7 +1204,7 @@ impl App {
     }
 
     pub fn draw(&self) {
-        clear_background(Color::from_rgba(12, 12, 18, 255));
+        clear_background(view::BACKGROUND);
         let ranges = self.ranges || matches!(self.tool, Tool::Place(_) | Tool::Ship);
         // Roofs lie flat while the city grows, whatever the zoom.
         let cam = if self.growth.is_some() { Cam { quality: 0, ..self.cam } } else { self.cam };
@@ -1402,6 +1402,22 @@ mod app_tests {
             let cam = Cam::cover(2930.0, 1648.0, (1600.0, 900.0), center, 0.0);
             let (a, b) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(1600.0, 900.0)));
             assert!(a.x > -1.0 && a.y > -1.0 && b.x < 2931.0 && b.y < 1649.0);
+        }
+    }
+
+    #[test]
+    fn the_whole_map_can_be_seen_on_any_screen() {
+        for screen in [(1600.0, 900.0), (3440.0, 1440.0), (1024.0, 768.0)] {
+            let start = Cam::cover(2930.0, 1648.0, screen, p(2900.0, 0.0), 0.0);
+            let mut cam = start;
+            cam.clamp(2930.0, 1648.0);
+            assert!(cam.center.dist(start.center) < 0.01 && cam.zoom == start.zoom, "the start view is left alone");
+            for _ in 0..20 {
+                cam.zoom_at(vec2(50.0, 200.0), 1.0 / 1.2);
+                cam.clamp(2930.0, 1648.0);
+            }
+            let (a, b) = (cam.to_screen(p(0.0, 0.0)), cam.to_screen(p(2930.0, 1648.0)));
+            assert!(a.x > 0.0 && a.y > view::TOP && b.x < screen.0 && b.y < screen.1 - view::BOTTOM);
         }
     }
 
