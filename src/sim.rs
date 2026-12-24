@@ -434,16 +434,15 @@ pub struct Game {
     base_cash: i32,
     granted_cash: i32,
     granted_sp: u32,
+    /// What the stages before this one grant, for a stage opened on its own.
+    earlier_cash: i32,
 }
 
 /// People on stage 1, by its area: a tiny map would be lost at once under a big crowd.
 pub fn civ_base(map: &Map) -> usize {
     let km2 = map.stages.first().map_or(map.w * map.h, |s| area(s)) / 1e6;
-    ((60_000.0 * km2) as usize).clamp(10_000, 28_000)
+    ((60_000.0 * km2) as usize).clamp(10_000, tuning::STAGE_ONE_PEOPLE_MAX)
 }
-
-/// What later stages' crowds level off towards, so the biggest still steps fast enough.
-const MAX_CIVILIANS: f64 = 45_000.0;
 
 pub fn starting_cash(civs: usize, tune: &Tuning) -> i32 {
     let (civs, half) = (civs as f64, tune.cash_half.max(1) as f64);
@@ -487,6 +486,14 @@ impl Game {
     /// A stage under a difficulty mode and mutators.
     pub fn ruled(map: Map, civs: usize, seed: u64, stage: usize, rules: Rules) -> Game {
         Game::build(Arc::new(map), civs, seed, stage, Tuning::default(), rules)
+    }
+
+    /// A stage opened on its own (city screen): it gets the earlier stages' cash too, as Next stage would.
+    pub fn opened(map: Map, civs: usize, seed: u64, stage: usize, rules: Rules) -> Game {
+        let mut g = Game::ruled(map, civs, seed, stage, rules);
+        g.cash += g.earlier_cash;
+        g.base_cash += g.earlier_cash;
+        g
     }
 
     /// The map's `A` polygons, then the whole map.
@@ -643,10 +650,16 @@ impl Game {
         let land = |m: &[bool]| (0..n).filter(|&c| m[c] && terrain[c] != Terrain::Water).count();
         let play = mask(stage);
         // Grows with the land, more and more slowly.
-        let r = land(&play) as f64 / land(&mask(1)).max(1) as f64;
-        let civs = (civ_base as f64 * r / (1.0 + (r - 1.0) * (civ_base as f64 / MAX_CIVILIANS).min(1.0))).round() as usize;
+        let first = land(&mask(1)).max(1) as f64;
+        let people = |land: usize| {
+            let r = land as f64 / first;
+            (civ_base as f64 * r / (1.0 + (r - 1.0) * (civ_base as f64 / tuning::LATER_PEOPLE_LEVEL).min(1.0))).round() as usize
+        };
+        let civs = people(land(&play));
+        let crowded = |civs: usize| (civs as f32 * rules.crowd()).round() as usize;
+        let earlier_cash = (1..stage).map(|k| grant(crowded(people(land(&mask(k)))), &tune, &rules)).sum();
         let walkable_land = land(&play) as f32 * CELL * CELL;
-        let (crowd, civs) = (civs, (civs as f32 * rules.crowd()).round() as usize);
+        let (crowd, civs) = (civs, crowded(civs));
         let cash = grant(civs, &tune, &rules);
         let mut g = Game {
             building_dmg: vec![0.0; map.buildings.len()],
@@ -733,6 +746,7 @@ impl Game {
             recharging: [0.0; 19],
             base_cash: cash,
             granted_cash: cash,
+            earlier_cash,
             granted_sp: tune.skill_points,
             tune,
         };
@@ -747,7 +761,8 @@ impl Game {
             g.add_landmarks();
         }
         let extra = if rules.has(Mutator::NoZones) { 1.25 } else { 1.0 };
-        g.sp_base = (starting_sp(g.initial_civs) as f32 * extra).round() as u32;
+        let counted = (g.initial_civs as f32 * tuning::SP_PEOPLE_SCALE).round() as usize;
+        g.sp_base = (starting_sp(counted) as f32 * extra).round() as u32;
         g.sp = g.sp_base + g.tune.skill_points;
         g
     }
@@ -3891,6 +3906,14 @@ mod special_tests {
     }
 
     #[test]
+    fn a_stage_opened_on_its_own_gets_the_earlier_cash() {
+        let map = || Map::parse(include_str!("../maps/paris.map")).unwrap();
+        let open = |stage| Game::opened(map(), civ_base(&map()), 1, stage, Rules::default()).cash;
+        let own = |stage| Game::new_stage(map(), civ_base(&map()), 1, stage).cash;
+        assert_eq!((open(1), open(3)), (own(1), own(1) + own(2) + own(3)));
+    }
+
+    #[test]
     fn needs_the_whole_footprint_and_an_intact_zone() {
         let mut g = game(Ability::Supply);
         g.add_wall(vec![p(60.0, 60.0), p(120.0, 60.0), p(120.0, 180.0), p(60.0, 180.0)], true).unwrap();
@@ -4520,6 +4543,10 @@ pub use vehicles::{Stance, VKind, Vehicle, HULL};
 #[cfg(test)]
 #[path = "balance.rs"]
 mod balance;
+
+#[cfg(test)]
+#[path = "stage1_bot.rs"]
+mod stage1_bot;
 
 #[cfg(test)]
 #[path = "gap_tests.rs"]

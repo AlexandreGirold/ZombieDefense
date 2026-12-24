@@ -540,7 +540,7 @@ impl App {
             Action::NewPlan => {
                 self.snapshot = None;
                 let rules = Rules { streak: self.streak(), ..self.game.rules };
-                self.restore(Game::ruled(self.map.clone(), sim::civ_base(&self.map), SEED, self.game.stage, rules));
+                self.restore(Game::opened(self.map.clone(), sim::civ_base(&self.map), SEED, self.game.stage, rules));
             }
             Action::NextStage => {
                 self.leaving = self.game.phase == Phase::Won && self.game.stage < self.game.stage_count();
@@ -677,7 +677,7 @@ impl App {
         self.rules = rules;
         // A Hardcore run starts at the beginning.
         let stage = if rules.mode.wipes() { 1 } else { stage };
-        self.restore(Game::ruled(map.clone(), sim::civ_base(&map), SEED, stage, Rules { streak, ..rules }));
+        self.restore(Game::opened(map.clone(), sim::civ_base(&map), SEED, stage, Rules { streak, ..rules }));
         self.open_city();
     }
 

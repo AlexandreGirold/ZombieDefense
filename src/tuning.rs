@@ -1,6 +1,13 @@
 //! Every number the player can change from the in-game control panel lives here.
 //! The simulation reads them as `self.tune.<field>`.
 
+/// Most people on a first stage. The crowd, not the first hordes, sets how big the horde gets.
+pub const STAGE_ONE_PEOPLE_MAX: usize = 18_000;
+/// What later stages' crowds level off towards.
+pub const LATER_PEOPLE_LEVEL: f64 = 30_000.0;
+/// Skill points are read off the table as if the crowd were this much bigger, so thinning it (from 28,000) cost none.
+pub const SP_PEOPLE_SCALE: f32 = 28_000.0 / STAGE_ONE_PEOPLE_MAX as f32;
+
 /// One vehicle's numbers. A field a vehicle has no use for stays 0.
 #[derive(Clone, Copy, Debug)]
 pub struct VStats {
