@@ -97,18 +97,6 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
         next_frame().await;
     }
     shot(app, dir, "first").await?;
-    let mut g2 = app.game.clone();
-    println!("bridges {} lines {}", g2.bridges.len(), app.bridge_lines.len());
-    for i in 0..g2.bridges.len() { g2.collapse(i); }
-    let h = app.cam;
-    app.cam = Cam::fit(app.game.map.w, app.game.map.h, h.screen);
-    let keep = std::mem::replace(&mut app.game, g2);
-    app.update(0.0);
-    shot(app, dir, "tmp_collapsed").await?;
-    app.cam = h;
-    app.game = keep;
-    app.game.dirty = true;
-    app.update(0.0);
     let zone = plan(&mut app.game)?;
     app.update(0.0);
     println!("plan: cash left ${}, {} units, {} gates, {} orders", app.game.cash, app.game.units.len(), app.game.gates.len(), app.game.goals.len());
@@ -127,10 +115,12 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     let overview = Cam::fit(app.game.map.w, app.game.map.h, home.screen);
     app.cam.center = zone;
     app.cam.zoom = 2.5;
+    app.classes = true;
     app.tool = Tool::Zone;
     app.points = vec![p(zone.x + 110.0, zone.y - 60.0), p(zone.x + 190.0, zone.y - 60.0), p(zone.x + 190.0, zone.y + 40.0)];
     app.mouse = app.cam.to_screen(p(zone.x + 110.0, zone.y + 40.0));
     shot(app, dir, "planning_zoom").await?;
+    app.classes = false;
     app.cam = overview;
     app.tool = Tool::None;
     app.points.clear();

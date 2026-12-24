@@ -10,6 +10,7 @@ use map::{p, Map, P};
 use sim::{Card, Game, Kind, Order, Phase, DT, GATE_COST};
 use view::{Cam, Effect};
 
+const PARIS: &str = include_str!("../maps/paris.map");
 const HELSINKI: &str = include_str!("../maps/helsinki.map");
 const KOTKA: &str = include_str!("../maps/kotka.map");
 const CIVILIANS: usize = 6000;
@@ -41,6 +42,7 @@ pub enum Action {
     Retry,
     NewPlan,
     SwitchMap,
+    Classes,
 }
 
 pub struct App {
@@ -67,6 +69,8 @@ pub struct App {
     accum: f32,
     pub message: Option<(&'static str, f64)>,
     pub custom_map: bool,
+    /// [C]: colour the special buildings by class.
+    pub classes: bool,
 }
 
 fn down_count(g: &Game) -> usize {
@@ -115,6 +119,7 @@ impl App {
             accum: 0.0,
             message: None,
             custom_map,
+            classes: false,
         }
     }
 
@@ -144,6 +149,8 @@ impl App {
             Action::Pick(t) => self.pick(t),
             Action::Ready => {
                 if self.game.phase != Phase::Planning {
+                } else if !self.points.is_empty() {
+                    self.say(Err("Finish or cancel (Esc) the zone first"));
                 } else if self.game.cash < 0 {
                     self.say(Err("Cash below $0"));
                 } else {
@@ -158,6 +165,7 @@ impl App {
                 self.game.refund_all();
                 self.points.clear();
             }
+            Action::Classes => self.classes = !self.classes,
             Action::Pause => self.paused = !self.paused,
             Action::Speed(s) => self.speed = s,
             Action::Detonate => {
@@ -403,6 +411,9 @@ impl App {
                 self.speed = s;
             }
         }
+        if is_key_pressed(K::C) {
+            self.act(Action::Classes);
+        }
         if is_key_pressed(K::Space) {
             self.act(if planning { Action::Ready } else { Action::Pause });
         }
@@ -476,12 +487,15 @@ impl App {
     pub fn draw(&self) {
         clear_background(Color::from_rgba(12, 12, 18, 255));
         view::world(&self.cam, &self.game, &self.city, &self.walls, &self.tint, &self.effects, get_time() as f32);
+        if self.classes {
+            view::classes(&self.cam, &self.game);
+        }
         ui::draw(self);
     }
 }
 
 /// Built-in maps by `--map` name; [M] cycles through them.
-const MAPS: [(&str, &str); 2] = [("helsinki", HELSINKI), ("kotka", KOTKA)];
+const MAPS: [(&str, &str); 3] = [("paris", PARIS), ("helsinki", HELSINKI), ("kotka", KOTKA)];
 
 fn load_map(arg: &str) -> Result<(Map, bool), String> {
     let (text, custom) = match MAPS.iter().find(|m| m.0 == arg) {
@@ -496,7 +510,7 @@ fn load_map(arg: &str) -> Result<(Map, bool), String> {
 
 fn parse_args() -> Result<((Map, bool), Option<String>), String> {
     let mut args = std::env::args().skip(1);
-    let (mut map, mut shots) = ("helsinki".to_string(), None);
+    let (mut map, mut shots) = ("paris".to_string(), None);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--map" => map = args.next().ok_or("--map needs a name or a path")?,

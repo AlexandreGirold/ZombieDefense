@@ -217,14 +217,49 @@ pub fn unit_icon(cam: &Cam, kind: Kind, at: P, alpha: f32) {
     }
 }
 
+fn teal_range(cam: &Cam, at: P, radius: f32) {
+    disc(cam, at, radius, Color::new(0.1, 0.85, 0.8, 0.14));
+    circle(cam, at, radius, 1.5, Color::new(0.4, 1.0, 0.95, 0.8));
+}
+
+/// Fill a building footprint with 2 m strips (cheap, and fine for concave shapes).
+pub fn fill_building(cam: &Cam, g: &Game, building: usize, color: Color) {
+    const ROW: f32 = 2.0;
+    let b = &g.map.buildings[building];
+    if !cam.sees(cam.to_screen(b.center), 200.0 * cam.zoom) {
+        return;
+    }
+    let mut run: Option<(usize, usize, usize)> = None; // row, first, end
+    let flush = |r: Option<(usize, usize, usize)>| {
+        if let Some((y, x0, x1)) = r {
+            let a = cam.to_screen(p(x0 as f32 * ROW, y as f32 * ROW));
+            draw_rectangle(a.x, a.y, (x1 - x0) as f32 * ROW * cam.zoom, ROW * cam.zoom, color);
+        }
+    };
+    fill_poly(&b.poly, 1.0 / ROW, (g.map.w / ROW) as usize + 1, (g.map.h / ROW) as usize + 1, |x, y| match &mut run {
+        Some((ry, _, end)) if *ry == y && *end == x => *end += 1,
+        _ => flush(run.replace((y, x, x + 1))),
+    });
+    flush(run);
+}
+
+/// The classes view: special buildings in their class colour, brighter once enclosed.
+pub fn classes(cam: &Cam, g: &Game) {
+    for s in &g.specials {
+        let (r, gr, b) = if s.destroyed { (90, 90, 90) } else { s.ability.color() };
+        let alpha = if s.active { 255 } else { 190 };
+        fill_building(cam, g, s.building, Color::from_rgba(r, gr, b, alpha));
+    }
+}
+
 /// Range indicator of a unit (or of the ghost about to be placed).
 pub fn range(cam: &Cam, g: &Game, u: &Unit) {
     let col = Color::new(0.8, 0.9, 1.0, 0.85);
     let area = u.building.map_or(0.0, |b| g.map.buildings[b].area);
     let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
     match u.kind {
-        Kind::Garrison => circle(cam, u.pos, garrison_range(area), 1.5, col),
-        Kind::Turret => circle(cam, u.pos, 75.0, 1.5, col),
+        Kind::Garrison => teal_range(cam, u.pos, garrison_range(area)),
+        Kind::Turret => teal_range(cam, u.pos, 75.0),
         Kind::Mortar => {
             circle(cam, u.pos, 160.0, 1.0, Color::new(1.0, 0.5, 0.3, 0.7));
             circle(cam, u.pos, 600.0 + 2.0 * height, 1.5, col);
