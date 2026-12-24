@@ -1,10 +1,9 @@
 //! Game rules and simulation. No graphics here, so it can be tested and benchmarked headless.
 //!
-//! Path finding lives in nav.rs: a shared flow field far away, eyes and ears up close.
+//! Path finding lives in nav.rs: a shared field towards people far away, eyes and ears up close.
 
 use crate::map::{area, fill_line, fill_poly, p, point_in, Ability, Map, Terrain, CELL, P};
 use crate::tuning::Tuning;
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// Mosh pit pull radius in metres, countdown in seconds, and how many it can trap.
@@ -273,7 +272,6 @@ pub struct Game {
     attacked: Vec<usize>,
     to_attack: Vec<u32>,
     prey: Vec<u32>,
-    to_wall: Vec<u32>,
     senses: nav::Senses,
     sweep: nav::Sweep,
     pub tune: Tuning,
@@ -281,7 +279,6 @@ pub struct Game {
     zombies_at: Vec<u8>,
     bucket_start: Vec<u32>,
     bucket_items: Vec<u32>,
-    queue: VecDeque<u32>,
     stalled: f32,
     /// 1-based, see `stage_count`.
     pub stage: usize,
@@ -497,14 +494,12 @@ impl Game {
             attacked: Vec::new(),
             to_attack: vec![UNREACHED; n],
             prey: vec![UNREACHED; n],
-            to_wall: vec![UNREACHED; n],
             senses: Default::default(),
             sweep: Default::default(),
             to_gate: vec![UNREACHED; n],
             zombies_at: vec![0; n],
             bucket_start: Vec::new(),
             bucket_items: Vec::new(),
-            queue: VecDeque::new(),
             stalled: 0.0,
             pits: Vec::new(),
             pit_timer: 0.0,
@@ -726,33 +721,6 @@ impl Game {
         if r && d && pass(c, c + w + 1) {
             f(c + w + 1)
         }
-    }
-
-    /// Multi-source BFS. `pass(from, to)` is evaluated walking away from the sources.
-    fn flood(&mut self, field: &mut [u32], sources: impl Iterator<Item = usize>, limit: u32, pass: impl Fn(&Game, usize, usize) -> bool) {
-        field.fill(UNREACHED);
-        let mut q = std::mem::take(&mut self.queue);
-        q.clear();
-        for s in sources {
-            if field[s] != 0 {
-                field[s] = 0;
-                q.push_back(s as u32);
-            }
-        }
-        while let Some(c) = q.pop_front() {
-            let c = c as usize;
-            let next = field[c] + 1;
-            if next > limit {
-                continue;
-            }
-            self.neighbors(c, |a, b| pass(self, a, b), |n| {
-                if field[n] == UNREACHED {
-                    field[n] = next;
-                    q.push_back(n as u32);
-                }
-            });
-        }
-        self.queue = q;
     }
 
     // ---------------------------------------------------------------- setup
@@ -1012,7 +980,7 @@ impl Game {
         self.update_specials();
         // Broadcast calls people from much further than they would walk on their own.
         let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
-        let reach = if broadcast { UNREACHED - 1 } else { (150.0 / CELL) as u32 };
+        let reach = if broadcast { UNREACHED - 1 } else { steps(500.0) };
         let mut field = std::mem::take(&mut self.to_gate);
         let sources: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0).collect();
         // Walking away from the gate, i.e. towards the outside: the reverse of an entering step.
@@ -1514,7 +1482,7 @@ impl Game {
             } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
                 target = self.downhill(c, &self.to_gate, false, step);
                 speed = 23.4;
-            } else if !sheltered && self.to_gate[c] != UNREACHED && (panicked && self.to_gate[c] <= (150.0 / CELL) as u32 || self.to_gate[c] <= (60.0 / CELL) as u32) {
+            } else if !sheltered && self.to_gate[c] != UNREACHED && (panicked || self.to_gate[c] <= steps(60.0)) {
                 let next = self.downhill(c, &self.to_gate, false, step);
                 // Do not run towards the zombies to reach a gate.
                 let threat = if panicked && next.is_some() { self.scare(civ.pos) } else { None };
@@ -1529,6 +1497,11 @@ impl Game {
                 if civ.panic <= 4.0 {
                     self.flee(civ, i, speed);
                 }
+                continue;
+            }
+            let held = |g: &Goal| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius;
+            if target.is_none() && !panicked && !self.goals.iter().any(held) {
+                self.wander(civ, i, speed * 0.5);
                 continue;
             }
             if target.is_none() && !panicked {
@@ -1572,28 +1545,9 @@ impl Game {
             }
             let c = self.cell(z.pos);
             let speed = if self.spikes[c] { z.speed * 0.4 } else { z.speed };
-            let hunting = self.prey[c] != UNREACHED;
-            if !hunting && self.to_wall[c] == 1 {
-                let mut wall = None;
-                let (w, x) = (self.gw, c % self.gw);
-                let (l, r) = (x > 0, x + 1 < w);
-                let around = [
-                    l.then(|| c - 1),
-                    r.then_some(c + 1),
-                    c.checked_sub(w),
-                    Some(c + w),
-                    c.checked_sub(w + 1).filter(|_| l),
-                    c.checked_sub(w - 1).filter(|_| r),
-                    l.then(|| c + w - 1),
-                    r.then_some(c + w + 1),
-                ];
-                for n in around.into_iter().flatten() {
-                    if n < self.wall_hp.len() && self.wall_hp[n] > 0.0 {
-                        wall = Some(n);
-                        break;
-                    }
-                }
-                if let Some(n) = wall {
+            // A standing wall or gate on the shortest way to the closest person gets chewed.
+            if z.lock <= 0.0 {
+                if let Some(n) = self.in_the_way(c) {
                     let count = biters.entry(n).or_insert(0);
                     if *count < 4 {
                         *count += 1;
@@ -1602,14 +1556,14 @@ impl Game {
                             self.breach(n);
                             broke = true;
                         }
-                        continue;
                     }
+                    // Those who cannot get a bite in wait their turn.
+                    continue;
                 }
             }
-            // Nothing to reach: shamble slowly instead of sprinting off.
-            let speed = if hunting || self.to_wall[c] != UNREACHED { speed } else { speed * 0.1 };
-            let field = if hunting { &self.prey } else { &self.to_wall };
-            self.lurch(z, seed, field, speed);
+            // Nobody to reach: shamble slowly instead of sprinting off.
+            let speed = if self.prey[c] != UNREACHED { speed } else { speed * 0.1 };
+            self.lurch(z, seed, &self.prey, speed);
         }
         self.zombies = zombies;
         self.attacked = biters.into_keys().collect();
@@ -1903,7 +1857,7 @@ impl Game {
         for o in &mut officers {
             let c = self.cell(o.pos);
             // Police walk to the nearest wall under attack and stop about 12 m short of it.
-            if o.station > 0 && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 {
+            if o.station > 0 && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 * STRAIGHT {
                 if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b)) {
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
@@ -2086,7 +2040,7 @@ impl Game {
             // Horde cut off from everyone (blown bridges): count down and call it.
             let stuck = self.tick > 20 && self.zombies.iter().all(|z| {
                 let c = self.cell(z.pos);
-                self.prey[c] == UNREACHED && self.to_wall[c] == UNREACHED && (z.kind != Mutant::Swimmer || self.swim[c] == UNREACHED)
+                self.prey[c] == UNREACHED && (z.kind != Mutant::Swimmer || self.swim[c] == UNREACHED)
             });
             self.stalled = if stuck { self.stalled + DT } else { 0.0 };
             if self.stalled >= 15.0 {
@@ -2240,27 +2194,35 @@ mod tests {
     }
 
     #[test]
-    fn walls_are_ignored_while_someone_is_exposed() {
-        let mut g = Game::new(test_map(), 0, 1);
-        g.outbreaks.clear();
-        g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
-        let civ = |x, y| Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 };
-        g.civs = vec![civ(90.0, 330.0), civ(200.0, 500.0)];
-        g.initial_civs = 2;
-        g.start();
-        g.spawn_zombie(p(40.0, 330.0));
-        let full: f32 = g.wall_hp.iter().sum();
-        let mut t = 0;
-        while g.civs.len() == 2 && t < 2000 {
-            g.step();
-            t += 1;
+    fn closest_person_wins_and_empty_walls_are_left_alone() {
+        // (exposed person's position, is the wall between chewed)
+        for (other, chewed) in [(p(40.0, 390.0), false), (p(500.0, 500.0), true)] {
+            let mut g = Game::new(test_map(), 0, 1);
+            g.outbreaks.clear();
+            g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
+            g.add_wall(square(10.0, 200.0, 60.0), true).unwrap();
+            let civ = |q| Civ { pos: q, off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 };
+            g.civs = vec![civ(p(70.0, 330.0)), civ(other)];
+            g.initial_civs = 2;
+            g.tune.civ_calm_speed = 0.0;
+            g.start();
+            g.spawn_zombie(p(40.0, 330.0));
+            let empty = g.cell(p(40.0, 260.0));
+            let full = (g.wall_hp.iter().sum::<f32>(), g.wall_hp[empty]);
+            let mut bitten = false;
+            (g.tune.civ_panic_speed, g.tune.civ_panic_radius) = (0.0, 0.0);
+            for _ in 0..160 {
+                g.step();
+                // With someone exposed and closer, stop as soon as they are caught.
+                bitten |= g.civs.len() < 2;
+                if bitten {
+                    break;
+                }
+            }
+            assert_eq!(bitten, !chewed);
+            assert_eq!(g.wall_hp.iter().sum::<f32>() < full.0, chewed);
+            assert_eq!(g.wall_hp[empty], full.1, "nobody inside, nobody cares");
         }
-        assert_eq!(g.civs.len(), 1, "the exposed civilian is hunted first");
-        assert_eq!(g.wall_hp.iter().sum::<f32>(), full, "no chewing on the way");
-        for _ in 0..600 {
-            g.step();
-        }
-        assert!(g.wall_hp.iter().sum::<f32>() < full, "then the walls are next");
     }
 
     #[test]
@@ -2496,6 +2458,7 @@ mod bench {
 
 #[path = "nav.rs"]
 mod nav;
+use nav::{steps, STRAIGHT};
 
 #[cfg(test)]
 #[path = "navbench.rs"]

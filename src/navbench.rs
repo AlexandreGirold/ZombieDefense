@@ -66,7 +66,7 @@ fn bench_game() {
             g.step();
         }
         // Parts, timed on their own.
-        let sweep = (0..16).map(|_| ms(|| g.sweep_fields())).fold(0.0, f64::max);
+        let sweep = (0..16).map(|_| ms(|| { g.tick += 1; g.sweep_fields() })).fold(0.0, f64::max);
         g.index_zombies();
         let people = ms(|| g.index_people());
         let mut h = g.clone();

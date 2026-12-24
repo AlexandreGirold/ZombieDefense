@@ -10,6 +10,8 @@ use crate::map::{p, CELL, P};
 
 /// Zombie field sweeps are spread over several steps so no single frame pays for one.
 const SWEEP_CELLS: usize = 40_000;
+/// Zombies in one 3 m cell before they start pushing each other out.
+const CROWD: u8 = 4;
 
 /// Stable noise in 0..1.
 fn noise(a: u64, b: u64) -> f32 {
@@ -37,12 +39,43 @@ pub(super) struct Senses {
     shouts: Vec<(P, u64)>,
 }
 
-/// A flood fill done a slice at a time.
+/// Path costs: a step along the grid and across it, so distances come out close to real ones.
+pub(super) const STRAIGHT: u32 = 10;
+pub(super) const DIAGONAL: u32 = 14;
+
+/// A walking distance in field units.
+pub(super) fn steps(metres: f32) -> u32 {
+    (metres / CELL * STRAIGHT as f32) as u32
+}
+
+/// Cheapest-first flood that can stop and carry on. A ring of lists, one per cost, replaces a heap.
+#[derive(Clone, Default)]
+struct Fill {
+    ring: Vec<Vec<u32>>,
+    at: u32,
+    left: usize,
+}
+
+impl Fill {
+    /// `extra` is the most a single step can cost on top of the distance.
+    fn new(extra: u32) -> Fill {
+        Fill { ring: vec![Vec::new(); (DIAGONAL + extra + 1) as usize], at: 0, left: 0 }
+    }
+
+    fn source(&mut self, field: &mut [u32], c: usize) {
+        if field[c] != 0 {
+            field[c] = 0;
+            self.ring[0].push(c as u32);
+            self.left += 1;
+        }
+    }
+}
+
+/// The zombies' long-range field, filled a slice at a time.
 #[derive(Clone, Default)]
 pub(super) struct Sweep {
     field: Vec<u32>,
-    queue: VecDeque<u32>,
-    walls: bool,
+    fill: Fill,
     busy: bool,
 }
 
@@ -126,7 +159,10 @@ impl Game {
     /// Looks for someone to chase; failing that, listens to the others.
     pub(super) fn sense(&mut self, z: &mut Zombie, seed: u64) {
         z.lock -= 0.5;
-        if let Some(q) = self.spot_prey(z.pos, seed) {
+        // Only worth it if that person is about as close as the closest one, walls counted.
+        let closest = self.prey[self.cell(z.pos)].saturating_add(steps(10.0));
+        let in_range = |q: P| steps(z.pos.dist(q)) <= closest;
+        if let Some(q) = self.spot_prey(z.pos, seed).filter(|&q| in_range(q)) {
             (z.prey, z.lock) = (q, 1.0);
             let b = self.bucket(z.pos);
             self.senses.shouts[b] = (q, self.tick);
@@ -138,7 +174,7 @@ impl Game {
                     heard = Some(q);
                 }
             });
-            if let Some(q) = heard {
+            if let Some(q) = heard.filter(|&q| in_range(q)) {
                 // Heard, not seen: no shout of their own, so a cry cannot echo for ever.
                 (z.prey, z.lock) = (q, 0.5);
             }
@@ -163,7 +199,10 @@ impl Game {
             let mood = self.tick / 30;
             self.neighbors(c, pass, |n| {
                 if field[n] < field[c] {
-                    let v = noise(seed ^ mood, n as u64) + 0.25 * self.zombies_at[n] as f32;
+                    let cost = if n.abs_diff(c) == 1 || n.abs_diff(c) == self.gw { STRAIGHT } else { DIAGONAL };
+                    // How far off the shortest way this step is.
+                    let detour = (field[n] + cost).saturating_sub(field[c]) as f32 / STRAIGHT as f32;
+                    let v = noise(seed ^ mood, n as u64) + 0.25 * self.zombies_at[n] as f32 + detour;
                     if v < best_v {
                         (best, best_v) = (Some(n), v);
                     }
@@ -175,10 +214,30 @@ impl Game {
                 None => (p(z.pos.x + z.off.x * 20.0, z.pos.y + z.off.y * 20.0), false),
             }
         };
-        let want = unit(target.x + z.off.x - z.pos.x, target.y + z.off.y - z.pos.y);
+        let mut want = unit(target.x + z.off.x - z.pos.x, target.y + z.off.y - z.pos.y);
+        // Shoved out of a crowd, towards whichever side has the most room.
+        let crowd = self.zombies_at[c];
+        if crowd > CROWD {
+            let mut room = None;
+            let mut least = f32::MAX;
+            self.neighbors(c, pass, |n| {
+                let v = self.zombies_at[n] as f32 + noise(seed ^ self.tick, n as u64);
+                if v < least {
+                    (room, least) = (Some(n), v);
+                }
+            });
+            if let Some(n) = room {
+                let q = self.center(n);
+                let away = unit(q.x - z.pos.x, q.y - z.pos.y);
+                let push = ((crowd - CROWD) as f32 * 0.4).min(2.0);
+                want = unit(want.x + away.x * push, want.y + away.y * push);
+            }
+        }
         // Heading has momentum and sways from side to side.
         let phase = self.time * (2.0 + 3.0 * noise(seed, 1)) + 6.3 * noise(seed, 2);
-        let sway = if sure { self.tune.zombie_wander * phase.sin() } else { 0.0 };
+        // A quick stagger on top of a slow drift: the horde frays at its edges instead of queueing.
+        let drift = noise(seed, (self.tick + seed * 7) / 40) - 0.5;
+        let sway = if sure { self.tune.zombie_wander * (phase.sin() + 2.5 * drift) } else { 0.0 };
         z.dir = unit(z.dir.x * 0.6 + (want.x - want.y * sway) * 0.4, z.dir.y * 0.6 + (want.y + want.x * sway) * 0.4);
         let step = speed * DT;
         let next = p(z.pos.x + z.dir.x * step, z.pos.y + z.dir.y * step);
@@ -201,7 +260,7 @@ impl Game {
             (x, y, n) = (x + (civ.pos.x - z.x) * w, y + (civ.pos.y - z.y) * w, n + 1);
             n < 32
         });
-        if n == 0 {
+        if n == 0 && (civ.dir.x != 0.0 || civ.dir.y != 0.0) {
             return civ.dir;
         }
         let away = unit(x, y);
@@ -225,17 +284,24 @@ impl Game {
         let c = self.cell(civ.pos);
         if (self.tick + i) % 8 == 0 || civ.dir.x == 0.0 && civ.dir.y == 0.0 {
             civ.dir = self.escape(civ, i);
+            // Nobody in sight: keep running, veering now and then.
+            let turn = noise(i, self.tick) * 2.0 - 1.0;
+            civ.dir = unit(civ.dir.x - civ.dir.y * 0.3 * turn, civ.dir.y + civ.dir.x * 0.3 * turn);
         }
-        for attempt in 0..2 {
+        for attempt in 0..6 {
             let next = self.clamp(p(civ.pos.x + civ.dir.x * speed * DT, civ.pos.y + civ.dir.y * speed * DT));
             let n = self.cell(next);
             if next.dist(civ.pos) > 0.01 && (n == c || self.walkable(n)) {
                 civ.pos = next;
                 return;
             }
-            if attempt == 0 {
-                civ.dir = self.escape(civ, i ^ self.tick);
-            }
+            // Blocked: think again, then try anything.
+            civ.dir = if attempt == 0 {
+                self.escape(civ, i ^ self.tick)
+            } else {
+                let a = noise(i ^ self.tick, attempt) * std::f32::consts::TAU;
+                p(a.cos(), a.sin())
+            };
         }
     }
 
@@ -252,59 +318,115 @@ impl Game {
         seen
     }
 
-    /// Advances the long-range fields: towards people, then towards walls.
-    pub(super) fn sweep_fields(&mut self) {
-        let mut s = std::mem::take(&mut self.sweep);
-        let first = s.field.is_empty();
-        // A new round at most twice a second, even on a map small enough to flood at once.
-        if !s.busy && !s.walls && !first && self.tick % 10 != 1 {
-            self.sweep = s;
-            return;
-        }
-        if !s.busy {
-            s.field.clear();
-            s.field.resize(self.terrain.len(), UNREACHED);
-            s.queue.clear();
-            let seed = |c: usize, s: &mut Sweep| {
-                if s.field[c] != 0 {
-                    s.field[c] = 0;
-                    s.queue.push_back(c as u32);
-                }
+    /// Runs `fill` for up to `budget` cells; true once nothing is left. `pass(from, to)` is
+    /// evaluated walking away from the sources.
+    fn run_fill(&self, fill: &mut Fill, field: &mut [u32], mut budget: usize, limit: u32, pass: impl Fn(usize, usize) -> bool, extra: impl Fn(usize) -> u32) -> bool {
+        let ring = fill.ring.len() as u32;
+        while budget > 0 && fill.left > 0 {
+            let Some(c) = fill.ring[(fill.at % ring) as usize].pop() else {
+                fill.at += 1;
+                continue;
             };
-            if s.walls {
-                (0..self.wall_hp.len()).filter(|&c| self.wall_hp[c] > 0.0).for_each(|c| seed(c, &mut s));
-            } else {
-                for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
-                    let c = self.cell(q);
-                    if self.walkable(c) {
-                        seed(c, &mut s);
-                    }
-                }
+            fill.left -= 1;
+            let c = c as usize;
+            if field[c] != fill.at {
+                continue;
             }
-            s.busy = true;
-        }
-        let mut budget = if first { usize::MAX } else { (self.terrain.len() / 10).max(SWEEP_CELLS) };
-        while budget > 0 {
-            let Some(c) = s.queue.pop_front() else { break };
             budget -= 1;
-            let next = s.field[c as usize] + 1;
-            self.neighbors(c as usize, |_, b| self.walkable(b), |n| {
-                if s.field[n] == UNREACHED {
-                    s.field[n] = next;
-                    s.queue.push_back(n as u32);
+            self.neighbors(c, &pass, |n| {
+                let straight = n.abs_diff(c) == 1 || n.abs_diff(c) == self.gw;
+                let d = fill.at + if straight { STRAIGHT } else { DIAGONAL } + extra(n);
+                if d < field[n] && d <= limit {
+                    field[n] = d;
+                    fill.ring[(d % ring) as usize].push(n as u32);
+                    fill.left += 1;
                 }
             });
         }
-        if s.queue.is_empty() {
-            std::mem::swap(if s.walls { &mut self.to_wall } else { &mut self.prey }, &mut s.field);
-            s.busy = false;
-            // Walls only when there are any.
-            s.walls = !s.walls && !self.zones.is_empty();
-            if self.zones.is_empty() {
-                self.to_wall.fill(UNREACHED);
+        fill.left == 0
+    }
+
+    /// Multi-source walking distances, all in one go.
+    pub(super) fn flood(&mut self, field: &mut [u32], sources: impl Iterator<Item = usize>, limit: u32, pass: impl Fn(&Game, usize, usize) -> bool) {
+        field.fill(UNREACHED);
+        let mut fill = Fill::new(0);
+        sources.for_each(|c| fill.source(field, c));
+        self.run_fill(&mut fill, field, usize::MAX, limit, |a, b| pass(self, a, b), |_| 0);
+    }
+
+    /// What getting through a cell costs on top of walking it: nothing unless a wall or gate stands there.
+    fn barrier(&self, c: usize) -> u32 {
+        if self.wall_hp[c] <= 0.0 {
+            0
+        } else if self.gate[c] {
+            steps(self.tune.zombie_gate_cost.clamp(0.0, 1000.0))
+        } else {
+            steps(self.tune.zombie_wall_cost.clamp(0.0, 1000.0))
+        }
+    }
+
+    /// The standing wall or gate that is a zombie's next step from `c` towards the closest person,
+    /// if no open way is as short.
+    pub(super) fn in_the_way(&self, c: usize) -> Option<usize> {
+        let here = self.prey[c];
+        if here == UNREACHED {
+            return None;
+        }
+        let (mut open, mut blocked) = (false, None);
+        self.neighbors(c, |_, b| self.open_terrain(b), |n| {
+            let straight = n.abs_diff(c) == 1 || n.abs_diff(c) == self.gw;
+            if self.prey[n].saturating_add(if straight { STRAIGHT } else { DIAGONAL } + self.barrier(c)) <= here {
+                if self.wall_hp[n] > 0.0 {
+                    blocked = Some(n);
+                } else {
+                    open = true;
+                }
+            }
+        });
+        blocked.filter(|_| !open)
+    }
+
+    /// Advances the long-range field towards people, sheltered or not: walls only make the way
+    /// longer. A new round starts twice a second and takes a slice of each step.
+    pub(super) fn sweep_fields(&mut self) {
+        let mut s = std::mem::take(&mut self.sweep);
+        // The first step of a battle does everything, so nobody starts without a direction.
+        let first = self.tick <= 1;
+        if !s.busy && (first || self.tick % 10 == 1) {
+            s.busy = true;
+            s.field.clear();
+            s.field.resize(self.terrain.len(), UNREACHED);
+            s.fill = Fill::new(steps(self.tune.zombie_gate_cost.max(self.tune.zombie_wall_cost).clamp(0.0, 1000.0)));
+            for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
+                let c = self.cell(q);
+                if self.walkable(c) {
+                    s.fill.source(&mut s.field, c);
+                }
+            }
+        }
+        if s.busy {
+            let budget = if first { usize::MAX } else { (self.terrain.len() / 10).max(SWEEP_CELLS) };
+            // The cost is charged when the flood steps into a wall.
+            if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.open_terrain(b), |n| self.barrier(n)) {
+                std::mem::swap(&mut self.prey, &mut s.field);
+                s.busy = false;
             }
         }
         self.sweep = s;
+    }
+
+    /// Calm people with nothing to do amble about, and stand still half of the time.
+    pub(super) fn wander(&self, civ: &mut Civ, i: u64, speed: f32) {
+        let mood = (self.tick + i * 7) / 60;
+        if noise(i, mood) < 0.5 {
+            return;
+        }
+        let a = noise(i ^ 0x5555, mood) * std::f32::consts::TAU;
+        let next = p(civ.pos.x + a.cos() * speed * DT, civ.pos.y + a.sin() * speed * DT);
+        let (c, n) = (self.cell(civ.pos), self.cell(next));
+        if n == c || self.walkable(n) {
+            civ.pos = self.clamp(next);
+        }
     }
 }
 
@@ -327,5 +449,25 @@ mod tests {
             g.step();
         }
         assert!(g.civs[0].pos.dist(p(430.0, 300.0)) > 35.0);
+    }
+
+    #[test]
+    fn gates_are_attacked_before_walls() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        let square = vec![p(60.0, 300.0), p(120.0, 300.0), p(120.0, 360.0), p(60.0, 360.0)];
+        g.add_wall(square, true).unwrap();
+        g.add_gate(p(120.0, 330.0)).unwrap();
+        g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.initial_civs = 1;
+        g.start();
+        // West of the zone: the wall is right there, the gate is on the far side.
+        g.spawn_zombie(p(45.0, 330.0));
+        let hp = |g: &Game, gate: bool| (0..g.wall_hp.len()).filter(|&c| g.gate[c] == gate).map(|c| g.wall_hp[c]).sum::<f32>();
+        let (gate, wall) = (hp(&g, true), hp(&g, false));
+        for _ in 0..200 {
+            g.step();
+        }
+        assert!(hp(&g, true) < gate && hp(&g, false) == wall);
     }
 }
