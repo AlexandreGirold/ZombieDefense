@@ -168,7 +168,7 @@ impl Game {
         if self.uses_left(card) == 0 {
             return Err("None left: buy it in the loadout before READY");
         }
-        let blast = |at, radius, damage, delay| Blast { at, radius, damage, delay, kills_people: true, heavy: false, structure: 0.0, unit: None };
+        let blast = |at, radius, damage, delay| Blast { at, radius, damage, delay, hits_safe_zones: false, heavy: false, structure: 0.0, unit: None, from: None };
         match card {
             Card::Vehicle(k) => self.deploy(k, at)?,
             Card::Paratroopers => {

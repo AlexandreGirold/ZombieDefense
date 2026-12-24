@@ -206,19 +206,14 @@ pub struct Blast {
     pub radius: f32,
     pub damage: f32,
     pub delay: f32,
-    /// Player-aimed ordnance also kills civilians and officers.
-    pub kills_people: bool,
+    /// Very big weapons (the nuke) also kill people sheltered in intact safe zones.
+    pub hits_safe_zones: bool,
     /// Also damages walls and bridges, by `structure` HP.
     pub heavy: bool,
     pub structure: f32,
     unit: Option<usize>,
-}
-
-impl Blast {
-    /// Fired by a planning unit, so the renderer may show a shell flying from it.
-    pub fn lobbed(&self) -> bool {
-        self.unit.is_some()
-    }
+    /// Launch point and flight time of a vehicle's shell, for drawing.
+    pub from: Option<(P, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -1476,7 +1471,7 @@ impl Game {
         }
         for u in self.units.iter_mut().filter(|u| u.kind == Kind::C4 && !u.dead) {
             u.dead = true;
-            self.blasts.push(Blast { at: u.pos, radius: C4_RADIUS, damage: 200.0, delay: 0.0, kills_people: true, heavy: true, structure: 800.0, unit: None });
+            self.blasts.push(Blast { at: u.pos, radius: C4_RADIUS, damage: 200.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 800.0, unit: None, from: None });
         }
         Ok(())
     }
@@ -1565,6 +1560,63 @@ impl Game {
             let c = self.cell(self.zombies[i].pos);
             self.zombies_at[c] = self.zombies_at[c].saturating_add(1);
         }
+    }
+
+    /// The gun a shell in flight came from. Its flight lasts distance / shell speed.
+    pub fn shell_origin(&self, b: &Blast) -> Option<P> {
+        b.unit.and_then(|u| self.units.get(u)).map(|u| u.pos)
+    }
+
+    /// Behind the walls of a safe zone nobody has broken into.
+    pub fn sheltered(&self, q: P) -> bool {
+        let z = self.inside[self.cell(q)];
+        z > 0 && !self.zones[z as usize - 1].breached
+    }
+
+    /// The one friendly-fire rule, for every area weapon: it kills people outside intact safe zones.
+    pub fn blast_kills(&self, b: &Blast, q: P) -> bool {
+        q.dist(b.at) <= b.radius && (b.hits_safe_zones || !self.sheltered(q))
+    }
+
+    /// Where an area weapon should fire: a thick crowd, preferably near a safe zone, with some luck
+    /// so that guns do not all pick the same spot. Scored on the coarse zombie grid.
+    /// `speed` is the shell speed to lead the crowd by; infinite aims where it stands.
+    fn area_target(&mut self, from: P, min: f32, max: f32, speed: f32) -> Option<P> {
+        let bw = (self.map.w / BUCKET) as usize + 1;
+        let mut best: Option<(f32, usize)> = None;
+        for b in 0..self.bucket_start.len().saturating_sub(1) {
+            let (start, end) = (self.bucket_start[b] as usize, self.bucket_start[b + 1] as usize);
+            if start == end {
+                continue;
+            }
+            let at = p(((b % bw) as f32 + 0.5) * BUCKET, ((b / bw) as f32 + 0.5) * BUCKET);
+            let d = at.dist(from);
+            if d < min || d > max {
+                continue;
+            }
+            let to_zone = self
+                .zones
+                .iter()
+                .filter(|z| z.closed && !z.breached)
+                .flat_map(|z| Self::edges(&z.poly, true))
+                .map(|(a, c)| segment_dist(at, a, c))
+                .fold(f32::MAX, f32::min);
+            let near = (1.0 - to_zone / 100.0).max(0.0);
+            let luck = self.rng.f() * self.tune.target_randomness;
+            let score = (end - start) as f32 * (1.0 + self.tune.target_zone_weight * near) * (1.0 + luck);
+            if best.map_or(true, |(s, _)| score > s) {
+                best = Some((score, b));
+            }
+        }
+        let (_, b) = best?;
+        let (start, end) = (self.bucket_start[b] as usize, self.bucket_start[b + 1] as usize);
+        let pick = start + (self.rng.f() * (end - start) as f32) as usize % (end - start);
+        let z = self.zombies[self.bucket_items[pick] as usize];
+        // Aim ahead of where the group is heading; gunners guess imperfectly.
+        let flight = z.pos.dist(from) / speed.max(1.0);
+        let len = z.dir.dist(p(0.0, 0.0));
+        let lead = if len > 0.0 { (z.speed * flight * self.rng.range(0.3, 1.0)).min(120.0) / len } else { 0.0 };
+        Some(self.clamp(p(z.pos.x + z.dir.x * lead, z.pos.y + z.dir.y * lead)))
     }
 
     /// Live zombies within `radius` of `at`.
@@ -1969,7 +2021,7 @@ impl Game {
                 *f -= DT;
                 if *f <= 0.0 {
                     u.dead = true;
-                    self.blasts.push(Blast { at: u.pos, radius: 32.0, damage: 40.0, delay: 0.0, kills_people: false, heavy: false, structure: 0.0, unit: Some(ui) });
+                    self.blasts.push(Blast { at: u.pos, radius: 32.0, damage: 40.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, unit: Some(ui), from: None });
                 }
                 continue;
             }
@@ -2024,11 +2076,11 @@ impl Game {
                 }
                 Kind::Mortar => {
                     let max = (600.0 + 2.0 * height) * reach;
-                    match self.find_target(u, 160.0, max, None, false) {
-                        Some(t) => {
-                            let at = self.zombies[t].pos;
+                    match self.area_target(u.pos, 160.0, max, self.tune.mortar_shell_speed) {
+                        Some(at) => {
                             let damage = 10.0 * [1.0, 3.0, 6.0, 12.0][u.level];
-                            self.blasts.push(Blast { at, radius: 20.0, damage, delay: 1.5, kills_people: false, heavy: false, structure: 0.0, unit: Some(ui) });
+                            let delay = at.dist(u.pos) / self.tune.mortar_shell_speed.max(1.0);
+                            self.blasts.push(Blast { at, radius: 20.0, damage, delay, hits_safe_zones: false, heavy: false, structure: 0.0, unit: Some(ui), from: None });
                             u.cooldown = 12.0 / haste;
                             u.ammo -= 1;
                         }
@@ -2123,10 +2175,12 @@ impl Game {
                     }
                 }
             }
-            if b.kills_people {
-                self.civs.retain(|c| c.pos.dist(b.at) > b.radius);
-                self.officers.iter_mut().for_each(|o| o.dead |= o.pos.dist(b.at) <= b.radius);
-            }
+            let mut civs = std::mem::take(&mut self.civs);
+            civs.retain(|c| !self.blast_kills(&b, c.pos));
+            self.civs = civs;
+            let mut officers = std::mem::take(&mut self.officers);
+            officers.iter_mut().for_each(|o| o.dead |= self.blast_kills(&b, o.pos));
+            self.officers = officers;
             if b.heavy {
                 self.damage_structures(&b);
             }
@@ -2135,7 +2189,7 @@ impl Game {
                 let poly = &self.map.buildings[s.building].poly;
                 if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
                     (s.destroyed, s.active) = (true, false);
-                    self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: 100.0, delay: 0.5, kills_people: true, heavy: true, structure: 100.0, unit: None });
+                    self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: 100.0, delay: 0.5, hits_safe_zones: false, heavy: true, structure: 100.0, unit: None, from: None });
                 }
             }
         }
@@ -2533,6 +2587,17 @@ mod tests {
     }
 
     #[test]
+    fn our_blasts_spare_only_the_sheltered() {
+        let mut g = Game::new(test_map(), 0, 1);
+        g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
+        let blast = |x, y| Blast { at: p(x, y), radius: 30.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, unit: None, from: None };
+        assert!(!g.blast_kills(&blast(90.0, 330.0), p(90.0, 330.0)));
+        assert!(g.blast_kills(&blast(200.0, 500.0), p(200.0, 500.0)));
+        g.zones[0].breached = true;
+        assert!(g.blast_kills(&blast(90.0, 330.0), p(90.0, 330.0)));
+    }
+
+    #[test]
     fn horde_crosses_the_bridge() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
@@ -2733,7 +2798,7 @@ mod special_tests {
         let mut g = game(Ability::Explosive);
         g.civs = vec![civ(115.0, 200.0), civ(500.0, 500.0)];
         run(&mut g, 0.05);
-        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, kills_people: false, heavy: false, structure: 0.0, unit: None });
+        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, unit: None, from: None });
         run(&mut g, 0.3);
         assert!(g.specials[0].destroyed && g.civs.len() == 2);
         run(&mut g, 0.4);
@@ -3029,7 +3094,7 @@ mod review_tests {
         begin(&mut g);
         let c = g.cell(p(150.0, 120.0));
         g.index_zombies();
-        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, kills_people: false, heavy: true, structure: 100.0, unit: None });
+        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 100.0, unit: None, from: None });
         g.explode();
         assert_eq!(g.wall_hp[c], 1100.0);
         g.phase = Phase::Planning;

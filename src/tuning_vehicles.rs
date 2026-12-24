@@ -68,4 +68,7 @@ pub(crate) const KNOBS: &[Knob] = &[
     ("Paratrooper damage", 1.00, 0.0, 100.0, |t| Value::Real(&mut t.para_damage)),
     ("Paratrooper range (m)", 10.00, 0.0, 500.0, |t| Value::Real(&mut t.para_range)),
     ("Paratroopers per level", 5.00, 1.0, 200.0, |t| Value::Whole(&mut t.para_officers)),
+    ("Tank shell speed (m/s)", 10.00, 20.0, 1000.0, |t| Value::Real(&mut t.tank_shell_speed)),
+    ("Gunship shell speed (m/s)", 10.00, 20.0, 1000.0, |t| Value::Real(&mut t.gunship_shell_speed)),
+    ("Ship shell speed (m/s)", 10.00, 20.0, 1000.0, |t| Value::Real(&mut t.ship_shell_speed)),
 ];

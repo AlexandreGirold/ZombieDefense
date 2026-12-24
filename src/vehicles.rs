@@ -413,26 +413,34 @@ impl Game {
         let haste = self.rallied(v.pos) * if ship { self.bonus(Ability::CommandPost, v.pos, 0.25, 0.125) } else { 1.0 };
         let (min, max) = (if matches!(k, VKind::Tank | VKind::Battleship) { s.min_range } else { 0.0 }, s.range * reach);
         let rate = (s.rate * haste).max(0.01);
-        // The gunship fires whole salvos at whoever is under its circle.
-        if k == VKind::Gunship {
-            let centre = v.goal;
-            let mut under = Vec::new();
-            self.zombies_near(centre, s.range, |i, _| {
-                under.push(i);
-                true
-            });
-            if under.is_empty() {
+        // Shell weapons: aimed at the thickest crowd, no leading; they land where aimed after the flight.
+        if s.blast > 0.0 {
+            let t = &self.tune;
+            let (speed, salvo, scatter) = match k {
+                VKind::Gunship => (t.gunship_shell_speed, s.ammo, 25.0),
+                VKind::Battleship => (t.ship_shell_speed, 1, 10.0),
+                _ => (t.tank_shell_speed, 1, 0.0),
+            };
+            // The gunship looks under its circle, the others around themselves.
+            let around = if k == VKind::Gunship { v.goal } else { v.pos };
+            let Some(aimed) = self.area_target(around, min, max, f32::INFINITY) else {
                 v.cooldown = 0.5;
                 return;
-            }
-            for n in 0..s.ammo {
-                let at = self.zombies[under[(self.rng.f() * under.len() as f32) as usize % under.len()]].pos;
-                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: 1.0 + 0.1 * n as f32, kills_people: false, heavy: false, structure: 0.0, unit: None });
-            }
+            };
+            v.aim = Some((aimed.y - v.pos.y).atan2(aimed.x - v.pos.x));
             v.cooldown = 1.0 / rate;
+            for n in 0..salvo {
+                let at = p(aimed.x + self.rng.range(-1.0, 1.0) * scatter, aimed.y + self.rng.range(-1.0, 1.0) * scatter);
+                // A salvo leaves one missile after another.
+                let flight = v.pos.dist(at) / speed.max(1.0) + 0.1 * n as f32;
+                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy: false, structure: 0.0, unit: None, from: Some((v.pos, flight)) });
+            }
+            if k != VKind::Gunship {
+                v.ammo -= 1;
+            }
             return;
         }
-        let needs_sight = matches!(k, VKind::Apc | VKind::Tank);
+        let needs_sight = k == VKind::Apc;
         let shots = (((DT - v.cooldown) * rate) as u32).max(1).min(v.ammo);
         v.cooldown += shots as f32 / rate;
         for _ in 0..shots {
@@ -444,20 +452,10 @@ impl Game {
             let z = self.zombies[t];
             v.aim = Some((z.pos.y - v.pos.y).atan2(z.pos.x - v.pos.x));
             v.ammo -= 1;
-            if s.blast > 0.0 {
-                let spread = if ship { 10.0 } else { 0.0 };
-                let at = p(z.pos.x + self.rng.range(-spread, spread), z.pos.y + self.rng.range(-spread, spread));
-                let delay = if ship { 2.0 } else { 0.0 };
-                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay, kills_people: false, heavy: false, structure: 0.0, unit: None });
-                if !ship {
-                    self.fx.push(Fx::Shot(v.pos, at));
-                }
-            } else {
-                // Helicopter guns go through shields.
-                let damage = if k == VKind::Helicopter { s.damage } else { self.vs_shield(&z, s.damage) };
-                self.zombies[t].damage += damage;
-                self.fx.push(Fx::Shot(v.pos, z.pos));
-            }
+            // Helicopter guns go through shields.
+            let damage = if k == VKind::Helicopter { s.damage } else { self.vs_shield(&z, s.damage) };
+            self.zombies[t].damage += damage;
+            self.fx.push(Fx::Shot(v.pos, z.pos));
         }
     }
 
