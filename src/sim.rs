@@ -30,6 +30,41 @@ pub const GATE_UPGRADE: [i32; 3] = [50, 100, 200];
 pub const CORRIDOR_WIDTH: f32 = 150.0;
 pub const MIN_GATE_WALL: f32 = 20.0;
 const OUTBREAK_GAP: f32 = 60.0;
+/// Ground joined to fewer cells than this (27,000 m2), and not on the water, is a yard shut in by buildings.
+const YARD: usize = 3000;
+
+/// Closes the yards: nobody can walk in or out, so whoever is put there (officers, paratroopers,
+/// zombies, people) stays for good.
+fn fill_yards(terrain: &mut [Terrain], w: usize) {
+    let n = terrain.len();
+    let open = |t: Terrain| matches!(t, Terrain::Ground | Terrain::Bridge);
+    let mut seen = vec![false; n];
+    let mut area = Vec::new();
+    for start in 0..n {
+        if seen[start] || !open(terrain[start]) {
+            continue;
+        }
+        seen[start] = true;
+        area.clear();
+        area.push(start);
+        let (mut k, mut shore) = (0, false);
+        while let Some(&c) = area.get(k) {
+            k += 1;
+            let x = c % w;
+            // Four ways are enough: a diagonal step needs both of its sides open.
+            for b in [(x > 0).then(|| c - 1), (x + 1 < w).then(|| c + 1), c.checked_sub(w), (c + w < n).then(|| c + w)].into_iter().flatten() {
+                shore |= terrain[b] == Terrain::Water;
+                if !seen[b] && open(terrain[b]) {
+                    seen[b] = true;
+                    area.push(b);
+                }
+            }
+        }
+        if area.len() < YARD && !shore {
+            area.iter().for_each(|&c| terrain[c] = Terrain::Building);
+        }
+    }
+}
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
 const UNREACHED: u32 = u32::MAX;
 const BUCKET: f32 = 30.0;
@@ -639,6 +674,7 @@ impl Game {
                 bridges.push(Bridge { hp, max_hp: hp, down: false, cells });
             }
         }
+        fill_yards(&mut terrain, gw);
         let mask = |stage: usize| match map.stages.get(stage - 1) {
             Some(poly) => {
                 let mut m = vec![false; n];
