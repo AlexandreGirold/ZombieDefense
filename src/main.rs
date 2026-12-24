@@ -2,6 +2,7 @@ mod map;
 #[cfg(not(target_arch = "wasm32"))]
 mod shots;
 mod sim;
+mod tuning;
 mod ui;
 mod view;
 
@@ -573,6 +574,15 @@ mod app_tests {
         assert!((199..=200).contains(&total), "10 s of frames is 200 steps, got {total}");
         assert_eq!(take_steps(&mut acc, 100.0), MAX_STEPS);
         assert_eq!(take_steps(&mut acc, 0.0), 0, "backlog dropped");
+    }
+
+    #[test]
+    fn start_view_leaves_no_margins() {
+        for center in [p(0.0, 0.0), p(2900.0, 1600.0)] {
+            let cam = Cam::cover(2930.0, 1648.0, (1600.0, 900.0), center);
+            let (a, b) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(1600.0, 900.0)));
+            assert!(a.x > -1.0 && a.y > -1.0 && b.x < 2931.0 && b.y < 1649.0);
+        }
     }
 
     #[test]

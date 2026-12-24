@@ -21,6 +21,9 @@ pub struct Tuning {
     pub swimmer_share: f32,
     pub mutant_hp_multiplier: f32,
     pub shield_block: f32,
+    /// Seconds between mosh pits, 0 turns them off; first stage that has them.
+    pub mosh_interval: f32,
+    pub mosh_from_stage: u32,
     // Economy
     pub cash_multiplier: f32,
     pub skill_points: u32,
@@ -44,6 +47,8 @@ impl Default for Tuning {
             swimmer_share: 0.4,
             mutant_hp_multiplier: 3.0,
             shield_block: 3.0,
+            mosh_interval: 15.0,
+            mosh_from_stage: 2,
             cash_multiplier: 1.0,
             skill_points: 2,
         }

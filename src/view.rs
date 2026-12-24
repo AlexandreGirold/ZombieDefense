@@ -26,10 +26,13 @@ impl Cam {
     }
     /// Fill the map area (no black margins) around `center`, staying on the map.
     pub fn cover(map_w: f32, map_h: f32, screen: (f32, f32), center: P) -> Cam {
-        let tall = screen.1 - BOTTOM - TOP;
-        let zoom = (screen.0 / map_w).max(tall / map_h);
-        let keep = |v: f32, half: f32, len: f32| v.clamp(half.min(len * 0.5), (len - half).max(len * 0.5));
-        Cam { center: p(keep(center.x, screen.0 * 0.5 / zoom, map_w), keep(center.y, tall * 0.5 / zoom, map_h)), zoom, screen }
+        let zoom = (screen.0 / map_w).max(screen.1 / map_h);
+        // `before`/`after`: metres visible either side of the centre (the battle view is the whole window).
+        let keep = |v: f32, before: f32, after: f32, len: f32| if before + after >= len { (len + before - after) * 0.5 } else { v.clamp(before, len - after) };
+        let (mid_x, mid_y) = (screen.0 * 0.5, (TOP + screen.1 - BOTTOM) * 0.5);
+        let x = keep(center.x, mid_x / zoom, (screen.0 - mid_x) / zoom, map_w);
+        let y = keep(center.y, mid_y / zoom, (screen.1 - mid_y) / zoom, map_h);
+        Cam { center: p(x, y), zoom, screen }
     }
     pub fn to_screen(&self, q: P) -> Vec2 {
         let m = self.mid();

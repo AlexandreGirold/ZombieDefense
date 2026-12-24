@@ -126,6 +126,15 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     app.points.clear();
     app.mouse = vec2(0.0, 0.0);
     shot(app, dir, "overview").await?;
+    // Classes view, hovering the special building nearest the zone.
+    app.classes = true;
+    let special = app.game.specials.iter().min_by(|a, b| a.pos.dist(zone).total_cmp(&b.pos.dist(zone))).map(|s| s.pos);
+    if let Some(q) = special {
+        app.mouse = app.cam.to_screen(q);
+    }
+    shot(app, dir, "classes").await?;
+    app.classes = false;
+    app.mouse = vec2(0.0, 0.0);
     app.cam = near;
 
     app.act(Action::Ready);
