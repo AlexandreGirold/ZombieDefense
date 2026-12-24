@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{PARA_ARRIVAL, Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::keys::{Act, TABLE};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
@@ -642,7 +642,13 @@ fn ghost(app: &App) {
             tips.push((card.name().to_string(), INK));
             let radius = card.row().map_or(0.0, |r| g.tune.weapons[r].radius);
             match card {
-                Card::Paratroopers => view::circle(cam, at, 12.0, 2.0, SKYBLUE),
+                Card::Paratroopers => {
+                    let from = app.drag.unwrap_or(at);
+                    view::line(cam, from, at, 2.0, SKYBLUE);
+                    view::circle(cam, from, 8.0, 2.0, SKYBLUE);
+                    view::circle(cam, at, 8.0, 2.0, SKYBLUE);
+                    drag_hint(&mut tips, PARA_ARRIVAL * g.quick());
+                }
                 Card::Cruise => view::danger(cam, at, radius),
                 Card::Cluster | Card::FireBomb => view::danger(cam, at, CLUSTER_RADIUS),
                 Card::Gas => view::circle(cam, at, radius, 2.0, GREEN),
@@ -666,7 +672,7 @@ fn ghost(app: &App) {
                         let d = i as f32 * 35.0;
                         view::danger(cam, p(from.x + ux * d, from.y + uy * d), radius);
                     }
-                    tips.push(("drag to set direction".into(), DIM));
+                    drag_hint(&mut tips, g.tune.weapons[crate::tuning::AIRSTRIKE].reload * g.quick());
                 }
             }
         }
@@ -675,6 +681,12 @@ fn ghost(app: &App) {
     if !tips.is_empty() && !covers(app, app.mouse) {
         tooltip(app.mouse, &tips);
     }
+}
+
+fn drag_hint(tips: &mut Vec<(String, Color)>, seconds: f32) {
+    tips.push(("Use: Click and Drag".into(), INK));
+    tips.push((format!("Arrives in: {seconds:.0} s"), SKYBLUE));
+    tips.push(("RMB: cancel".into(), INK));
 }
 
 fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {

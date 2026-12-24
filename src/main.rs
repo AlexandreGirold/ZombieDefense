@@ -633,7 +633,7 @@ impl App {
                 let r = self.game.refund(at);
                 self.say(r);
             }
-            Tool::Corridor | Tool::Hold | Tool::Card(Card::Airstrike | Card::Demolition) => self.drag = Some(at),
+            Tool::Corridor | Tool::Hold | Tool::Card(Card::Airstrike | Card::Paratroopers | Card::Demolition) => self.drag = Some(at),
             Tool::Card(card) => self.card(card, at, at),
         }
     }
@@ -726,6 +726,11 @@ impl App {
         }
         // Pan, zoom and resize all end here.
         self.cam.clamp(self.game.map.w, self.game.map.h);
+
+        // Right click puts a battle card away.
+        if !shift && is_mouse_button_pressed(MouseButton::Right) && matches!(self.tool, Tool::Card(_)) {
+            (self.tool, self.drag) = (Tool::None, None);
+        }
 
         // Shift + right mouse: aim the sniper nearest to where the press started.
         if shift && is_mouse_button_pressed(MouseButton::Right) {
