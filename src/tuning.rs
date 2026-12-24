@@ -21,6 +21,11 @@ pub struct Tuning {
     /// Separate hordes per square kilometre of stage, and the fewest there can be.
     pub outbreaks_per_km2: f32,
     pub outbreaks_min: u32,
+    /// Area weapons: extra weight for targets near a safe zone, and how much luck decides.
+    pub target_zone_weight: f32,
+    pub target_randomness: f32,
+    /// Metres per second; shells land where they were aimed, so slow ones can miss.
+    pub mortar_shell_speed: f32,
     // Civilians
     pub civ_calm_speed: f32,
     pub civ_panic_speed: f32,
@@ -65,6 +70,9 @@ impl Default for Tuning {
             outbreak_edge_margin: 0.2,
             outbreaks_per_km2: 3.0,
             outbreaks_min: 3,
+            target_zone_weight: 1.0,
+            target_randomness: 0.5,
+            mortar_shell_speed: 80.0,
             civ_calm_speed: 3.0,
             civ_panic_speed: 13.0,
             civ_panic_radius: 40.0,

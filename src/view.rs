@@ -61,7 +61,7 @@ impl Cam {
     }
 }
 
-const WATER: [u8; 4] = [28, 76, 138, 255];
+const WATER: [u8; 4] = [24, 62, 118, 255];
 const GROUND: [u8; 4] = [47, 53, 76, 255];
 const ROAD: [u8; 4] = [66, 74, 101, 255];
 const PARK: [u8; 4] = [38, 76, 64, 255];
@@ -93,6 +93,9 @@ struct Gfx {
 struct Live {
     glow: Texture2D,
     stain: Texture2D,
+    /// Union of gun reach, and the guns it was painted from.
+    range: Texture2D,
+    range_key: Vec<[f32; 4]>,
     /// One pixel per metre, painted once per death.
     bodies: Texture2D,
     /// Per HEAT cell: how recently zombies pressed a wall there (.0) or somebody died (.1).
@@ -117,6 +120,8 @@ impl Live {
         Live {
             glow: blank(size.0, size.1),
             stain: blank(size.0, size.1),
+            range: blank((map.w / RANGE_CELL).ceil() as usize, (map.h / RANGE_CELL).ceil() as usize),
+            range_key: Vec::new(),
             bodies: {
                 let t = blank(map.w.ceil() as usize, map.h.ceil() as usize);
                 t.set_filter(FilterMode::Nearest);
@@ -260,6 +265,17 @@ pub fn raster(g: &Game) -> Texture2D {
         });
     }
 
+    let mut wet: Vec<f32> = g.terrain.iter().map(|&t| matches!(t, Terrain::Water | Terrain::Bridge) as u8 as f32).collect();
+    blur(&mut wet, g.gw, 4);
+    for (i, c) in img.bytes.chunks_exact_mut(4).enumerate() {
+        if c == WATER {
+            let k = ((1.0 - wet[g.cell(p(((i % w) as f32 + 0.5) / s, ((i / w) as f32 + 0.5) / s))]) * 2.2).clamp(0.0, 1.0);
+            for (x, up) in c.iter_mut().zip([26.0, 44.0, 40.0]) {
+                *x += (k * up) as u8;
+            }
+        }
+    }
+
     // Long shadows towards the north-east: walk each diagonal keeping the height of the sun ray.
     let mut tall = vec![0.0f32; w * h];
     for b in &map.buildings {
@@ -362,14 +378,51 @@ pub fn raster(g: &Game) -> Texture2D {
     t
 }
 
-/// Roof colour of a building a unit holds: dark teal, leaning towards the unit's own colour.
-fn unit_tint(kind: Kind) -> [u8; 3] {
-    match kind {
-        Kind::Mortar => [96, 96, 66],
-        Kind::Sniper => [70, 78, 134],
-        Kind::Turret => [96, 134, 142],
-        _ => [24, 104, 108],
+/// Roof colour of a building a unit holds.
+const HELD: [u8; 3] = [24, 104, 108];
+/// The one colour of every gun's range.
+const RANGE: (u8, u8, u8) = (130, 195, 255);
+/// Cell size in metres of the range mask.
+const RANGE_CELL: f32 = 4.0;
+/// Half the sniper's field of fire.
+const CONE: f32 = 15.0 * std::f32::consts::PI / 180.0;
+
+/// (nearest, farthest) reach of a gun; None for traps.
+fn reach(g: &Game, u: &Unit) -> Option<(f32, f32)> {
+    let (area, height) = u.building.map_or((0.0, 0.0), |b| (g.map.buildings[b].area, g.map.buildings[b].height));
+    match u.kind {
+        Kind::Garrison => Some((0.0, garrison_range(area))),
+        Kind::Turret => Some((0.0, 75.0)),
+        Kind::Mortar => Some((160.0, 600.0 + 2.0 * height)),
+        Kind::Sniper => Some((50.0, (400.0 + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][u.level])),
+        _ => None,
     }
+}
+
+/// Paint the union of every gun's reach into one mask, so overlaps never stack. Redone only when a gun changes.
+fn ranges(g: &Game, live: &mut Live) {
+    let guns: Vec<(f32, f32, &Unit)> = g.units.iter().filter(|u| !u.dead).filter_map(|u| reach(g, u).map(|(lo, hi)| (lo, hi, u))).collect();
+    let key: Vec<[f32; 4]> = guns.iter().map(|&(_, hi, u)| [u.pos.x, u.pos.y, hi, u.aim]).collect();
+    if key == live.range_key {
+        return;
+    }
+    live.range_key = key;
+    let (w, h) = (live.range.width() as usize, live.range.height() as usize);
+    let mut bytes = vec![0u8; w * h * 4];
+    for (lo, hi, u) in guns {
+        let cells = |v: f32, len: usize| ((v.max(0.0) / RANGE_CELL) as usize).min(len);
+        for y in cells(u.pos.y - hi, h)..cells(u.pos.y + hi + RANGE_CELL, h) {
+            for x in cells(u.pos.x - hi, w)..cells(u.pos.x + hi + RANGE_CELL, w) {
+                let (dx, dy) = ((x as f32 + 0.5) * RANGE_CELL - u.pos.x, (y as f32 + 0.5) * RANGE_CELL - u.pos.y);
+                let d = (dx * dx + dy * dy).sqrt();
+                let turned = (dy.atan2(dx) - u.aim + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                if d >= lo && d <= hi && (u.kind != Kind::Sniper || turned.abs() <= CONE) {
+                    bytes[(y * w + x) * 4..][..4].copy_from_slice(&[RANGE.0, RANGE.1, RANGE.2, 40]);
+                }
+            }
+        }
+    }
+    live.range.update(&Image { bytes, width: w as u16, height: h as u16 });
 }
 
 fn health_color(left: f32) -> Color {
@@ -514,9 +567,9 @@ pub fn unit_icon(cam: &Cam, kind: Kind, at: P, alpha: f32) {
     }
 }
 
-fn teal_range(cam: &Cam, at: P, radius: f32) {
-    disc(cam, at, radius, Color::new(0.1, 0.85, 0.8, 0.14));
-    circle(cam, at, radius, 1.5, Color::new(0.4, 1.0, 0.95, 0.8));
+fn tinted_range(cam: &Cam, at: P, radius: f32) {
+    disc(cam, at, radius, Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 26));
+    circle(cam, at, radius, 1.5, Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 220));
 }
 
 /// Colour a building's roof.
@@ -664,6 +717,30 @@ fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)]) {
     upload(&live.stain, stain.collect());
 }
 
+/// A building taken (or about to be, `alpha` below 1) by a unit: walls and roof filled, bright outline.
+pub fn held_block(cam: &Cam, g: &Game, building: usize, alpha: f32) {
+    let b = &g.map.buildings[building];
+    let [r, gr, bl] = HELD;
+    let teal = |k: f32| Color::new(r as f32 / 255.0 * k, gr as f32 / 255.0 * k, bl as f32 / 255.0 * k, alpha);
+    // Far out the walls are the strip under the roof, close up they run from the footprint to the lifted roof.
+    let base = if cam.zoom < CLOSE { (b.height * 0.3).clamp(2.0, 12.0) * cam.zoom } else { 0.0 };
+    let ends = |q: P| {
+        let s = cam.to_screen(q);
+        (s + vec2(0.0, base), lift(cam, s, b.height))
+    };
+    let mut walls = Batch::new(None);
+    for (u, v) in Game::edges(&b.poly, true) {
+        let ((a, at), (c, ct)) = (ends(u), ends(v));
+        walls.quad([(a, Vec2::ZERO), (c, Vec2::ZERO), (ct, Vec2::ZERO), (at, Vec2::ZERO)], teal(0.6));
+    }
+    walls.flush();
+    fill_building(cam, g, building, teal(1.0));
+    for (u, v) in Game::edges(&b.poly, true) {
+        let (a, c) = (ends(u).1, ends(v).1);
+        draw_line(a.x, a.y, c.x, c.y, 1.5, Color::new(0.35, 0.95, 0.9, alpha));
+    }
+}
+
 /// The classes view: special buildings in their class colour, brighter once enclosed.
 pub fn classes(cam: &Cam, g: &Game) {
     for s in &g.specials {
@@ -685,8 +762,8 @@ pub fn range(cam: &Cam, g: &Game, u: &Unit) {
     let area = u.building.map_or(0.0, |b| g.map.buildings[b].area);
     let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
     match u.kind {
-        Kind::Garrison => teal_range(cam, u.pos, garrison_range(area)),
-        Kind::Turret => teal_range(cam, u.pos, 75.0),
+        Kind::Garrison => tinted_range(cam, u.pos, garrison_range(area)),
+        Kind::Turret => tinted_range(cam, u.pos, 75.0),
         Kind::Mortar => {
             circle(cam, u.pos, 160.0, 1.0, Color::new(1.0, 0.5, 0.3, 0.7));
             circle(cam, u.pos, 600.0 + 2.0 * height, 1.5, col);
@@ -770,7 +847,7 @@ pub struct Effect {
 pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
     // Special buildings keep their class colour; buildings a unit sits in are dark teal.
     let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
-    let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, unit_tint(u.kind)))).collect();
+    let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
     for s in &g.specials {
         let (r, gr, b) = if s.destroyed { (90, 90, 90) } else { s.ability.color() };
         // Muted, so a whole station does not outshine the battle.
@@ -780,10 +857,11 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     let o = cam.to_screen(p(0.0, 0.0));
     let stretched = |t: &Texture2D, size: Vec2| draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
     // `fill_building` borrows GFX too, so copy the handles out.
-    let Some((dot_tex, soft, add, glow, stain)) = GFX.with(|c| {
+    let Some((dot_tex, soft, add, glow, stain, range_tex)) = GFX.with(|c| {
         let mut slot = c.borrow_mut();
         let gfx = slot.as_mut()?;
         history(g, &mut gfx.live, walls);
+        ranges(g, &mut gfx.live);
         let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
         stretched(if cam.zoom < CLOSE { city } else { &gfx.bare }, size);
         let bodies = &gfx.live.bodies;
@@ -791,23 +869,19 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         if cam.zoom >= CLOSE {
             raised(cam, g, gfx, &tinted);
         }
-        Some((gfx.dot.clone(), gfx.soft.clone(), gfx.add.clone(), gfx.live.glow.clone(), gfx.live.stain.clone()))
+        Some((gfx.dot.clone(), gfx.soft.clone(), gfx.add.clone(), gfx.live.glow.clone(), gfx.live.stain.clone(), gfx.live.range.clone()))
     }) else {
         return;
     };
     if cam.zoom < CLOSE {
         for (&b, &[r, gr, bl]) in &tinted {
-            if g.playable(g.cell(g.map.buildings[b].center)) {
+            if !held.contains(&b) && g.playable(g.cell(g.map.buildings[b].center)) {
                 fill_building(cam, g, b, Color::from_rgba(r, gr, bl, 240));
             }
         }
     }
     for &b in &held {
-        let building = &g.map.buildings[b];
-        for (a, z) in Game::edges(&building.poly, true) {
-            let (a, z) = (lift(cam, cam.to_screen(a), building.height), lift(cam, cam.to_screen(z), building.height));
-            draw_line(a.x, a.y, z.x, z.y, 1.5, Color::new(0.35, 0.95, 0.9, 0.9));
-        }
+        held_block(cam, g, b, 1.0);
     }
 
     // The grid is a whole number of cells, a little larger than the map.
@@ -824,14 +898,21 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         }
     }
     fill.flush();
+    stretched(&range_tex, vec2(range_tex.width(), range_tex.height()) * RANGE_CELL * cam.zoom);
+    let thin = Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 90);
     for u in g.units.iter().filter(|u| !u.dead) {
-        let range = match (u.kind, u.building) {
-            (Kind::Garrison, Some(b)) => garrison_range(g.map.buildings[b].area),
-            (Kind::Turret, _) => 75.0,
-            _ => continue,
-        };
-        disc(cam, u.pos, range, Color::new(0.15, 0.85, 0.9, 0.045));
-        circle(cam, u.pos, range, 1.0, Color::new(0.45, 0.95, 1.0, 0.25));
+        let Some((lo, hi)) = reach(g, u) else { continue };
+        if u.kind == Kind::Sniper {
+            for side in [-CONE, CONE] {
+                let at = |d: f32| p(u.pos.x + (u.aim + side).cos() * d, u.pos.y + (u.aim + side).sin() * d);
+                line(cam, at(lo), at(hi), 1.0, thin);
+            }
+            continue;
+        }
+        circle(cam, u.pos, hi, 1.0, thin);
+        if lo > 0.0 {
+            circle(cam, u.pos, lo, 1.0, thin);
+        }
     }
     for o in &g.goals {
         goal(cam, o.order, o.from, o.to, o.radius);
@@ -842,9 +923,9 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     // Fainter close up, where the dots speak for themselves.
     draw_texture_ex(&glow, o.x, o.y, Color::new(1.0, 1.0, 1.0, (2.5 / cam.zoom).clamp(0.4, 1.0)), DrawTextureParams { dest_size: Some(heat_size), ..Default::default() });
     let mut light = Batch::new(Some(&soft));
-    let wide = (15.0 * cam.zoom).clamp(22.0, 56.0);
+    let wide = (17.0 * cam.zoom).clamp(28.0, 60.0);
     for z in &g.zones {
-        let outer = if z.breached { Color::new(0.8, 0.1, 0.25, 0.4) } else { Color::new(0.05, 0.35, 1.0, 0.75) };
+        let outer = if z.breached { Color::new(0.8, 0.1, 0.25, 0.4) } else { Color::new(0.05, 0.35, 1.0, 0.95) };
         for (a, b) in Game::edges(&z.poly, z.closed) {
             let (a, b) = (cam.to_screen(a), cam.to_screen(b));
             light.line(a, b, wide, outer);
@@ -921,7 +1002,10 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     for u in g.units.iter().filter(|u| !u.dead) {
         let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
         let top = lift(cam, cam.to_screen(u.pos), height);
-        unit_icon(cam, u.kind, cam.to_world(top), 1.0);
+        // A unit on a building is shown by the building itself; traps keep their mark.
+        if u.building.is_none() {
+            unit_icon(cam, u.kind, u.pos, 1.0);
+        }
         if cam.zoom >= CLOSE && u.kind.on_roof() && u.kind != Kind::Turret {
             // A green pip while the zone supplies it, else the reloads left.
             let at = top + vec2(unit_size(cam) * 0.5, -unit_size(cam) * 0.5);
@@ -1003,7 +1087,7 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     for b in &g.blasts {
         danger(cam, b.at, b.radius);
         // Mortar shell in flight. The blast does not say who fired, so it leaves the nearest mortar.
-        if b.delay > 0.0 && !b.kills_people && !b.heavy {
+        if b.delay > 0.0 && !b.heavy {
             let mortar = g.units.iter().filter(|u| u.kind == Kind::Mortar && !u.dead).min_by(|x, y| x.pos.dist(b.at).total_cmp(&y.pos.dist(b.at)));
             if let Some(u) = mortar {
                 let t = (1.0 - b.delay / 1.5).clamp(0.0, 1.0);

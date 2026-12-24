@@ -46,6 +46,9 @@ const KNOBS: &[Knob] = &[
     ("Outbreak distance from edge", 0.05, 0.0, 0.4, |t| Value::Real(&mut t.outbreak_edge_margin)),
     ("Hordes per km2", 0.5, 0.5, 40.0, |t| Value::Real(&mut t.outbreaks_per_km2)),
     ("Fewest hordes", 1.0, 1.0, 40.0, |t| Value::Whole(&mut t.outbreaks_min)),
+    ("Artillery favours zones", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.target_zone_weight)),
+    ("Artillery randomness", 0.1, 0.0, 3.0, |t| Value::Real(&mut t.target_randomness)),
+    ("Mortar shell speed (m/s)", 10.0, 20.0, 500.0, |t| Value::Real(&mut t.mortar_shell_speed)),
     ("Zombies per outbreak", 5.0, 1.0, 500.0, |t| Value::Whole(&mut t.outbreak_size)),
     ("Civilian walk speed", 1.0, 0.0, 30.0, |t| Value::Real(&mut t.civ_calm_speed)),
     ("Civilian panic speed", 1.0, 0.0, 40.0, |t| Value::Real(&mut t.civ_panic_speed)),
@@ -417,7 +420,10 @@ fn ghost(app: &App) {
                 let ghost = Unit { kind, pos, building, level: 0, base: 0, paid: 0, aim: aim_at(g, pos), ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
                 range_of(app, &ghost);
             }
-            view::unit_icon(cam, kind, pos, if q.is_ok() { 0.8 } else { 0.35 });
+            match building {
+                Some(b) => view::held_block(cam, g, b, if q.is_ok() { 0.8 } else { 0.4 }),
+                None => view::unit_icon(cam, kind, pos, if q.is_ok() { 0.8 } else { 0.35 }),
+            }
             tips.push((kind.name().to_string(), INK));
             tips.push(price(q));
             if let (Kind::Garrison, Some(b)) = (kind, building) {
@@ -520,7 +526,8 @@ fn ghost(app: &App) {
 
 fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
     let g = &app.game;
-    if let Some(u) = g.unit_near(at).map(|i| &g.units[i]) {
+    let on_building = || g.building_under(at).and_then(|b| g.units.iter().position(|u| !u.dead && u.building == Some(b)));
+    if let Some(u) = g.unit_near(at).or_else(on_building).map(|i| &g.units[i]) {
         range_of(app, u);
         tips.push((format!("{} level {}", u.kind.name(), u.level + 1), INK));
         if u.kind.on_roof() {
