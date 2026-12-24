@@ -1,5 +1,8 @@
 mod map;
 #[cfg(not(target_arch = "wasm32"))]
+mod model_shots;
+mod models;
+#[cfg(not(target_arch = "wasm32"))]
 mod shots;
 mod sim;
 mod tuning;
@@ -584,17 +587,18 @@ fn load_map(arg: &str) -> Result<(Map, bool), String> {
     Map::parse(&text).map(|m| (m, custom)).map_err(|e| format!("cannot load map '{arg}': {e}"))
 }
 
-fn parse_args() -> Result<((Map, bool), Option<String>), String> {
+fn parse_args() -> Result<((Map, bool), Option<String>, Option<String>), String> {
     let mut args = std::env::args().skip(1);
-    let (mut map, mut shots) = ("paris".to_string(), None);
+    let (mut map, mut shots, mut models) = ("paris".to_string(), None, None);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--map" => map = args.next().ok_or("--map needs a name or a path")?,
             "--shots" => shots = Some(args.next().ok_or("--shots needs a directory")?),
-            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|FILE, --shots DIR)")),
+            "--models" => models = Some(args.next().ok_or("--models needs a directory")?),
+            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|FILE, --shots DIR, --models DIR)")),
         }
     }
-    Ok((load_map(&map)?, shots))
+    Ok((load_map(&map)?, shots, models))
 }
 
 fn fail() {
@@ -603,7 +607,7 @@ fn fail() {
 }
 
 fn main() {
-    let ((map, custom), shots) = match parse_args() {
+    let ((map, custom), shots, models) = match parse_args() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("zombiedefense: {e}");
@@ -611,7 +615,7 @@ fn main() {
         }
     };
     let mut window = macroquad::miniquad::conf::Conf { window_title: "Last Block".into(), window_width: 1600, window_height: 900, ..Default::default() };
-    if shots.is_some() {
+    if shots.is_some() || models.is_some() {
         window.platform.swap_interval = Some(0);
     }
     // Bigger batches: thousands of dots in a handful of draw calls.
@@ -626,8 +630,16 @@ fn main() {
             }
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = models {
+            if let Err(e) = model_shots::run(&mut app, &dir).await {
+                eprintln!("zombiedefense: {e}");
+                fail();
+            }
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
-        let _ = shots;
+        let _ = (shots, models);
         loop {
             let dt = get_frame_time().min(0.1);
             app.input(dt);
