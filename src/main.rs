@@ -610,7 +610,7 @@ fn main() {
             return fail();
         }
     };
-    let mut window = macroquad::miniquad::conf::Conf { window_title: "Zombie Defense".into(), window_width: 1600, window_height: 900, ..Default::default() };
+    let mut window = macroquad::miniquad::conf::Conf { window_title: "Last Block".into(), window_width: 1600, window_height: 900, ..Default::default() };
     if shots.is_some() {
         window.platform.swap_interval = Some(0);
     }

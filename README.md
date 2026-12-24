@@ -1,4 +1,4 @@
-# Zombie Defense
+# Last Block
 
 A top-down horde-defense strategy game on real city maps, written in Rust with [macroquad](https://macroquad.rs/) 0.4. You defend civilians against a growing zombie horde; the streets, parks and rivers come from OpenStreetMap data. Work in progress. The full design brief is `docs/SPEC.md`.
 

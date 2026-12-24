@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, P};
-use crate::sim::{badge, garrison_range, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST, MAX_COVERAGE};
+use crate::sim::{stage_badge, garrison_range, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
 use crate::{Action, App, Tool};
@@ -52,6 +52,7 @@ const KNOBS: &[Knob] = &[
     ("Mutant HP multiplier", 0.5, 0.5, 20.0, |t| Value::Real(&mut t.mutant_hp_multiplier)),
     ("Shield blocks damage", 1.0, 0.0, 50.0, |t| Value::Real(&mut t.shield_block)),
     ("Mosh pit every (s, 0 off)", 5.0, 0.0, 300.0, |t| Value::Real(&mut t.mosh_interval)),
+    ("Wall warning at health", 0.05, 0.05, 0.9, |t| Value::Real(&mut t.wall_warning)),
     ("Mosh pits from stage", 1.0, 1.0, 20.0, |t| Value::Whole(&mut t.mosh_from_stage)),
     ("Cash multiplier", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.cash_multiplier)),
     ("Skill points", 1.0, 0.0, 99.0, |t| Value::Whole(&mut t.skill_points)),
@@ -292,8 +293,8 @@ fn ghost(app: &App) {
                 }
                 if closed {
                     let cov = (g.coverage() + land / g.walkable_land.max(1.0)) * 100.0;
-                    let col = if cov > MAX_COVERAGE * 100.0 { RED } else { INK };
-                    tips.push((format!("coverage {cov:.1}% of {:.0}%", MAX_COVERAGE * 100.0), col));
+                    let col = if cov > g.max_coverage() * 100.0 { RED } else { INK };
+                    tips.push((format!("coverage {cov:.1}% of {:.0}%", g.max_coverage() * 100.0), col));
                 } else {
                     tips.push((format!("length {length:.0} m"), INK));
                 }
@@ -403,7 +404,7 @@ pub fn draw(app: &App) {
 
     let top = top_center(w);
     panel(top);
-    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, MAX_COVERAGE * 100.0);
+    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, g.max_coverage() * 100.0);
     centered(&cov, w * 0.5, 20.0, 20.0, INK);
     let zones = g.zone_count();
     let (safe, color) = if g.phase != Phase::Planning {
@@ -472,7 +473,7 @@ pub fn draw(app: &App) {
         panel(Rect::new(x - 260.0, h * 0.5 - 170.0, 520.0, 320.0));
         let (title, col) = if g.phase == Phase::Won { ("CITY SAVED", GREEN) } else { ("CITY LOST", RED) };
         centered(title, x, h * 0.5 - 110.0, 64.0, col);
-        centered(&format!("Score {:.1}%   Badge: {}", g.saved_percent(), badge(g.saved_percent())), x, h * 0.5 - 50.0, 32.0, INK);
+        centered(&format!("Score {:.1}%   Badge: {}", g.saved_percent(), stage_badge(g.saved_percent(), g.stage as usize)), x, h * 0.5 - 50.0, 32.0, INK);
         centered(&format!("{} civilians left, {} zombies killed, {}:{:02}", g.civs.len(), g.kills, g.time as u32 / 60, g.time as u32 % 60), x, h * 0.5 - 5.0, 20.0, DIM);
     }
 

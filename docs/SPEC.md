@@ -1,5 +1,7 @@
 # Zombie Defense: full brief
 
+> **Owner decision (2026-12-24):** a red circle marks a breached stretch of wall, and any gate or wall section at 25% health or less (a tuning value), one circle per damaged stretch.
+>
 > **Owner decision (2026-12-24):** no co-op for now. Do not build or prepare for the 4-player co-op in Part 10.
 
 make it run on linux (mint) for now 

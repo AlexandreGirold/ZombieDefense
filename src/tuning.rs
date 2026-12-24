@@ -24,6 +24,8 @@ pub struct Tuning {
     /// Seconds between mosh pits, 0 turns them off; first stage that has them.
     pub mosh_interval: f32,
     pub mosh_from_stage: u32,
+    /// A gate or wall at or below this share of its health is flagged with a red circle.
+    pub wall_warning: f32,
     // Economy
     pub cash_multiplier: f32,
     pub skill_points: u32,
@@ -49,6 +51,7 @@ impl Default for Tuning {
             shield_block: 3.0,
             mosh_interval: 15.0,
             mosh_from_stage: 2,
+            wall_warning: 0.25,
             cash_multiplier: 1.0,
             skill_points: 2,
         }

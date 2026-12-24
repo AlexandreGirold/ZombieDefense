@@ -254,6 +254,8 @@ pub struct Game {
     pub inside: Vec<u16>,
     spikes: Vec<bool>,
     pub zones: Vec<Zone>,
+    /// Wall and gate cells that have been chewed or blown through.
+    pub breaches: Vec<P>,
     pub gates: Vec<P>,
     pub goals: Vec<Goal>,
     pub units: Vec<Unit>,
@@ -501,6 +503,7 @@ impl Game {
             inside: vec![0; n],
             spikes: vec![false; n],
             zones: Vec::new(),
+            breaches: Vec::new(),
             gates: Vec::new(),
             goals: Vec::new(),
             units: Vec::new(),
@@ -699,6 +702,20 @@ impl Game {
         let x = ((q.x / CELL) as isize).clamp(0, self.gw as isize - 1) as usize;
         let y = ((q.y / CELL) as isize).clamp(0, self.gh as isize - 1) as usize;
         y * self.gw + x
+    }
+
+    /// One point per damaged stretch: breaches, and walls or gates low on health.
+    pub fn alerts(&self) -> Vec<P> {
+        let low = (0..self.wall_hp.len())
+            .filter(|&c| self.wall_hp[c] > 0.0 && self.wall_hp[c] <= self.tune.wall_warning * WALL_HP[self.zones[self.wall_zone[c] as usize].level])
+            .map(|c| self.center(c));
+        let mut out: Vec<P> = Vec::new();
+        for q in self.breaches.iter().copied().chain(low) {
+            if out.iter().all(|o| o.dist(q) > 15.0) {
+                out.push(q);
+            }
+        }
+        out
     }
 
     /// Keeps a point on the map.
@@ -973,6 +990,7 @@ impl Game {
     }
 
     fn rebuild_walls(&mut self) {
+        self.breaches.clear();
         self.wall_hp.fill(0.0);
         self.wall_zone.fill(0);
         self.wall_zone2.fill(0);
@@ -1920,6 +1938,8 @@ impl Game {
     }
 
     fn breach(&mut self, c: usize) {
+        let at = self.center(c);
+        self.breaches.push(at);
         self.wall_hp[c] = 0.0;
         self.gate[c] = false;
         for z in [self.wall_zone[c], self.wall_zone2[c]] {
@@ -2405,6 +2425,18 @@ mod tests {
             let c = g.cell(g.civs[0].pos);
             assert!(g.inside[c] > 0 && !g.gate[c], "gate {gate:?}");
         }
+    }
+
+    #[test]
+    fn one_alert_per_damaged_stretch() {
+        let mut g = Game::new(test_map(), 0, 1);
+        g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
+        assert!(g.alerts().is_empty());
+        let wall: Vec<usize> = (0..g.wall_hp.len()).filter(|&c| g.wall_hp[c] > 0.0).take(3).collect();
+        for &c in &wall {
+            g.wall_hp[c] *= 0.2;
+        }
+        assert_eq!(g.alerts().len(), 1);
     }
 
     #[test]
