@@ -47,6 +47,11 @@ const KNOBS: &[Knob] = &[
     ("Civilian walk speed", 1.0, 0.0, 30.0, |t| Value::Real(&mut t.civ_calm_speed)),
     ("Civilian panic speed", 1.0, 0.0, 40.0, |t| Value::Real(&mut t.civ_panic_speed)),
     ("Civilian panic radius (m)", 5.0, 0.0, 200.0, |t| Value::Real(&mut t.civ_panic_radius)),
+    ("Civilian reaction (s)", 0.1, 0.0, 5.0, |t| Value::Real(&mut t.civ_reaction)),
+    ("Zombie sight (m)", 5.0, 0.0, 200.0, |t| Value::Real(&mut t.zombie_sight)),
+    ("Zombie wander", 0.05, 0.0, 2.0, |t| Value::Real(&mut t.zombie_wander)),
+    ("Gate detour cost (m)", 10.0, 0.0, 1000.0, |t| Value::Real(&mut t.zombie_gate_cost)),
+    ("Wall detour cost (m)", 10.0, 0.0, 1000.0, |t| Value::Real(&mut t.zombie_wall_cost)),
     ("Explosive mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.explosive_share)),
     ("Shielded mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.shielded_share)),
     ("Swimmer mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.swimmer_share)),
@@ -70,8 +75,13 @@ pub fn turn(t: &mut Tuning, knob: usize, dir: i32) {
     }
 }
 
+/// Rows close up on small screens so the bottom buttons stay in view.
+fn row_height() -> f32 {
+    ((screen_height() - 110.0) / KNOBS.len() as f32).clamp(16.0, 27.0)
+}
+
 fn panel_rect() -> Rect {
-    let h = KNOBS.len() as f32 * 27.0 + 110.0;
+    let h = KNOBS.len() as f32 * row_height() + 110.0;
     Rect::new((screen_width() - 520.0) * 0.5, ((screen_height() - h) * 0.5).max(0.0), 520.0, h)
 }
 
@@ -79,9 +89,9 @@ fn panel_buttons() -> Vec<Button> {
     let r = panel_rect();
     let mut out = Vec::new();
     for i in 0..KNOBS.len() {
-        let y = r.y + 56.0 + i as f32 * 27.0;
-        out.push(button(r.x + 372.0, y, 32.0, 24.0, " -", "", Action::Turn(i, -1), false));
-        out.push(button(r.x + 472.0, y, 32.0, 24.0, " +", "", Action::Turn(i, 1), false));
+        let y = r.y + 56.0 + i as f32 * row_height();
+        out.push(button(r.x + 372.0, y, 32.0, row_height() - 3.0, " -", "", Action::Turn(i, -1), false));
+        out.push(button(r.x + 472.0, y, 32.0, row_height() - 3.0, " +", "", Action::Turn(i, 1), false));
     }
     let y = r.y + r.h - 44.0;
     out.push(button(r.x + 16.0, y, 236.0, 32.0, "Reset to defaults", "", Action::ResetTuning, false));
@@ -97,7 +107,7 @@ fn control_panel(app: &App) {
     text("CONTROL PANEL - game is paused", r.x + 16.0, r.y + 32.0, 24.0, INK);
     let mut t = app.game.tune.clone();
     for (i, (label, _, _, _, get)) in KNOBS.iter().enumerate() {
-        let y = r.y + 74.0 + i as f32 * 27.0;
+        let y = r.y + 74.0 + i as f32 * row_height();
         text(label, r.x + 16.0, y, 18.0, INK);
         let value = match get(&mut t) {
             Value::Real(v) => format!("{}", *v),

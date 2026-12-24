@@ -1,12 +1,9 @@
 //! Game rules and simulation. No graphics here, so it can be tested and benchmarked headless.
 //!
-//! Path finding: zombies do not search on their own. One breadth-first "flow field" from every
-//! target is rebuilt twice a second and each zombie just steps downhill, so the cost depends on
-//! the map size and not on the size of the horde.
+//! Path finding lives in nav.rs: a shared field towards people far away, eyes and ears up close.
 
 use crate::map::{area, fill_line, fill_poly, p, point_in, Ability, Map, Terrain, CELL, P};
 use crate::tuning::Tuning;
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// Mosh pit pull radius in metres, countdown in seconds, and how many it can trap.
@@ -136,6 +133,10 @@ pub struct Zombie {
     pub pos: P,
     speed: f32,
     off: P,
+    /// Heading, and who it is after while `lock` seconds last.
+    dir: P,
+    prey: P,
+    lock: f32,
     pub damage: f32,
     pub stun: f32,
     /// A swimmer or pit already moved it this step.
@@ -146,6 +147,8 @@ pub struct Zombie {
 pub struct Civ {
     pub pos: P,
     off: P,
+    /// Where they are running.
+    dir: P,
     pub panic: f32,
 }
 
@@ -285,18 +288,17 @@ pub struct Game {
     attacked: Vec<usize>,
     to_attack: Vec<u32>,
     prey: Vec<u32>,
-    to_wall: Vec<u32>,
-    threat: Vec<u32>,
+    senses: nav::Senses,
+    sweep: nav::Sweep,
+    pub tune: Tuning,
     to_gate: Vec<u32>,
     zombies_at: Vec<u8>,
     bucket_start: Vec<u32>,
     bucket_items: Vec<u32>,
-    queue: VecDeque<u32>,
     stalled: f32,
     last_infection: f32,
     /// The last stragglers are dropping dead.
     pub dying_out: bool,
-    pub tune: Tuning,
     /// 1-based, see `stage_count`.
     pub stage: usize,
     pub pits: Vec<Pit>,
@@ -533,13 +535,12 @@ impl Game {
             attacked: Vec::new(),
             to_attack: vec![UNREACHED; n],
             prey: vec![UNREACHED; n],
-            to_wall: vec![UNREACHED; n],
-            threat: vec![UNREACHED; n],
+            senses: Default::default(),
+            sweep: Default::default(),
             to_gate: vec![UNREACHED; n],
             zombies_at: vec![0; n],
             bucket_start: Vec::new(),
             bucket_items: Vec::new(),
-            queue: VecDeque::new(),
             stalled: 0.0,
             last_infection: 0.0,
             dying_out: false,
@@ -786,33 +787,6 @@ impl Game {
         }
     }
 
-    /// Multi-source BFS. `pass(from, to)` is evaluated walking away from the sources.
-    fn flood(&mut self, field: &mut [u32], sources: impl Iterator<Item = usize>, limit: u32, pass: impl Fn(&Game, usize, usize) -> bool) {
-        field.fill(UNREACHED);
-        let mut q = std::mem::take(&mut self.queue);
-        q.clear();
-        for s in sources {
-            if field[s] != 0 {
-                field[s] = 0;
-                q.push_back(s as u32);
-            }
-        }
-        while let Some(c) = q.pop_front() {
-            let c = c as usize;
-            let next = field[c] + 1;
-            if next > limit {
-                continue;
-            }
-            self.neighbors(c, |a, b| pass(self, a, b), |n| {
-                if field[n] == UNREACHED {
-                    field[n] = next;
-                    q.push_back(n as u32);
-                }
-            });
-        }
-        self.queue = q;
-    }
-
     // ---------------------------------------------------------------- setup
 
     fn populate(&mut self, count: usize) {
@@ -861,7 +835,7 @@ impl Game {
             let c = self.cell(q);
             let pos = if reachable.contains(&c) { q } else { c0 };
             let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
-            self.civs.push(Civ { pos, off, panic: 0.0 });
+            self.civs.push(Civ { pos, off, dir: p(0.0, 0.0), panic: 0.0 });
         }
         // Outbreaks: three crowded spots far from each other.
         let mut picks: Vec<P> = vec![self.center(clusters[0])];
@@ -1106,7 +1080,7 @@ impl Game {
         self.update_specials();
         // Broadcast calls people from much further than they would walk on their own.
         let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
-        let reach = if broadcast { UNREACHED - 1 } else { (150.0 / CELL) as u32 };
+        let reach = if broadcast { UNREACHED - 1 } else { steps(500.0) };
         let mut field = std::mem::take(&mut self.to_gate);
         let sources: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0 && self.zones[self.wall_zone[c] as usize].closed).collect();
         // Walking away from the gate, i.e. towards the outside: the reverse of an entering step.
@@ -1408,7 +1382,7 @@ impl Game {
         let roll = self.rng.f();
         let speed = self.speed_for(roll);
         let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
-        self.zombies.push(Zombie { kind: Mutant::Plain, roll, pos, speed, off, damage: 0.0, stun: 0.0, moved: false });
+        self.zombies.push(Zombie { kind: Mutant::Plain, roll, pos, speed, off, dir: p(0.0, 0.0), prey: pos, lock: 0.0, damage: 0.0, stun: 0.0, moved: false });
     }
 
     fn speed_for(&self, roll: f32) -> f32 {
@@ -1506,12 +1480,12 @@ impl Game {
         }
         self.time += DT;
         self.tick += 1;
-        if self.tick % 10 == 1 {
-            self.update_prey();
-        }
+        self.sweep_fields();
         if self.tick % 10 == 6 {
-            self.update_threat();
             self.update_zones();
+        }
+        if self.tick % 5 == 1 {
+            self.index_people();
         }
         let speeds = (self.tune.zombie_speed_min, self.tune.zombie_speed_max);
         if speeds != self.speeds {
@@ -1544,25 +1518,6 @@ impl Game {
         self.kills += (before - self.zombies.len()) as u32;
         self.officers.retain(|o| !o.dead);
         self.check_end();
-    }
-
-    fn update_prey(&mut self) {
-        let mut prey = std::mem::take(&mut self.prey);
-        let sources: Vec<usize> = self.civs.iter().map(|c| self.cell(c.pos)).chain(self.officers.iter().map(|o| self.cell(o.pos))).filter(|&c| self.walkable(c)).collect();
-        self.flood(&mut prey, sources.into_iter(), UNREACHED - 1, |g, _, b| g.walkable(b));
-        self.prey = prey;
-        // Whoever cannot reach a person heads for the nearest wall.
-        let mut wall = std::mem::take(&mut self.to_wall);
-        let sources: Vec<usize> = (0..self.wall_hp.len()).filter(|&c| self.wall_hp[c] > 0.0).collect();
-        self.flood(&mut wall, sources.into_iter(), UNREACHED - 1, |g, _, b| g.walkable(b));
-        self.to_wall = wall;
-    }
-
-    fn update_threat(&mut self) {
-        let mut threat = std::mem::take(&mut self.threat);
-        let sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).collect();
-        self.flood(&mut threat, sources.into_iter(), (self.tune.civ_panic_radius.max(90.0) / CELL) as u32, |g, _, b| g.walkable(b));
-        self.threat = threat;
     }
 
     fn update_zones(&mut self) {
@@ -1656,17 +1611,22 @@ impl Game {
 
     fn move_civs(&mut self) {
         let mut civs = std::mem::take(&mut self.civs);
-        for civ in &mut civs {
+        for (i, civ) in civs.iter_mut().enumerate() {
+            let i = i as u64;
             let c = self.cell(civ.pos);
             let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
-            if self.threat[c] <= (self.tune.civ_panic_radius / CELL) as u32 {
-                civ.panic = 4.0;
+            // Looking around is staggered: each one checks every fourth step.
+            if (self.tick + i) % 4 == 0 && self.scare(civ.pos).is_some() {
+                // A moment of shock the first time (panic above 4 means not moving yet).
+                let shock = if civ.panic == 0.0 { civ.off.x.abs() * self.tune.civ_reaction } else { 0.0 };
+                civ.panic = civ.panic.max(4.0 + shock);
             }
             civ.panic = (civ.panic - DT).max(0.0);
             let panicked = civ.panic > 0.0;
             let step = |a: usize, b: usize| self.civ_step(a, b);
             let mut target = None;
-            let mut speed = if panicked { self.tune.civ_panic_speed } else { self.tune.civ_calm_speed };
+            // Some are quicker than others: with the default speeds about one in eight can outrun a slow zombie.
+            let mut speed = if panicked { self.tune.civ_panic_speed * (0.85 + 0.26 * civ.off.y.abs()) } else { self.tune.civ_calm_speed };
             if self.gate[c] {
                 // In the gateway: finish coming in.
                 self.neighbors(c, step, |n| {
@@ -1677,13 +1637,27 @@ impl Game {
             } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
                 target = self.downhill(c, &self.to_gate, false, step);
                 speed = 23.4;
-            } else if !sheltered && self.to_gate[c] != UNREACHED && (panicked && self.to_gate[c] <= (150.0 / CELL) as u32 || self.to_gate[c] <= (60.0 / CELL) as u32) {
+            } else if !sheltered && self.to_gate[c] != UNREACHED && (panicked || self.to_gate[c] <= steps(60.0)) {
                 let next = self.downhill(c, &self.to_gate, false, step);
                 // Do not run towards the zombies to reach a gate.
-                target = next.filter(|&n| !panicked || self.threat[n].saturating_add(1) >= self.threat[c]);
+                let threat = if panicked && next.is_some() { self.scare(civ.pos) } else { None };
+                target = next.filter(|&n| {
+                    threat.map_or(true, |z| {
+                        let q = self.center(n);
+                        (q.x - civ.pos.x) * (z.x - civ.pos.x) + (q.y - civ.pos.y) * (z.y - civ.pos.y) <= 0.0
+                    })
+                });
             }
             if target.is_none() && panicked {
-                target = self.downhill(c, &self.threat, true, |a, b| self.walkable(b) && a != b);
+                if civ.panic <= 4.0 {
+                    self.flee(civ, i, speed);
+                }
+                continue;
+            }
+            let held = |g: &Goal| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius;
+            if target.is_none() && !panicked && !self.goals.iter().any(held) {
+                self.wander(civ, i, speed * 0.5);
+                continue;
             }
             if target.is_none() && !panicked {
                 // Orders only apply to calm people; corridors beat holds.
@@ -1715,7 +1689,8 @@ impl Game {
         let mut zombies = std::mem::take(&mut self.zombies);
         let mut broke = false;
         let mut biters = std::collections::HashMap::<usize, u8>::new();
-        for z in &mut zombies {
+        for (i, z) in zombies.iter_mut().enumerate() {
+            let seed = i as u64;
             if std::mem::take(&mut z.moved) {
                 continue;
             }
@@ -1723,31 +1698,14 @@ impl Game {
                 z.stun -= DT;
                 continue;
             }
+            if (self.tick + seed) % 10 == 0 {
+                self.sense(z, seed);
+            }
             let c = self.cell(z.pos);
-            let pass = |_: usize, b: usize| self.walkable(b);
             let speed = if self.spikes[c] { z.speed * 0.4 } else { z.speed };
-            let hunting = self.prey[c] != UNREACHED;
-            if !hunting && self.to_wall[c] == 1 {
-                let mut wall = None;
-                let (w, x) = (self.gw, c % self.gw);
-                let (l, r) = (x > 0, x + 1 < w);
-                let around = [
-                    l.then(|| c - 1),
-                    r.then_some(c + 1),
-                    c.checked_sub(w),
-                    Some(c + w),
-                    c.checked_sub(w + 1).filter(|_| l),
-                    c.checked_sub(w - 1).filter(|_| r),
-                    l.then(|| c + w - 1),
-                    r.then_some(c + w + 1),
-                ];
-                for n in around.into_iter().flatten() {
-                    if n < self.wall_hp.len() && self.wall_hp[n] > 0.0 {
-                        wall = Some(n);
-                        break;
-                    }
-                }
-                if let Some(n) = wall {
+            // A standing wall or gate on the shortest way to the closest person gets chewed.
+            if z.lock <= 0.0 {
+                if let Some(n) = self.in_the_way(c, &self.prey, |b| self.open_terrain(b)) {
                     let count = biters.entry(n).or_insert(0);
                     if *count < 4 {
                         *count += 1;
@@ -1756,20 +1714,14 @@ impl Game {
                             self.breach(n);
                             broke = true;
                         }
-                        continue;
                     }
+                    // Those who cannot get a bite in wait their turn.
+                    continue;
                 }
             }
-            // Nothing to reach: shamble slowly instead of sprinting off.
-            let speed = if hunting || self.to_wall[c] != UNREACHED { speed } else { speed * 0.1 };
-            let field = if hunting { &self.prey } else { &self.to_wall };
-            let target = match self.downhill(c, field, false, pass) {
-                Some(n) => self.center(n),
-                None if hunting => self.center(c),
-                None => p(z.pos.x + z.off.x * 20.0, z.pos.y + z.off.y * 20.0),
-            };
-            let target = p(target.x + z.off.x, target.y + z.off.y);
-            z.pos = self.advance(z.pos, target, speed * DT, pass);
+            // Nobody to reach: shamble slowly instead of sprinting off.
+            let speed = if self.prey[c] != UNREACHED { speed } else { speed * 0.1 };
+            self.lurch(z, seed, &self.prey, speed);
         }
         self.zombies = zombies;
         self.attacked = biters.into_keys().collect();
@@ -1855,7 +1807,12 @@ impl Game {
     }
 
     fn swim_pass(&self, c: usize) -> bool {
-        self.walkable(c) || self.play[c] && self.terrain[c] == Terrain::Water && self.wall_hp[c] <= 0.0
+        self.swim_open(c) && self.wall_hp[c] <= 0.0
+    }
+
+    /// Land or water, whether or not a wall stands there.
+    fn swim_open(&self, c: usize) -> bool {
+        self.open_terrain(c) || self.play[c] && self.terrain[c] == Terrain::Water
     }
 
     fn update_swim(&mut self) {
@@ -1864,21 +1821,8 @@ impl Game {
         }
         let mut swim = std::mem::take(&mut self.swim);
         let sources: Vec<usize> = self.civs.iter().map(|c| self.cell(c.pos)).chain(self.officers.iter().map(|o| self.cell(o.pos))).filter(|&c| self.walkable(c)).collect();
-        self.flood(&mut swim, sources.into_iter(), UNREACHED - 1, |g, _, b| g.swim_pass(b));
-        // Everyone walled in: swim for the walls instead.
-        if !self.zombies.iter().any(|z| z.kind == Mutant::Swimmer && swim[self.cell(z.pos)] != UNREACHED) {
-            let walls: Vec<usize> = (0..self.wall_hp.len()).filter(|&c| self.holding_wall(c)).collect();
-            self.flood(&mut swim, walls.into_iter(), UNREACHED - 1, |g, _, b| g.swim_pass(b));
-        }
+        self.flood_through_walls(&mut swim, sources.into_iter(), |g, b| g.swim_open(b));
         self.swim = swim;
-    }
-
-    /// A wall cell of a safe zone that is still intact.
-    fn holding_wall(&self, c: usize) -> bool {
-        self.wall_hp[c] > 0.0 && {
-            let z = &self.zones[self.wall_zone[c] as usize];
-            z.closed && !z.breached
-        }
     }
 
     /// Swimmers take over from normal movement while in water or when water is the shorter way.
@@ -1894,27 +1838,19 @@ impl Game {
             if self.terrain[c] != Terrain::Water && self.swim[c] >= self.prey[c] {
                 continue;
             }
-            // `move_zombies` only bites from dry land.
-            if self.terrain[c] == Terrain::Water && self.prey[c] == UNREACHED && self.swim[c] == 1 {
-                let mut wall = None;
-                self.neighbors(c, |_, _| true, |n| {
-                    if self.holding_wall(n) {
-                        wall = Some(n);
-                    }
-                });
-                if let Some(n) = wall {
-                    let count = biters.entry(n).or_insert(0);
-                    if *count < 4 {
-                        *count += 1;
-                        self.zombies[i].moved = true;
-                        self.wall_hp[n] -= self.tune.bite_wall_dps * DT;
-                        if self.wall_hp[n] <= 0.0 {
-                            self.breach(n);
-                            broke = true;
-                        }
-                        continue;
+            // Walls in the water, or on the shore, get chewed like any other.
+            if let Some(n) = self.in_the_way(c, &self.swim, |b| self.swim_open(b)) {
+                self.zombies[i].moved = true;
+                let count = biters.entry(n).or_insert(0);
+                if *count < 4 {
+                    *count += 1;
+                    self.wall_hp[n] -= self.tune.bite_wall_dps * DT;
+                    if self.wall_hp[n] <= 0.0 {
+                        self.breach(n);
+                        broke = true;
                     }
                 }
+                continue;
             }
             if let Some(n) = self.downhill(c, &self.swim, false, |_, b| self.swim_pass(b)) {
                 let t = self.center(n);
@@ -2108,7 +2044,7 @@ impl Game {
         for o in &mut officers {
             let c = self.cell(o.pos);
             // Police walk to the nearest wall under attack and stop about 12 m short of it.
-            if o.station > 0 && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 {
+            if o.station > 0 && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 * STRAIGHT {
                 if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b)) {
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
@@ -2306,7 +2242,7 @@ impl Game {
             // Horde cut off from everyone (blown bridges): count down and call it.
             let stuck = self.tick > 20 && self.zombies.iter().all(|z| {
                 let c = self.cell(z.pos);
-                self.prey[c] == UNREACHED && self.to_wall[c] == UNREACHED && (z.kind != Mutant::Swimmer || self.swim[c] == UNREACHED)
+                self.prey[c] == UNREACHED && (z.kind != Mutant::Swimmer || self.swim[c] == UNREACHED)
             });
             self.stalled = if stuck { self.stalled + DT } else { 0.0 };
             if self.stalled >= 15.0 {
@@ -2392,7 +2328,7 @@ mod tests {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
         g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
-        g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
         g.initial_civs = 1;
         g.start();
         for i in 0..40 {
@@ -2415,7 +2351,7 @@ mod tests {
     fn guns_kill_and_bridge_collapse_cuts_the_horde_off() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
-        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
         g.initial_civs = 1;
         g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
         g.start();
@@ -2451,7 +2387,7 @@ mod tests {
             g.add_wall(square(420.0, 330.0, 60.0), true).unwrap();
             g.add_gate(gate).unwrap();
             let out = p(gate.x + (gate.x - 450.0), gate.y + (gate.y - 360.0));
-            g.civs = vec![Civ { pos: out, off: p(0.0, 0.0), panic: 0.0 }];
+            g.civs = vec![Civ { pos: out, off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
             g.initial_civs = 1;
             g.start();
             g.spawn_zombie(p(50.0, 50.0));
@@ -2480,7 +2416,7 @@ mod tests {
     fn stuck_stragglers_die_out_after_a_quiet_spell() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
-        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
         g.initial_civs = 1;
         g.start();
         for i in 0..50 {
@@ -2507,10 +2443,42 @@ mod tests {
     }
 
     #[test]
+    fn closest_person_wins_and_empty_walls_are_left_alone() {
+        // (exposed person's position, is the wall between chewed)
+        for (other, chewed) in [(p(40.0, 390.0), false), (p(500.0, 500.0), true)] {
+            let mut g = Game::new(test_map(), 0, 1);
+            g.outbreaks.clear();
+            g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
+            g.add_wall(square(10.0, 200.0, 60.0), true).unwrap();
+            let civ = |q| Civ { pos: q, off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 };
+            g.civs = vec![civ(p(70.0, 330.0)), civ(other)];
+            g.initial_civs = 2;
+            g.tune.civ_calm_speed = 0.0;
+            g.start();
+            g.spawn_zombie(p(40.0, 330.0));
+            let empty = g.cell(p(40.0, 260.0));
+            let full = (g.wall_hp.iter().sum::<f32>(), g.wall_hp[empty]);
+            let mut bitten = false;
+            (g.tune.civ_panic_speed, g.tune.civ_panic_radius) = (0.0, 0.0);
+            for _ in 0..160 {
+                g.step();
+                // With someone exposed and closer, stop as soon as they are caught.
+                bitten |= g.civs.len() < 2;
+                if bitten {
+                    break;
+                }
+            }
+            assert_eq!(bitten, !chewed);
+            assert_eq!(g.wall_hp.iter().sum::<f32>() < full.0, chewed);
+            assert_eq!(g.wall_hp[empty], full.1, "nobody inside, nobody cares");
+        }
+    }
+
+    #[test]
     fn horde_crosses_the_bridge() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
-        g.civs = vec![Civ { pos: p(500.0, 300.0), off: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(500.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
         g.initial_civs = 1;
         g.start();
         g.spawn_zombie(p(100.0, 300.0));
@@ -2541,7 +2509,7 @@ mod special_tests {
     }
 
     fn civ(x: f32, y: f32) -> Civ {
-        Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 }
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }
     }
 
     /// Battle with a frozen zombie far away, so nothing ends the game.
@@ -2736,6 +2704,15 @@ mod bench {
         }
     }
 }
+
+#[path = "nav.rs"]
+mod nav;
+use nav::{steps, STRAIGHT};
+
+#[cfg(test)]
+#[path = "navbench.rs"]
+mod navbench;
+
 #[cfg(test)]
 mod paris_river {
     use super::*;
@@ -2761,7 +2738,7 @@ mod stage_and_tuning_tests {
     use super::*;
 
     fn civ(x: f32, y: f32) -> Civ {
-        Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 }
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }
     }
 
     fn still() -> Game {
@@ -2882,7 +2859,7 @@ mod review_tests {
     }
 
     fn civ(x: f32, y: f32) -> Civ {
-        Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 }
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }
     }
 
     fn base() -> Game {

@@ -20,6 +20,14 @@ pub struct Tuning {
     pub civ_calm_speed: f32,
     pub civ_panic_speed: f32,
     pub civ_panic_radius: f32,
+    /// Longest freeze before running, seconds.
+    pub civ_reaction: f32,
+    // Zombie behaviour
+    pub zombie_sight: f32,
+    pub zombie_wander: f32,
+    /// How much longer (metres) a way looks when a zombie must chew through a gate or a wall.
+    pub zombie_gate_cost: f32,
+    pub zombie_wall_cost: f32,
     // Mutations: share of mutants per type, 0 disables a type
     pub explosive_share: f32,
     pub shielded_share: f32,
@@ -52,6 +60,11 @@ impl Default for Tuning {
             civ_calm_speed: 3.0,
             civ_panic_speed: 13.0,
             civ_panic_radius: 40.0,
+            civ_reaction: 0.4,
+            zombie_sight: 40.0,
+            zombie_wander: 0.35,
+            zombie_gate_cost: 30.0,
+            zombie_wall_cost: 200.0,
             explosive_share: 0.4,
             shielded_share: 0.2,
             swimmer_share: 0.4,
