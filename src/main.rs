@@ -877,7 +877,7 @@ impl App {
 
     pub fn draw(&self) {
         clear_background(Color::from_rgba(12, 12, 18, 255));
-        view::world(&self.cam, &self.game, &self.city, self.view, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
+        view::world(&self.cam, &self.game, &self.fleet, &self.city, self.view, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
         if self.view > 0 {
             view::legend(&self.cam, &self.game, self.view);
         }

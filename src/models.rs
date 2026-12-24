@@ -23,6 +23,11 @@ pub enum Model {
     Mortar,
     Howitzer,
     Mlrs,
+    Garrison,
+    Sniper,
+    Railgun,
+    FireMortar,
+    GasMortar,
     /// Brings the paratroopers.
     Transport,
     /// A paratrooper's canopy; lower `alt` to 0 as it comes down.
@@ -30,7 +35,7 @@ pub enum Model {
 }
 
 impl Model {
-    pub const ALL: [Model; 14] = [
+    pub const ALL: [Model; 19] = [
         Model::Helicopter,
         Model::Medivac,
         Model::Gunship,
@@ -43,9 +48,19 @@ impl Model {
         Model::Mortar,
         Model::Howitzer,
         Model::Mlrs,
+        Model::Garrison,
+        Model::Sniper,
+        Model::Railgun,
+        Model::FireMortar,
+        Model::GasMortar,
         Model::Transport,
         Model::Parachute,
     ];
+
+    fn on_roof(self) -> bool {
+        use Model::*;
+        matches!(self, Turret | Mortar | Howitzer | Mlrs | Garrison | Sniper | Railgun | FireMortar | GasMortar)
+    }
 }
 
 /// One copy to draw. Angles are radians on the map, 0 = east, growing clockwise on screen.
@@ -380,7 +395,7 @@ impl Shape {
                 s
             }
             Model::Turret => {
-                let mut s = Shape::new(5.0, 20.0);
+                let mut s = Shape::new(5.0, 36.0);
                 s.block(&ring(6, 1.9), (0.0, 0.8), (0.8, 0.8), 0.0, DARK, Some(DARK));
                 s.shadow(&ring(6, 1.9), 1.0, 0.45);
                 s.joint(0.0, 0.0, Turn::Aim(0.0));
@@ -391,19 +406,82 @@ impl Shape {
                 s.block(&sym(&[(1.3, 0.7), (-1.3, 1.0)]), (0.8, 2.2), (0.8, 0.75), 0.0, WHITE_PAINT, Some(WHITE_PAINT));
                 s
             }
-            Model::Mortar => {
-                let mut s = Shape::new(4.6, 20.0);
-                s.block(&ring(6, 2.0), (0.0, 0.4), (0.85, 0.85), 0.0, ORANGE, Some(ORANGE));
+            Model::Mortar | Model::FireMortar | Model::GasMortar => {
+                let mut s = Shape::new(4.6, 34.0);
+                let base = match model {
+                    Model::Mortar => ORANGE,
+                    Model::FireMortar => rgb(232, 62, 44),
+                    _ => rgb(120, 205, 70),
+                };
+                s.block(&ring(6, 2.0), (0.0, 0.4), (0.85, 0.85), 0.0, base, Some(base));
                 s.shadow(&ring(6, 2.0), 0.8, 0.45);
-                s.joint(0.0, 0.0, Turn::Aim(0.0));
-                s.cuboid((0.5, 0.9), (-1.3, 1.3), (0.4, 1.3), DARK);
-                s.bar(vec3(-1.4, 0.0, 0.6), vec3(1.7, 0.0, 3.4), (0.5, 0.5), STEEL);
-                s.muzzle(vec3(-1.4, 0.0, 0.6), vec3(1.7, 0.0, 3.4), &rect(-0.32, 0.32, -0.32, 0.32), DARK);
+                // One tube, two for fire, a fat short one with bottles for gas.
+                let tubes: &[(f32, f32, f32)] = match model {
+                    Model::Mortar => &[(0.0, 0.5, 1.7)],
+                    Model::FireMortar => &[(-0.62, 0.42, 1.7), (0.62, 0.42, 1.7)],
+                    _ => &[(0.0, 0.8, 0.9)],
+                };
+                if model == Model::GasMortar {
+                    s.pair((-0.9, 0.7), (1.1, 1.6), (0.4, 1.1), WHITE_PAINT);
+                } else {
+                    s.cuboid((0.5, 0.9), (-1.3, 1.3), (0.4, 1.3), DARK);
+                }
+                for &(y, half, reach) in tubes {
+                    let (a, b) = (vec3(-1.4, y, 0.6), vec3(reach, y, 1.5 + reach));
+                    s.bar(a, b, (half, half), if model == Model::FireMortar { YELLOW_PAINT } else { STEEL });
+                    let hole = half * 0.64;
+                    s.muzzle(a, b, &rect(-hole, hole, -hole, hole), DARK);
+                }
+                s
+            }
+            Model::Garrison => {
+                let sand = rgb(214, 190, 138);
+                let mut s = Shape::new(6.0, 40.0);
+                s.shadow(&sym(&[(2.6, 1.4), (1.2, 2.8), (-1.8, 2.4)]), 0.6, 0.45);
+                // Three soldiers behind a bend of sandbags.
+                for (x, y) in [(-1.6, 0.0), (-0.3, -1.6), (-0.3, 1.6)] {
+                    s.cuboid((x - 0.4, x + 0.4), (y - 0.75, y + 0.75), (0.0, 1.3), NAVY);
+                    s.cuboid((x + 0.2, x + 2.5), (y + 0.2, y + 0.45), (1.2, 1.4), DARK);
+                    s.block(&ring(6, 0.48).iter().map(|q| *q + vec2(x, y)).collect::<Vec<_>>(), (1.3, 1.8), (1.0, 1.0), x, GLASS, Some(GLASS));
+                }
+                for side in [-1.0f32, 1.0] {
+                    let o = [(1.7, 1.2), (2.5, 1.2), (1.4, 3.0), (0.6, 3.0)].map(|(x, y)| vec2(x, y * side));
+                    s.block(&o, (0.0, 0.9), (1.0, 1.0), 0.0, sand, Some(sand));
+                }
+                s.cuboid((1.7, 2.5), (-1.2, 1.2), (0.0, 0.9), sand);
+                s
+            }
+            Model::Sniper => {
+                let violet = rgb(186, 104, 250);
+                let mut s = Shape::new(6.4, 42.0);
+                s.block(&ring(6, 1.7), (0.0, 0.4), (0.88, 0.88), 0.0, violet, Some(violet));
+                s.shadow(&ring(6, 1.7), 0.8, 0.45);
+                // Lying flat behind a very long rifle.
+                s.pair((-2.4, -0.9), (0.15, 0.5), (0.4, 0.7), DARK);
+                s.cuboid((-1.0, 0.5), (-0.6, 0.6), (0.4, 1.0), NAVY);
+                s.cuboid((0.3, 4.2), (-0.13, 0.13), (0.9, 1.2), WHITE_PAINT);
+                s.cuboid((3.8, 4.4), (-0.25, 0.25), (0.9, 1.3), DARK);
+                s.cuboid((0.9, 1.7), (-0.25, 0.25), (1.2, 1.5), DARK);
+                s.block(&ring(6, 0.5).iter().map(|q| *q + vec2(0.4, 0.0)).collect::<Vec<_>>(), (1.0, 1.6), (1.0, 1.0), 0.4, GLASS, Some(GLASS));
+                s
+            }
+            Model::Railgun => {
+                let glow = rgb(70, 245, 255);
+                let mut s = Shape::new(9.4, 48.0);
+                s.block(&ring(6, 1.9), (0.0, 0.7), (0.85, 0.85), 0.0, DARK, Some(DARK));
+                s.shadow(&sym(&[(6.0, 0.6), (0.0, 1.8), (-2.2, 1.2)]), 1.2, 0.45);
+                s.paint(&rect(0.0, 6.0, -0.35, 0.35), 1.4, glow);
+                s.pair((0.0, 6.2), (0.35, 0.7), (1.1, 1.7), STEEL);
+                for x in [2.2, 4.4] {
+                    s.cuboid((x, x + 0.35), (-0.85, 0.85), (1.7, 1.95), DARK);
+                }
+                s.block(&sym(&[(0.8, 1.0), (-1.8, 1.3), (-2.6, 0.7)]), (0.7, 2.2), (0.85, 0.8), -0.5, WHITE_PAINT, Some(WHITE_PAINT));
+                s.paint(&rect(-1.7, 0.3, -0.25, 0.25), 2.2, glow);
                 s
             }
             Model::Howitzer => {
                 let olive = rgb(150, 160, 120);
-                let mut s = Shape::new(9.0, 30.0);
+                let mut s = Shape::new(9.0, 48.0);
                 s.shadow(&sym(&[(5.0, 0.4), (1.0, 1.7), (-3.6, 1.9)]), 1.2, 0.40);
                 s.joint(0.0, 0.0, Turn::Aim(0.0));
                 s.bar(vec3(-3.8, -1.8, 0.3), vec3(0.4, -0.4, 0.8), (0.24, 0.3), olive);
@@ -415,7 +493,7 @@ impl Shape {
                 s
             }
             Model::Mlrs => {
-                let mut s = Shape::new(6.0, 24.0);
+                let mut s = Shape::new(6.0, 38.0);
                 s.block(&ring(6, 2.4), (0.0, 0.7), (0.85, 0.85), 0.0, DARK, Some(DARK));
                 s.shadow(&ring(6, 2.4), 1.4, 0.45);
                 s.joint(0.0, 0.0, Turn::Aim(0.0));
@@ -524,10 +602,25 @@ impl Fleet {
         sent + mesh.indices.len() / 3
     }
 
+    /// One model under the cursor, red when it cannot go there.
+    pub fn ghost(&self, cam: &Cam, model: Model, pose: &Pose, ok: bool) {
+        let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
+        self.emit(&mut mesh, cam, model, pose, true);
+        self.emit(&mut mesh, cam, model, pose, false);
+        if !ok {
+            for v in &mut mesh.vertices {
+                v.color = [v.color[0] / 3 + 170, v.color[1] / 3, v.color[2] / 3, v.color[3]];
+            }
+        }
+        draw_mesh(&mesh);
+    }
+
     fn emit(&self, mesh: &mut Mesh, cam: &Cam, model: Model, pose: &Pose, shadows: bool) {
         let shape = &self.0[model as usize];
         let ground = cam.to_screen(pose.at);
-        let scale = cam.zoom.max(shape.min_px / shape.len);
+        // Roof guns are drawn 1.8 times life size to be readable; far out they shrink so neighbours stay apart.
+        let (near, far) = if model.on_roof() { (1.8, (cam.zoom / 1.8).clamp(0.6, 1.0)) } else { (1.0, 1.0) };
+        let scale = (cam.zoom * near).max(shape.min_px * far / shape.len);
         let alt = pose.alt * cam.zoom;
         if !cam.sees(ground, shape.len * scale + alt) {
             return;

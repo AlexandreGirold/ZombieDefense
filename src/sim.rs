@@ -2312,6 +2312,9 @@ impl Game {
                             u.kills += 1;
                         }
                         let to = z.pos;
+                        if u.kind.cone().is_none() {
+                            u.aim = (to.y - u.pos.y).atan2(to.x - u.pos.x);
+                        }
                         self.fx.push(Fx::Shot(u.pos, to));
                     }
                 }
@@ -2325,6 +2328,7 @@ impl Game {
                 },
                 Kind::Mortar | Kind::FireMortar | Kind::GasMortar | Kind::Howitzer | Kind::Mlrs => match self.area_target(u.pos, min, max, false) {
                     Some(target) => {
+                        u.aim = (target.y - u.pos.y).atan2(target.x - u.pos.x);
                         let level = if matches!(u.kind, Kind::FireMortar | Kind::GasMortar) { 1.0 } else { [1.0, 3.0, 6.0, 12.0][u.level] };
                         let damage = w.damage * level;
                         let effect = match u.kind {
@@ -3267,6 +3271,29 @@ mod special_tests {
         let m = Map::parse("zmap 1\nname T\nsize 600 600\nB 9 10 10 20 10 20 20\nB 9 100 100 160 100 160 160\nB 9 200 200 230 200 230 230\nS radio 0\nS police 1\nS broadcast 2\n").unwrap();
         let g = Game::new(m, 0, 1);
         assert_eq!(g.specials.iter().map(|s| s.building).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn guns_turn_to_their_target_but_cones_stay() {
+        for kind in [Kind::Turret, Kind::Garrison, Kind::Sniper] {
+            let mut g = Game::new(Map::parse("zmap 1\nname T\nsize 600 600\nB 20 100 100 130 100 130 130 100 130\n").unwrap(), 0, 1);
+            g.outbreaks.clear();
+            (g.initial_civs, g.cash, g.tune.outside_delay) = (1, 10_000, 0.0);
+            g.civs = vec![civ(500.0, 500.0)];
+            g.place(kind, p(115.0, 115.0)).unwrap();
+            g.start();
+            let at = p(g.units[0].pos.x + 74.0, g.units[0].pos.y);
+            g.units[0].aim = if kind == Kind::Sniper { 0.1 } else { 2.0 };
+            g.spawn_zombie(at);
+            (g.zombies[0].stun, g.zombies[0].damage) = (1e9, -1e9);
+            let before = g.units[0].ammo;
+            for _ in 0..40 {
+                g.step();
+            }
+            assert!(g.units[0].ammo < before, "{kind:?} fired");
+            let want = if kind == Kind::Sniper { 0.1 } else { 0.0 };
+            assert!((g.units[0].aim - want).abs() < 0.05, "{kind:?} points at {}", g.units[0].aim);
+        }
     }
 
     /// A gun on the special roof, walls or not.

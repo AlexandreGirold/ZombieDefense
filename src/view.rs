@@ -3,6 +3,7 @@
 use crate::map::{fill_line, fill_poly, p, Ability, Map, Terrain, CELL, P};
 use crate::sim::{Effect as Cloud, Fx, Game, Kind, Mutant, Order, Phase, Unit, VKind, PIT_RADIUS, PIT_TIME};
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
+use crate::models::{Fleet, Model, Pose};
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
 use std::cell::RefCell;
@@ -404,10 +405,15 @@ const RANGE: (u8, u8, u8) = (130, 195, 255);
 /// Cell size in metres of the range mask.
 const RANGE_CELL: f32 = 4.0;
 
+/// The aim that changes what a gun covers. Other guns turn with every target, which must not redo cached layers.
+fn cone_aim(u: &Unit) -> f32 {
+    u.kind.cone().map_or(0.0, |_| u.aim)
+}
+
 /// Paint the union of every gun's reach into one mask, so overlaps never stack. Redone only when a gun changes.
 fn ranges(g: &Game, live: &mut Live) {
     let guns: Vec<(f32, f32, &Unit)> = g.units.iter().filter(|u| !u.dead).filter_map(|u| g.reach(u).map(|(lo, hi)| (lo, hi, u))).collect();
-    let key: Vec<[f32; 4]> = guns.iter().map(|&(_, hi, u)| [u.pos.x, u.pos.y, hi, u.aim]).collect();
+    let key: Vec<[f32; 4]> = guns.iter().map(|&(_, hi, u)| [u.pos.x, u.pos.y, hi, cone_aim(u)]).collect();
     if key == live.range_key {
         return;
     }
@@ -459,7 +465,7 @@ fn roof_color(height: f32) -> [u8; 3] {
 }
 
 /// Where the top of something `h` metres tall, standing at screen point `s`, appears.
-fn lift(cam: &Cam, s: Vec2, h: f32) -> Vec2 {
+pub fn lift(cam: &Cam, s: Vec2, h: f32) -> Vec2 {
     if cam.zoom < cam.close() {
         return s;
     }
@@ -559,6 +565,45 @@ pub fn danger(cam: &Cam, at: P, radius: f32) {
 
 pub fn unit_size(cam: &Cam) -> f32 {
     (7.0 * cam.zoom).clamp(9.0, 36.0)
+}
+
+/// Model of a roof gun; traps have none.
+fn gun_model(kind: Kind) -> Option<Model> {
+    Some(match kind {
+        Kind::Garrison => Model::Garrison,
+        Kind::Mortar => Model::Mortar,
+        Kind::Sniper => Model::Sniper,
+        Kind::Turret => Model::Turret,
+        Kind::Railgun => Model::Railgun,
+        Kind::Howitzer => Model::Howitzer,
+        Kind::Mlrs => Model::Mlrs,
+        Kind::FireMortar => Model::FireMortar,
+        Kind::GasMortar => Model::GasMortar,
+        Kind::Spikes | Kind::Mine | Kind::C4 | Kind::ChemMine | Kind::Napalm | Kind::Oil => return None,
+    })
+}
+
+/// Where a unit appears on screen: on its roof, as the roof is drawn.
+pub fn unit_screen(cam: &Cam, g: &Game, u: &Unit) -> Vec2 {
+    lift(cam, cam.to_screen(u.pos), u.building.map_or(0.0, |b| g.map.buildings[b].height))
+}
+
+/// A roof gun's model and pose. Placed by where its roof is drawn, so `alt` stays 0.
+fn gun(cam: &Cam, g: &Game, u: &Unit) -> Option<(Model, Pose)> {
+    Some((gun_model(u.kind)?, Pose { at: cam.to_world(unit_screen(cam, g, u)), heading: u.aim, alt: 0.0, aim: None, spin: 0.0 }))
+}
+
+/// Every standing roof gun.
+pub fn guns(cam: &Cam, g: &Game) -> Vec<(Model, Pose)> {
+    g.units.iter().filter(|u| !u.dead).filter_map(|u| gun(cam, g, u)).collect()
+}
+
+/// A unit about to be placed, red when it cannot go there.
+pub fn unit_ghost(cam: &Cam, g: &Game, fleet: &Fleet, u: &Unit, ok: bool) {
+    match gun(cam, g, u) {
+        Some((model, pose)) => fleet.ghost(cam, model, &pose, ok),
+        None => unit_icon(cam, u.kind, u.pos, if ok { 0.8 } else { 0.35 }),
+    }
 }
 
 pub fn unit_icon(cam: &Cam, kind: Kind, at: P, alpha: f32) {
@@ -1168,7 +1213,7 @@ fn layer_key(cam: &Cam, g: &Game, view: u8, range_key: &[[f32; 4]]) -> u64 {
     let floats = [cam.center.x, cam.center.y, cam.zoom, cam.screen.0, cam.screen.1];
     (floats.map(f32::to_bits), cam.quality, view, g.stage, g.ruins.len()).hash(&mut h);
     for u in &g.units {
-        (u.building, u.dead, u.aim.to_bits(), u.pos.x.to_bits(), u.level).hash(&mut h);
+        (u.building, u.dead, cone_aim(u).to_bits(), u.pos.x.to_bits(), u.level).hash(&mut h);
     }
     for s in &g.specials {
         (s.ability.color(), s.destroyed).hash(&mut h);
@@ -1181,7 +1226,7 @@ fn layer_key(cam: &Cam, g: &Game, view: u8, range_key: &[[f32; 4]]) -> u64 {
     h.finish()
 }
 
-pub fn world(cam: &Cam, g: &Game, city: &Texture2D, view: u8, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
+pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
     // Special buildings keep their class colour; buildings a unit sits in are dark teal.
     let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
     let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
@@ -1333,11 +1378,10 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, view: u8, walls: &[(usize, f
     }
     dots.flush();
 
+    fleet.draw(cam, &guns(cam, g));
     for u in g.units.iter().filter(|u| !u.dead) {
-        let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
-        let top = lift(cam, cam.to_screen(u.pos), height);
-        // A unit on a building is shown by the building itself; traps keep their mark.
-        if u.building.is_none() {
+        let top = unit_screen(cam, g, u);
+        if gun_model(u.kind).is_none() {
             unit_icon(cam, u.kind, u.pos, 1.0);
         }
         if cam.zoom >= cam.close() && u.kind.on_roof() && u.kind != Kind::Turret {
@@ -1366,13 +1410,18 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, view: u8, walls: &[(usize, f
         circle(cam, q, 11.0f32.max(12.0 / cam.zoom), 2.0, Color::new(1.0, 0.2, 0.2, 0.95));
     }
 
+    // Shots leave from where the gun is drawn, not from the ground under its roof.
+    let muzzle = |q: P| {
+        let gun = g.units.iter().find(|u| u.building.is_some() && u.pos.x == q.x && u.pos.y == q.y);
+        gun.map_or_else(|| cam.to_screen(q), |u| unit_screen(cam, g, u))
+    };
     // Short bright tracers, impact flashes and blasts.
     gl_use_material(add);
     let mut light = Batch::new(Some(soft));
     for e in effects {
         match e.fx {
             Fx::Shot(a, b) => {
-                let (a, b) = (cam.to_screen(a), cam.to_screen(b));
+                let (a, b) = (muzzle(a), cam.to_screen(b));
                 let len = a.distance(b).max(1.0);
                 let dir = (b - a) / len;
                 // A short slug flying from the muzzle to the target over the effect's life.
@@ -1438,7 +1487,8 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, view: u8, walls: &[(usize, f
         circle(cam, b.at, b.radius, 1.0, Color::new(1.0, 0.35, 0.3, 0.45));
         disc(cam, b.at, b.radius, Color::new(1.0, 0.2, 0.15, 0.07));
         let dist = from.dist(b.at);
-        let at = |t: f32| cam.to_screen(p(from.x + (b.at.x - from.x) * t, from.y + (b.at.y - from.y) * t)) - vec2(0.0, 4.0 * t * (1.0 - t) * (dist * 0.15).min(45.0) * cam.zoom);
+        let raise = muzzle(from) - cam.to_screen(from);
+        let at = |t: f32| raise * (1.0 - t) + cam.to_screen(p(from.x + (b.at.x - from.x) * t, from.y + (b.at.y - from.y) * t)) - vec2(0.0, 4.0 * t * (1.0 - t) * (dist * 0.15).min(45.0) * cam.zoom);
         let t = (1.0 - b.delay / total.max(0.01)).clamp(0.0, 1.0);
         let (head, tail) = (at(t), at((t - 0.05).max(0.0)));
         draw_line(tail.x, tail.y, head.x, head.y, 2.0, Color::new(1.0, 0.8, 0.5, 0.7));
@@ -1475,6 +1525,20 @@ mod tests {
         let poly = vec![p(40.0, 200.0), p(131.0, 37.0), p(260.0, 111.0), p(150.0, 190.0), p(233.0, 287.0), p(97.0, 341.0)];
         let filled: f32 = triangulate(&poly).iter().map(|t| crate::map::area(t)).sum();
         assert!((filled - crate::map::area(&poly)).abs() < 1.0);
+    }
+
+    #[test]
+    fn guns_turning_to_shoot_keep_the_cached_layer() {
+        let map = Map::parse("zmap 1\nname T\nsize 600 600\nB 20 100 100 130 100 130 130 100 130\n").unwrap();
+        let cam = Cam { center: p(115.0, 115.0), zoom: 2.0, screen: (1600.0, 900.0), quality: 2 };
+        for (kind, same) in [(Kind::Turret, true), (Kind::Sniper, false)] {
+            let mut g = Game::new(map.clone(), 0, 1);
+            g.cash = 10_000;
+            g.place(kind, p(115.0, 115.0)).unwrap();
+            let before = layer_key(&cam, &g, 0, &[]);
+            g.units[0].aim += 1.0;
+            assert_eq!(layer_key(&cam, &g, 0, &[]) == before, same, "{kind:?}");
+        }
     }
 
     #[test]
