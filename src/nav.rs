@@ -12,6 +12,13 @@ use crate::map::{p, CELL, P};
 const SWEEP_CELLS: usize = 40_000;
 /// Zombies in one 3 m cell before they start pushing each other out.
 const CROWD: u8 = 4;
+/// How many cells to each side a zombie looks when choosing where to walk in the street.
+const LANE_PROBE: u32 = 6;
+/// Hordes smaller than this are not worth starting threads for.
+const THREADS_FROM: usize = 4000;
+/// The share of zombies that roam, and how far (metres) the nearest person must be for them to.
+const ROAMERS: f32 = 0.5;
+const ROAM_BEYOND: f32 = 45.0;
 
 /// Stable noise in 0..1.
 fn noise(a: u64, b: u64) -> f32 {
@@ -181,6 +188,29 @@ impl Game {
         }
     }
 
+    /// Every walking zombie takes its step. Each one only reads the world and writes itself, so a big
+    /// horde is shared between the processor's cores (a browser has just the one).
+    pub(super) fn walk_all(&self, zombies: &mut [Zombie], speeds: &[f32]) {
+        let walk = |first: usize, part: &mut [Zombie]| {
+            for (z, &speed) in part.iter_mut().zip(&speeds[first..]) {
+                if !speed.is_nan() {
+                    self.lurch(z, z.roll.to_bits() as u64, &self.prey, speed);
+                }
+            }
+        };
+        let cores = if cfg!(target_arch = "wasm32") || zombies.len() < THREADS_FROM { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) };
+        if cores == 1 {
+            return walk(0, zombies);
+        }
+        let share = zombies.len().div_ceil(cores);
+        std::thread::scope(|s| {
+            let walk = &walk;
+            for (i, part) in zombies.chunks_mut(share).enumerate() {
+                s.spawn(move || walk(i * share, part));
+            }
+        });
+    }
+
     /// One zombie step: chase what it sees, else follow the field in its own lane.
     pub(super) fn lurch(&self, z: &mut Zombie, seed: u64, field: &[u32], speed: f32) {
         let c = self.cell(z.pos);
@@ -215,6 +245,34 @@ impl Game {
             }
         };
         let mut want = unit(target.x + z.off.x - z.pos.x, target.y + z.off.y - z.pos.y);
+        // Some have a mind of their own while nobody is near: they drift down side streets and
+        // only loosely the right way, which makes the stragglers and the side groups.
+        if !chasing && sure && field[c] > steps(ROAM_BEYOND) && noise(seed, 21) < ROAMERS {
+            // In bouts of a few seconds, so that even a lone one gets there in the end. It only
+            // roams while other zombies are about.
+            let bout = (self.tick + seed % 997) / 80;
+            if noise(seed ^ bout, 23) < 0.75 && self.neighbourhood(c) > 1 {
+                let a = noise(seed ^ bout, 22) * std::f32::consts::TAU;
+                let own = p(a.cos(), a.sin());
+                if self.walkable(self.cell(p(z.pos.x + own.x * 2.0 * CELL, z.pos.y + own.y * 2.0 * CELL))) {
+                    want = unit(own.x + want.x * 0.5, own.y + want.y * 0.5);
+                }
+            }
+        }
+        // Following the field alone, everyone ends up hugging the same shortest path. So each takes
+        // its own place across the width of the street, most near the middle and a few at the edges.
+        if !chasing && sure {
+            let side = p(-want.y, want.x);
+            let room = |s: f32| (1..=LANE_PROBE).take_while(|&k| self.walkable(self.cell(p(z.pos.x + side.x * s * k as f32 * CELL, z.pos.y + side.y * s * k as f32 * CELL)))).count() as f32;
+            let (left, right) = (room(1.0), room(-1.0));
+            if left + right > 0.0 {
+                let slow = (self.tick + seed * 13) / 120;
+                let place = 0.5 * (noise(seed, 11) + noise(seed ^ slow, 12));
+                // Sideways drift, stronger the further from its place.
+                let pull = ((place - (right + 0.5) / (left + right + 1.0)) * 3.0).clamp(-1.0, 1.0);
+                want = unit(want.x + side.x * pull, want.y + side.y * pull);
+            }
+        }
         // Shoved out of a crowd, towards whichever side has the most room.
         let crowd = self.zombies_at[c];
         if crowd > CROWD {
@@ -248,6 +306,11 @@ impl Game {
             z.dir = want;
             z.pos = self.advance(z.pos, target, step, pass);
         }
+    }
+
+    /// Zombies in this cell and the four next to it, itself included.
+    fn neighbourhood(&self, c: usize) -> u32 {
+        [c, c.wrapping_sub(1), c + 1, c.wrapping_sub(self.gw), c + self.gw].iter().filter_map(|&n| self.zombies_at.get(n)).map(|&v| v as u32).sum()
     }
 
     /// Which way to run: away from the zombies, down an open street, without dithering.
@@ -406,12 +469,12 @@ impl Game {
     }
 
     /// Advances the long-range field towards people, sheltered or not: walls only make the way
-    /// longer. A new round starts twice a second and takes a slice of each step.
+    /// longer. A new round starts once a second and takes a slice of each step.
     pub(super) fn sweep_fields(&mut self) {
         let mut s = std::mem::take(&mut self.sweep);
         // The first step of a battle does everything, so nobody starts without a direction.
         let first = self.tick <= 1;
-        if !s.busy && (first || self.tick % 10 == 1) {
+        if !s.busy && (first || self.tick % 20 == 1) {
             s.busy = true;
             s.field.clear();
             s.field.resize(self.terrain.len(), UNREACHED);

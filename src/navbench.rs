@@ -349,3 +349,69 @@ fn bench_review() {
         println!("{n}: most zombies in one cell {most}, step median {:.1} ms, worst {:.1} ms, panicked standing still {:.2}%", steps[100], steps[199], 100.0 * still as f64 / panicked.max(1) as f64);
     }
 }
+
+/// Paris stage 3 with nothing built: step times, and a picture of the horde to `SHOT=file.ppm`.
+#[test]
+#[ignore]
+fn bench_late() {
+    let map = Map::parse(include_str!("../maps/paris.map")).unwrap();
+    let mut g = Game::new(map, 6000, 7);
+    g = g.next_stage().unwrap().next_stage().unwrap();
+    let civs = g.civs.len();
+    // Defended: safe zones with guns round five crowds, as a player at stage 3 would have.
+    if std::env::var("WALLS").is_ok() {
+        g.cash = 1_000_000;
+        let spots: Vec<P> = g.civs.iter().step_by(civs / 40).map(|c| c.pos).collect();
+        for c in spots {
+            if g.zone_count() < 5 && g.outbreaks.iter().all(|o| o.dist(c) > 250.0) {
+                let _ = g.add_wall(vec![p(c.x - 90.0, c.y - 90.0), p(c.x + 90.0, c.y - 90.0), p(c.x + 90.0, c.y + 90.0), p(c.x - 90.0, c.y + 90.0)], true);
+            }
+        }
+        let roofs: Vec<P> = g.map.buildings.iter().map(|b| b.center).filter(|&q| g.inside[g.cell(q)] > 0).collect();
+        let mut guns = 0;
+        for q in roofs {
+            if guns < 60 && g.place(Kind::Garrison, q).is_ok() {
+                guns += 1;
+            }
+        }
+        println!("zones {} guns {guns}", g.zone_count());
+    }
+    g.start();
+    let mut steps = Vec::new();
+    let secs: f32 = std::env::var("SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
+    let shot: f32 = std::env::var("AT").ok().and_then(|v| v.parse().ok()).unwrap_or(35.0);
+    let mut peak = 0;
+    while g.time < secs && g.phase == Phase::Battle {
+        steps.push(ms(|| g.step()));
+        g.fx.clear();
+        peak = peak.max(g.zombies.len());
+        if (g.time - shot).abs() < DT / 2.0 {
+            println!("at {shot} s: {} zombies, {} civilians", g.zombies.len(), g.civs.len());
+            // The share of street cells the horde occupies: lines use few.
+            let cells: std::collections::HashSet<usize> = g.zombies.iter().map(|z| g.cell(z.pos)).collect();
+            println!("zombies per occupied cell {:.2}", g.zombies.len() as f32 / cells.len() as f32);
+            if let Ok(path) = std::env::var("SHOT") {
+                let mut rgb = vec![0u8; g.gw * g.gh * 3];
+                for c in 0..g.gw * g.gh {
+                    let v = match g.terrain[c] {
+                        Terrain::Building => [52, 56, 68],
+                        Terrain::Water => [20, 50, 90],
+                        _ => [16, 18, 24],
+                    };
+                    rgb[c * 3..][..3].copy_from_slice(&v);
+                }
+                for q in g.civs.iter().map(|c| (c.pos, [240, 240, 240])).chain(g.zombies.iter().map(|z| (z.pos, [90, 255, 150]))) {
+                    let c = g.cell(q.0);
+                    rgb[c * 3..][..3].copy_from_slice(&q.1);
+                }
+                let mut out = format!("P6 {} {} 255\n", g.gw, g.gh).into_bytes();
+                out.extend(rgb);
+                std::fs::write(path, out).unwrap();
+            }
+        }
+    }
+    let n = steps.len();
+    let avg = steps.iter().sum::<f64>() / n as f64;
+    steps.sort_by(f64::total_cmp);
+    println!("start {civs} civilians, peak {peak} zombies, {n} steps: avg {avg:.1} ms, p95 {:.1}, worst {:.1}", steps[n * 95 / 100], steps[n - 1]);
+}

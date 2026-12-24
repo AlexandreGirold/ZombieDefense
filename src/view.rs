@@ -811,7 +811,7 @@ fn ground_shade(cam: &Cam, g: &Game, alpha: f32) {
     }
     HILLS.with(|c| {
         let mut slot = c.borrow_mut();
-        let key = Rc::as_ptr(&g.map) as usize;
+        let key = std::sync::Arc::as_ptr(&g.map) as usize;
         if slot.as_ref().map_or(true, |s| s.0 != key) {
             let (lo, hi) = bounds(&e.h);
             let bytes = e.h.iter().flat_map(|&h| -> [u8; 4] { ground_color((h - lo) / (hi - lo).max(1.0)).into() }).collect();
@@ -874,7 +874,7 @@ thread_local! {
 pub fn seen(g: &Game, u: &Unit, lo: f32, hi: f32) -> Seen {
     // Aim in 2 degree steps, so dragging a cone does not redo it every frame.
     let aim = u.kind.cone().map_or(0.0, |_| (u.aim.to_degrees() / 2.0).round() * 2.0).to_radians();
-    let key = [Rc::as_ptr(&g.map) as usize as u32, g.stage as u32, u.pos.x.to_bits(), u.pos.y.to_bits(), lo.to_bits(), hi.to_bits(), aim.to_bits(), u.building.map_or(0, |b| b as u32 + 1)];
+    let key = [std::sync::Arc::as_ptr(&g.map) as usize as u32, g.stage as u32, u.pos.x.to_bits(), u.pos.y.to_bits(), lo.to_bits(), hi.to_bits(), aim.to_bits(), u.building.map_or(0, |b| b as u32 + 1)];
     if let Some(s) = SEEN.with(|c| c.borrow().get(&key).cloned()) {
         return s;
     }

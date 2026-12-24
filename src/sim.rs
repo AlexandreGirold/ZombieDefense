@@ -4,9 +4,8 @@
 
 use crate::map::{area, fill_line, fill_poly, p, point_in, Ability, Map, Terrain, CELL, P};
 use crate::tuning::{self, Tuning};
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// Mosh pit pull radius in metres, countdown in seconds, and how many it can trap.
 pub const PIT_RADIUS: f32 = 50.0;
@@ -268,15 +267,25 @@ pub enum Fx {
     Boom(P, f32),
 }
 
+/// Behind a lock rather than a `RefCell` so that threads can share the game while zombies walk.
+#[derive(Default)]
+struct SightCache(Mutex<HashMap<[u32; 3], Arc<Sight>>>);
+
+impl Clone for SightCache {
+    fn clone(&self) -> Self {
+        SightCache(Mutex::new(self.0.lock().unwrap().clone()))
+    }
+}
+
 #[derive(Clone)]
 pub struct Game {
-    pub map: std::rc::Rc<Map>,
+    pub map: Arc<Map>,
     pub gw: usize,
     pub gh: usize,
     pub terrain: Vec<Terrain>,
     /// Building index + 1 for building cells (also under roads carved through them).
     building_at: Vec<u32>,
-    sights: RefCell<HashMap<[u32; 3], Rc<Sight>>>,
+    sights: SightCache,
     pub wall_hp: Vec<f32>,
     /// Index into `zones` for wall cells.
     wall_zone: Vec<u16>,
@@ -399,7 +408,7 @@ impl Game {
 
     /// `civs` is the stage-1 population; later stages grow with their land area.
     pub fn new_stage(map: Map, civs: usize, seed: u64, stage: usize) -> Game {
-        Game::build(Rc::new(map), civs, seed, stage, Tuning::default())
+        Game::build(Arc::new(map), civs, seed, stage, Tuning::default())
     }
 
     /// The map's `A` polygons, then the whole map.
@@ -485,7 +494,7 @@ impl Game {
         self.granted_sp = self.tune.skill_points;
     }
 
-    fn build(map: Rc<Map>, civ_base: usize, seed: u64, stage: usize, tune: Tuning) -> Game {
+    fn build(map: Arc<Map>, civ_base: usize, seed: u64, stage: usize, tune: Tuning) -> Game {
         let stage = stage.clamp(1, map.stages.len() + 1);
         let gw = (map.w / CELL).ceil() as usize;
         let gh = (map.h / CELL).ceil() as usize;
@@ -1593,8 +1602,13 @@ impl Game {
                 self.zombies[i].speed = self.speed_for(self.zombies[i].roll);
             }
         }
-        if self.tick % 10 == 8 {
+        if self.tick % 40 == 8 {
             self.update_swim();
+        }
+        // Neighbours in the list share memory; without this a big horde spends its time on cache misses.
+        if self.tick % 20 == 3 {
+            let (w, gh) = (self.gw, self.gh);
+            self.zombies.sort_by_cached_key(|z| (z.pos.y / CELL) as usize % gh * w + (z.pos.x / CELL) as usize);
         }
         self.index_zombies();
         self.move_civs();
@@ -1847,8 +1861,11 @@ impl Game {
         let mut zombies = std::mem::take(&mut self.zombies);
         let mut broke = false;
         let mut biters = std::collections::HashMap::<usize, u8>::new();
-        for (i, z) in zombies.iter_mut().enumerate() {
-            let seed = i as u64;
+        // Speed for those free to walk this step, NaN for the rest.
+        let mut walk = vec![f32::NAN; zombies.len()];
+        for (z, walk) in zombies.iter_mut().zip(&mut walk) {
+            // Their own for life: it decides lane, temper and sway, and deaths shuffle positions in the list.
+            let seed = z.roll.to_bits() as u64;
             if std::mem::take(&mut z.moved) {
                 continue;
             }
@@ -1878,9 +1895,9 @@ impl Game {
                 }
             }
             // Nobody to reach: shamble slowly instead of sprinting off.
-            let speed = if self.prey[c] != UNREACHED { speed } else { speed * 0.1 };
-            self.lurch(z, seed, &self.prey, speed);
+            *walk = if self.prey[c] != UNREACHED { speed } else { speed * 0.1 };
         }
+        self.walk_all(&mut zombies, &walk);
         self.zombies = zombies;
         self.attacked = biters.into_keys().collect();
         if broke {
@@ -2081,9 +2098,9 @@ impl Game {
     }
 
     /// What a fixed gun sees, worked out once per place.
-    pub fn sight(&self, at: P, own: Option<usize>) -> Rc<Sight> {
+    pub fn sight(&self, at: P, own: Option<usize>) -> Arc<Sight> {
         let key = [at.x.to_bits(), at.y.to_bits(), own.map_or(0, |o| o as u32 + 1)];
-        self.sights.borrow_mut().entry(key).or_insert_with(|| Rc::new(Sight::new(&self.map, at, own))).clone()
+        self.sights.0.lock().unwrap().entry(key).or_insert_with(|| Arc::new(Sight::new(&self.map, at, own))).clone()
     }
 
     /// Nearest zombie in the ring [min, max] (and cone) that can be seen.
@@ -3052,7 +3069,7 @@ mod special_tests {
         assert_eq!((g.specials[0].ability, g.specials[0].radius), (Ability::CommandPost, 650.0));
         let mut m = (*g.map).clone();
         m.stages = vec![vec![p(0.0, 0.0), p(m.w, 0.0), p(m.w, m.h), p(0.0, m.h)]];
-        g.map = Rc::new(m);
+        g.map = Arc::new(m);
         assert_eq!(g.next_stage().unwrap().specials[0].ability, Ability::CommandPost);
         g.start();
         assert!(g.set_ability(0, Ability::Supply).is_err(), "planning only");
