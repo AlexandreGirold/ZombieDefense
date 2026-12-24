@@ -1580,8 +1580,7 @@ impl Game {
 
     /// Where an area weapon should fire: a thick crowd, preferably near a safe zone, with some luck
     /// so that guns do not all pick the same spot. Scored on the coarse zombie grid.
-    /// `speed` is the shell speed to lead the crowd by; infinite aims where it stands.
-    fn area_target(&mut self, from: P, min: f32, max: f32, speed: f32) -> Option<P> {
+    fn area_target(&mut self, from: P, min: f32, max: f32) -> Option<P> {
         let bw = (self.map.w / BUCKET) as usize + 1;
         let mut best: Option<(f32, usize)> = None;
         for b in 0..self.bucket_start.len().saturating_sub(1) {
@@ -1611,12 +1610,7 @@ impl Game {
         let (_, b) = best?;
         let (start, end) = (self.bucket_start[b] as usize, self.bucket_start[b + 1] as usize);
         let pick = start + (self.rng.f() * (end - start) as f32) as usize % (end - start);
-        let z = self.zombies[self.bucket_items[pick] as usize];
-        // Aim ahead of where the group is heading; gunners guess imperfectly.
-        let flight = z.pos.dist(from) / speed.max(1.0);
-        let len = z.dir.dist(p(0.0, 0.0));
-        let lead = if len > 0.0 { (z.speed * flight * self.rng.range(0.3, 1.0)).min(120.0) / len } else { 0.0 };
-        Some(self.clamp(p(z.pos.x + z.dir.x * lead, z.pos.y + z.dir.y * lead)))
+        Some(self.zombies[self.bucket_items[pick] as usize].pos)
     }
 
     /// Live zombies within `radius` of `at`.
@@ -2076,7 +2070,7 @@ impl Game {
                 }
                 Kind::Mortar => {
                     let max = (600.0 + 2.0 * height) * reach;
-                    match self.area_target(u.pos, 160.0, max, self.tune.mortar_shell_speed) {
+                    match self.area_target(u.pos, 160.0, max) {
                         Some(at) => {
                             let damage = 10.0 * [1.0, 3.0, 6.0, 12.0][u.level];
                             let delay = at.dist(u.pos) / self.tune.mortar_shell_speed.max(1.0);

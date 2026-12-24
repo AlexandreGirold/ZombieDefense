@@ -12,7 +12,7 @@
 >
 > **Owner decision (2026-12-24):** area weapons target the thickest crowd in range, favouring spots near safe zones, with some randomness. Our blasts never kill people inside an intact safe zone but do kill them outside (only the nuke ignores zones); single-target guns never hurt civilians.
 >
-> **Owner decision (2026-12-24):** shells take time to land (longer when farther), hit where they were aimed, and friendly fire is judged on landing. Guns lead a moving group imperfectly; show the shell and a faint landing mark.
+> **Owner decision (2026-12-24):** shells take time to land (longer when farther), hit where they were aimed, and friendly fire is judged on landing. Shells are fast and guns do not aim ahead; show the shell and a faint landing mark.
 >
 > **Owner decision (2026-12-24):** no co-op for now. Do not build or prepare for the 4-player co-op in Part 10.
 

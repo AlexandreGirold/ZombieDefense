@@ -423,7 +423,7 @@ impl Game {
             };
             // The gunship looks under its circle, the others around themselves.
             let around = if k == VKind::Gunship { v.goal } else { v.pos };
-            let Some(aimed) = self.area_target(around, min, max, f32::INFINITY) else {
+            let Some(aimed) = self.area_target(around, min, max) else {
                 v.cooldown = 0.5;
                 return;
             };

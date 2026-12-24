@@ -116,7 +116,7 @@ impl Default for Tuning {
             outbreaks_min: 3,
             target_zone_weight: 1.0,
             target_randomness: 0.5,
-            mortar_shell_speed: 80.0,
+            mortar_shell_speed: 200.0,
             civ_calm_speed: 3.0,
             civ_panic_speed: 13.0,
             civ_panic_radius: 40.0,
