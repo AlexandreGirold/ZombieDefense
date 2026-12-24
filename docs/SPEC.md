@@ -1,5 +1,7 @@
 # Zombie Defense: full brief
 
+> **Owner request (2026-12-24):** civilians head for safety even without Broadcast. Choices made for it: a calm person walks to the nearest open gate within 180 m (panel), at about 5 m/s (panel), after up to 20 s (panel), with pauses, and holds back while zombies are on the road ahead. Corridors and holds override this; a follower keeps the order until arriving or panicking. Broadcast overrides all three.
+>
 > **Owner decision (2026-12-24):** a red circle marks a breached stretch of wall, and any gate or wall section at 25% health or less (a tuning value), one circle per damaged stretch.
 >
 > **Owner decision (2026-12-24):** when 100 or fewer zombies are left and nobody has been infected for 60 seconds (both tuning values), the stragglers die out over a few seconds, stuck or not. This adds to the stalled-horde countdown.
