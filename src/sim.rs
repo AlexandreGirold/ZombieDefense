@@ -287,6 +287,15 @@ impl Game {
                 building_at[y * gw + x] = i as u32 + 1;
             });
         }
+        // A last row or column centred outside the map takes its neighbour's terrain, or rivers leak round the edge.
+        for c in 0..n {
+            if (c % gw) as f32 * CELL + CELL * 0.5 >= map.w {
+                terrain[c] = terrain[c - 1];
+            }
+            if (c / gw) as f32 * CELL + CELL * 0.5 >= map.h {
+                terrain[c] = terrain[c - gw];
+            }
+        }
         // Streets stay open even where footprints touch or overlap them.
         for r in &map.roads {
             fill_line(&r.pts, r.width.min(6.0), s, gw, gh, |x, y| {
@@ -2132,5 +2141,24 @@ mod bench {
                 println!("{name} +{extra}: load {load:?}, avg {:.2} ms, worst {worst:.1} ms, peak zombies {peak}, end t={:.0}s civs {} {:?}", total / steps as f64, g.time, g.civs.len(), g.phase);
             }
         }
+    }
+}
+#[cfg(test)]
+mod paris_river {
+    use super::*;
+
+    #[test]
+    fn seine_is_only_crossed_by_its_bridges() {
+        let mut g = Game::new(Map::parse(include_str!("../maps/paris.map")).unwrap(), 0, 7);
+        let find = |g: &Game, q: P| (0..g.terrain.len()).filter(|&c| g.walkable(c)).min_by(|&a, &b| g.center(a).dist(q).total_cmp(&g.center(b).dist(q))).unwrap();
+        let (north, south) = (find(&g, p(1465.0, 300.0)), find(&g, p(1100.0, 1300.0)));
+        let mut field = vec![UNREACHED; g.terrain.len()];
+        g.flood(&mut field, std::iter::once(north), UNREACHED - 1, |g, _, b| g.walkable(b));
+        assert!(field[south] != UNREACHED);
+        for i in 0..g.bridges.len() {
+            g.collapse(i);
+        }
+        g.flood(&mut field, std::iter::once(north), UNREACHED - 1, |g, _, b| g.walkable(b));
+        assert!(field[south] == UNREACHED);
     }
 }

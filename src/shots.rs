@@ -100,10 +100,12 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     let mut g2 = app.game.clone();
     println!("bridges {} lines {}", g2.bridges.len(), app.bridge_lines.len());
     for i in 0..g2.bridges.len() { g2.collapse(i); }
+    let h = app.cam;
+    app.cam = Cam::fit(app.game.map.w, app.game.map.h, h.screen);
     let keep = std::mem::replace(&mut app.game, g2);
     app.update(0.0);
     shot(app, dir, "tmp_collapsed").await?;
-    app.act(Action::Pick(Tool::None));
+    app.cam = h;
     app.game = keep;
     app.game.dirty = true;
     app.update(0.0);

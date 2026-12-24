@@ -332,7 +332,7 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         }
     }
     for c in &g.civs {
-        dot(cam, c.pos, 1.2, 2.0, WHITE);
+        dot(cam, c.pos, 1.2, 2.5, WHITE);
     }
     // Glow under the horde; skipped for huge hordes to spare the fill rate.
     if g.zombies.len() < 8000 {
@@ -341,7 +341,7 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         }
     }
     for z in &g.zombies {
-        dot(cam, z.pos, 2.0, 3.0, Color::from_rgba(112, 255, 168, 255));
+        dot(cam, z.pos, 2.2, 3.5, Color::from_rgba(112, 255, 168, 255));
     }
     for of in &g.officers {
         dot(cam, of.pos, 2.4, 3.5, Color::new(0.3, 0.55, 1.0, 1.0));
@@ -374,6 +374,14 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
             danger(cam, at, r);
             for (grow, a) in [(1.2, 0.6), (1.45, 0.3)] {
                 circle(cam, at, r * (grow + 0.1 * pulse), 3.0, Color::new(1.0, 0.1, 0.1, a));
+            }
+            // Off screen: a marker on the edge of the map area points the way.
+            let s = cam.to_screen(at);
+            let edge = s.clamp(vec2(16.0, TOP + 16.0), vec2(cam.screen.0 - 16.0, cam.screen.1 - BOTTOM - 16.0));
+            if !cam.sees(s, 0.0) || s.y > cam.screen.1 - BOTTOM {
+                let dir = (s - edge).normalize_or_zero();
+                let side = vec2(-dir.y, dir.x) * 9.0;
+                draw_triangle(edge + dir * 14.0, edge + side, edge - side, Color::new(1.0, 0.15, 0.15, 0.6 + 0.4 * pulse));
             }
         }
     }
