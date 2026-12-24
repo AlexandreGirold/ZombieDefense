@@ -23,7 +23,6 @@ pub enum Model {
     Mortar,
     Howitzer,
     Mlrs,
-    Garrison,
     Sniper,
     Railgun,
     FireMortar,
@@ -35,7 +34,7 @@ pub enum Model {
 }
 
 impl Model {
-    pub const ALL: [Model; 19] = [
+    pub const ALL: [Model; 18] = [
         Model::Helicopter,
         Model::Medivac,
         Model::Gunship,
@@ -48,7 +47,6 @@ impl Model {
         Model::Mortar,
         Model::Howitzer,
         Model::Mlrs,
-        Model::Garrison,
         Model::Sniper,
         Model::Railgun,
         Model::FireMortar,
@@ -59,7 +57,7 @@ impl Model {
 
     fn on_roof(self) -> bool {
         use Model::*;
-        matches!(self, Turret | Mortar | Howitzer | Mlrs | Garrison | Sniper | Railgun | FireMortar | GasMortar)
+        matches!(self, Turret | Mortar | Howitzer | Mlrs | Sniper | Railgun | FireMortar | GasMortar)
     }
 }
 
@@ -432,23 +430,6 @@ impl Shape {
                     let hole = half * 0.64;
                     s.muzzle(a, b, &rect(-hole, hole, -hole, hole), DARK);
                 }
-                s
-            }
-            Model::Garrison => {
-                let sand = rgb(214, 190, 138);
-                let mut s = Shape::new(6.0, 40.0);
-                s.shadow(&sym(&[(2.6, 1.4), (1.2, 2.8), (-1.8, 2.4)]), 0.6, 0.45);
-                // Three soldiers behind a bend of sandbags.
-                for (x, y) in [(-1.6, 0.0), (-0.3, -1.6), (-0.3, 1.6)] {
-                    s.cuboid((x - 0.4, x + 0.4), (y - 0.75, y + 0.75), (0.0, 1.3), NAVY);
-                    s.cuboid((x + 0.2, x + 2.5), (y + 0.2, y + 0.45), (1.2, 1.4), DARK);
-                    s.block(&ring(6, 0.48).iter().map(|q| *q + vec2(x, y)).collect::<Vec<_>>(), (1.3, 1.8), (1.0, 1.0), x, GLASS, Some(GLASS));
-                }
-                for side in [-1.0f32, 1.0] {
-                    let o = [(1.7, 1.2), (2.5, 1.2), (1.4, 3.0), (0.6, 3.0)].map(|(x, y)| vec2(x, y * side));
-                    s.block(&o, (0.0, 0.9), (1.0, 1.0), 0.0, sand, Some(sand));
-                }
-                s.cuboid((1.7, 2.5), (-1.2, 1.2), (0.0, 0.9), sand);
                 s
             }
             Model::Sniper => {

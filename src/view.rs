@@ -649,7 +649,6 @@ pub fn unit_size(cam: &Cam) -> f32 {
 /// Model of a roof gun; traps have none.
 fn gun_model(kind: Kind) -> Option<Model> {
     Some(match kind {
-        Kind::Garrison => Model::Garrison,
         Kind::Mortar => Model::Mortar,
         Kind::Sniper => Model::Sniper,
         Kind::Turret => Model::Turret,
@@ -658,7 +657,7 @@ fn gun_model(kind: Kind) -> Option<Model> {
         Kind::Mlrs => Model::Mlrs,
         Kind::FireMortar => Model::FireMortar,
         Kind::GasMortar => Model::GasMortar,
-        Kind::Spikes | Kind::Mine | Kind::C4 | Kind::ChemMine | Kind::Napalm | Kind::Oil => return None,
+        Kind::Garrison | Kind::Spikes | Kind::Mine | Kind::C4 | Kind::ChemMine | Kind::Napalm | Kind::Oil => return None,
     })
 }
 
@@ -681,6 +680,8 @@ pub fn guns(cam: &Cam, g: &Game) -> Vec<(Model, Pose)> {
 pub fn unit_ghost(cam: &Cam, g: &Game, fleet: &Fleet, u: &Unit, ok: bool) {
     match gun(cam, g, u) {
         Some((model, pose)) => fleet.ghost(cam, model, &pose, ok),
+        // A garrison is just its coloured roof; the icon only marks a spot with no building.
+        None if u.kind == Kind::Garrison && u.building.is_some() => {}
         None => unit_icon(cam, u.kind, u.pos, if ok { 0.8 } else { 0.35 }),
     }
 }
@@ -958,7 +959,7 @@ pub fn enclosure(cam: &Cam, g: &Game, zones: &[&[P]]) -> Vec<(usize, P, usize)> 
             continue;
         }
         let at = |k: usize| lift(cam, cam.to_screen(pts[k % pts.len()]), building.height);
-        let all = count == pts.len();
+        let all = Game::enclosed(count, pts.len());
         if all {
             // A roof with a gun on it keeps the gun's colour and only gets the edge.
             if !held.contains(&s.building) {
@@ -1527,7 +1528,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     fleet.draw(cam, &guns(cam, g));
     for u in g.units.iter().filter(|u| !u.dead) {
         let top = unit_screen(cam, g, u);
-        if gun_model(u.kind).is_none() {
+        if gun_model(u.kind).is_none() && !(u.kind == Kind::Garrison && u.building.is_some()) {
             unit_icon(cam, u.kind, u.pos, 1.0);
         }
         if cam.zoom >= cam.close() && u.kind.on_roof() && u.kind != Kind::Turret {

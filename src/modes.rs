@@ -273,7 +273,7 @@ mod tests {
     fn normal_is_the_plain_game() {
         let (a, b) = (Game::new(test_map(), 200, 1), Game::ruled(test_map(), 200, 1, 1, Rules::default()));
         assert_eq!((a.cash, a.sp, a.initial_civs, a.specials.len(), a.zombie_hp()), (b.cash, b.sp, b.initial_civs, b.specials.len(), b.zombie_hp()));
-        assert_eq!((a.cash, a.zombie_hp(), Rules::default().tag()), (starting_cash(200), 1.0, ""));
+        assert_eq!((a.cash, a.zombie_hp(), Rules::default().tag()), (starting_cash(200, &Tuning::default()), 1.0, ""));
     }
 
     #[test]
@@ -360,7 +360,7 @@ mod tests {
     #[test]
     fn inside_the_walls_guns_need_a_zone() {
         let mut g = game(rules(Mode::Normal, &[Mutator::InsideWalls]));
-        assert_eq!(g.cash, (starting_cash(200) as f32 * 1.1).round() as i32);
+        assert_eq!(g.cash, (starting_cash(200, &Tuning::default()) as f32 * 1.1).round() as i32);
         g.cash = 9000;
         assert!(g.place(Kind::Garrison, p(115.0, 115.0)).is_err());
         g.add_wall(square(60.0, 60.0, 120.0), true).unwrap();
@@ -377,7 +377,7 @@ mod tests {
         let g = Game::ruled(paris(), 10_000, 1, 2, rules(Mode::Normal, &[Mutator::Landmark]));
         let want = (g.walkable_land / 1e6 * 4.0).round() as usize;
         assert!(g.specials.len() == want.max(plain.specials.len()) && want > 0, "{} {want} {}", g.specials.len(), plain.specials.len());
-        assert_eq!(g.cash, (starting_cash(g.initial_civs) as f32 * 0.65).round() as i32);
+        assert_eq!(g.cash, (starting_cash(g.initial_civs, &g.tune) as f32 * 0.65).round() as i32);
     }
 
     #[test]
@@ -415,13 +415,13 @@ mod tests {
             (0..4000).filter(|_| g.mutation() == Mutant::Swimmer).count() as f32 / 4000.0
         };
         assert!((share(Rules::default()) - 0.1).abs() < 0.02 && (share(rules(Mode::Normal, &[Mutator::Swimmers])) - 0.3).abs() < 0.03);
-        assert_eq!(game(rules(Mode::Normal, &[Mutator::Swimmers])).cash, (starting_cash(200) as f32 * 1.15).round() as i32);
+        assert_eq!(game(rules(Mode::Normal, &[Mutator::Swimmers])).cash, (starting_cash(200, &Tuning::default()) as f32 * 1.15).round() as i32);
     }
 
     #[test]
     fn tough_horde_runs_from_5_to_40_hp() {
         let mut g = game(rules(Mode::Normal, &[Mutator::Tough]));
-        assert_eq!((g.zombie_hp(), g.cash), (5.0, (starting_cash(200) as f32 * 1.35).round() as i32));
+        assert_eq!((g.zombie_hp(), g.cash), (5.0, (starting_cash(200, &Tuning::default()) as f32 * 1.35).round() as i32));
         g.time = 1e6;
         assert_eq!(g.zombie_hp(), 40.0);
     }
