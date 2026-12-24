@@ -8,6 +8,7 @@ use macroquad::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
+use std::rc::Rc;
 
 /// Height of the top info panel and of the bottom build bar.
 pub const TOP: f32 = 48.0;
@@ -397,6 +398,24 @@ fn ranges(g: &Game, live: &mut Live) {
     let mut bytes = vec![0u8; w * h * 4];
     let mut over = vec![0u8; w * h];
     for (lo, hi, u) in guns {
+        // A touch stronger per overlapping gun, up to a low cap.
+        let mut paint = |x: usize, y: usize| {
+            over[y * w + x] = (over[y * w + x] + 1).min(4);
+            bytes[(y * w + x) * 4..][..4].copy_from_slice(&[RANGE.0, RANGE.1, RANGE.2, 26 + 9 * over[y * w + x]]);
+        };
+        if matches!(u.kind, Kind::Garrison | Kind::Turret | Kind::Sniper | Kind::Railgun) {
+            let s = seen(g, u, lo, hi);
+            // Mask cells whose centre lies in [from, from + len).
+            let span = |from: f32, len: f32, max: usize| ((from / RANGE_CELL - 0.5).ceil().max(0.0) as usize)..(((from + len) / RANGE_CELL - 0.5).ceil().max(0.0) as usize).min(max);
+            for &(rx, ry, rw) in &s.1 {
+                for y in span(ry, s.0, h) {
+                    for x in span(rx, rw, w) {
+                        paint(x, y);
+                    }
+                }
+            }
+            continue;
+        }
         let cells = |v: f32, len: usize| ((v.max(0.0) / RANGE_CELL) as usize).min(len);
         for y in cells(u.pos.y - hi, h)..cells(u.pos.y + hi + RANGE_CELL, h) {
             for x in cells(u.pos.x - hi, w)..cells(u.pos.x + hi + RANGE_CELL, w) {
@@ -404,9 +423,7 @@ fn ranges(g: &Game, live: &mut Live) {
                 let d = (dx * dx + dy * dy).sqrt();
                 let turned = (dy.atan2(dx) - u.aim + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 if d >= lo && d <= hi && u.kind.cone().map_or(true, |c| turned.abs() <= c) {
-                    // A touch stronger per overlapping gun, up to a low cap.
-                    over[y * w + x] = (over[y * w + x] + 1).min(4);
-                    bytes[(y * w + x) * 4..][..4].copy_from_slice(&[RANGE.0, RANGE.1, RANGE.2, 26 + 9 * over[y * w + x]]);
+                    paint(x, y);
                 }
             }
         }
@@ -562,11 +579,6 @@ pub fn unit_icon(cam: &Cam, kind: Kind, at: P, alpha: f32) {
         let m = measure_text(letter, None, size, 1.0);
         draw_text(letter, s.x - m.width * 0.5, s.y + m.offset_y * 0.5, size as f32, Color::new(0.0, 0.0, 0.0, alpha));
     }
-}
-
-fn tinted_range(cam: &Cam, at: P, radius: f32) {
-    disc(cam, at, radius, Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 26));
-    circle(cam, at, radius, 1.5, Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 220));
 }
 
 /// Colour a building's roof.
@@ -747,6 +759,140 @@ pub fn classes(cam: &Cam, g: &Game) {
     }
 }
 
+/// Grey through light blue to dark blue: 0, 10, 30 and 100 m.
+fn height_color(h: f32) -> Color {
+    const STOPS: [(f32, [u8; 3]); 4] = [(0.0, [150, 150, 155]), (10.0, [160, 205, 245]), (30.0, [70, 125, 220]), (100.0, [15, 30, 110])];
+    let i = STOPS.iter().position(|s| s.0 >= h).unwrap_or(3).max(1);
+    let ((h0, a), (h1, b)) = (STOPS[i - 1], STOPS[i]);
+    let t = ((h - h0) / (h1 - h0)).clamp(0.0, 1.0);
+    let c: [u8; 3] = std::array::from_fn(|k| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t) as u8);
+    Color::from_rgba(c[0], c[1], c[2], 255)
+}
+
+const UNKNOWN: Color = Color::new(0.72, 0.58, 0.4, 1.0);
+
+/// Ground from low (dark green) over yellow to high (white), `t` in 0..1.
+fn ground_color(t: f32) -> Color {
+    const STOPS: [[f32; 3]; 4] = [[0.08, 0.28, 0.22], [0.35, 0.55, 0.25], [0.8, 0.65, 0.3], [0.97, 0.95, 0.9]];
+    let x = t.clamp(0.0, 1.0) * 3.0;
+    let i = (x as usize).min(2);
+    let c: [f32; 3] = std::array::from_fn(|k| STOPS[i][k] + (STOPS[i + 1][k] - STOPS[i][k]) * (x - i as f32));
+    Color::new(c[0], c[1], c[2], 1.0)
+}
+
+thread_local! {
+    /// The elevation grid as a picture, for the map it was made from.
+    static HILLS: RefCell<Option<(usize, Texture2D, f32, f32)>> = const { RefCell::new(None) };
+}
+
+/// Shade the whole map by ground elevation; returns the lowest and highest ground.
+fn ground_shade(cam: &Cam, g: &Game, alpha: f32) -> Option<(f32, f32)> {
+    let e = &g.map.elev;
+    if e.h.is_empty() {
+        return None;
+    }
+    HILLS.with(|c| {
+        let mut slot = c.borrow_mut();
+        let key = Rc::as_ptr(&g.map) as usize;
+        if slot.as_ref().map_or(true, |s| s.0 != key) {
+            let (lo, hi) = e.h.iter().fold((f32::MAX, f32::MIN), |m, &h| (m.0.min(h), m.1.max(h)));
+            let bytes = e.h.iter().flat_map(|&h| -> [u8; 4] { ground_color((h - lo) / (hi - lo).max(1.0)).into() }).collect();
+            let t = Texture2D::from_image(&Image { bytes, width: e.cols as u16, height: e.rows as u16 });
+            t.set_filter(FilterMode::Linear);
+            *slot = Some((key, t, lo, hi));
+        }
+        let (_, t, lo, hi) = slot.as_ref().unwrap();
+        let o = cam.to_screen(p(0.0, 0.0));
+        let size = vec2(g.map.w, g.map.h) * cam.zoom;
+        draw_texture_ex(t, o.x, o.y, Color::new(1.0, 1.0, 1.0, alpha), DrawTextureParams { dest_size: Some(size), ..Default::default() });
+        Some((*lo, *hi))
+    })
+}
+
+/// View 1: buildings by height over faintly shaded hills. View 2: the ground itself. Each with a legend.
+pub fn elevation(cam: &Cam, g: &Game, view: u8) {
+    let range = ground_shade(cam, g, if view == 1 { 0.25 } else { 0.8 });
+    let items: Vec<(String, Color)> = if view == 1 {
+        let (from, to) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(cam.screen.0, cam.screen.1)));
+        for (i, b) in g.map.buildings.iter().enumerate() {
+            let c = b.center;
+            if c.x > from.x - 60.0 && c.x < to.x + 60.0 && c.y > from.y - 60.0 && c.y < to.y + 60.0 {
+                fill_building(cam, g, i, if b.unknown { UNKNOWN } else { height_color(b.height) });
+            }
+        }
+        let stops = [0.0, 10.0, 30.0, 100.0].map(|h| (format!("{h:.0} m"), height_color(h)));
+        stops.into_iter().chain([("unknown".to_string(), UNKNOWN)]).collect()
+    } else {
+        match range {
+            Some((lo, hi)) => (0..4).map(|i| (format!("{:.0} m", lo + (hi - lo) * i as f32 / 3.0), ground_color(i as f32 / 3.0))).collect(),
+            None => vec![("no elevation data".to_string(), UNKNOWN)],
+        }
+    };
+    let (x, y) = (cam.screen.0 * 0.5 - 200.0, TOP + 8.0);
+    draw_rectangle(x, y, 400.0, 28.0, Color::new(0.04, 0.04, 0.07, 0.9));
+    for (i, (label, color)) in items.into_iter().enumerate() {
+        let x = x + 10.0 + i as f32 * 78.0;
+        draw_rectangle(x, y + 8.0, 12.0, 12.0, color);
+        draw_text(&label, x + 16.0, y + 19.0, 16.0, WHITE);
+    }
+}
+
+/// What a gun sees: cell size in metres and runs (x, y, width).
+pub type Seen = Rc<(f32, Vec<(f32, f32, f32)>)>;
+
+thread_local! {
+    static SEEN: RefCell<HashMap<[u32; 8], Seen>> = RefCell::new(HashMap::new());
+}
+
+/// What a direct-fire gun sees between `lo` and `hi` metres. Worked out once per placement.
+pub fn seen(g: &Game, u: &Unit, lo: f32, hi: f32) -> Seen {
+    // Aim in 2 degree steps, so dragging a cone does not redo it every frame.
+    let aim = u.kind.cone().map_or(0.0, |_| (u.aim.to_degrees() / 2.0).round() * 2.0).to_radians();
+    let key = [Rc::as_ptr(&g.map) as usize as u32, g.stage as u32, u.pos.x.to_bits(), u.pos.y.to_bits(), lo.to_bits(), hi.to_bits(), aim.to_bits(), u.building.map_or(0, |b| b as u32 + 1)];
+    if let Some(s) = SEEN.with(|c| c.borrow().get(&key).cloned()) {
+        return s;
+    }
+    // shortcut: coarser cells for very long reaches, so the first look stays quick.
+    let size = (hi / 150.0).max(RANGE_CELL);
+    let first = |v: f32| ((v - hi).max(0.0) / size) as usize;
+    let last = |v: f32, edge: f32| ((v + hi).min(edge) / size).ceil() as usize;
+    let sight = g.sight(u.pos, u.building);
+    let mut runs: Vec<(f32, f32, f32)> = Vec::new();
+    for y in first(u.pos.y)..last(u.pos.y, g.map.h) {
+        for x in first(u.pos.x)..last(u.pos.x, g.map.w) {
+            let q = p((x as f32 + 0.5) * size, (y as f32 + 0.5) * size);
+            let d = q.dist(u.pos);
+            let turned = ((q.y - u.pos.y).atan2(q.x - u.pos.x) - aim + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            if d < lo || d > hi || u.kind.cone().is_some_and(|c| turned.abs() > c) || !sight.sees(q) {
+                continue;
+            }
+            let (x0, y0) = (x as f32 * size, y as f32 * size);
+            match runs.last_mut() {
+                Some(r) if r.1 == y0 && (r.0 + r.2 - x0).abs() < 0.1 => r.2 += size,
+                _ => runs.push((x0, y0, size)),
+            }
+        }
+    }
+    let s = Rc::new((size, runs));
+    SEEN.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 256 {
+            c.clear();
+        }
+        c.insert(key, s.clone());
+    });
+    s
+}
+
+/// Paint what a direct-fire gun sees.
+pub fn draw_seen(cam: &Cam, g: &Game, u: &Unit, lo: f32, hi: f32, color: Color) {
+    let s = seen(g, u, lo, hi);
+    for &(x, y, w) in &s.1 {
+        let at = cam.to_screen(p(x, y));
+        draw_rectangle(at.x, at.y, w * cam.zoom, s.0 * cam.zoom, color);
+    }
+}
+
 /// Inside a populated, unbreached zone a unit reloads for free.
 pub fn supplied(g: &Game, u: &Unit) -> bool {
     let zone = g.inside[g.cell(u.pos)] as usize;
@@ -758,10 +904,14 @@ pub fn range(cam: &Cam, g: &Game, u: &Unit) {
     let col = Color::new(0.8, 0.9, 1.0, 0.85);
     let (min, max) = g.reach(u).unwrap_or((0.0, 0.0));
     match u.kind {
-        Kind::Garrison | Kind::Turret => tinted_range(cam, u.pos, max),
+        Kind::Garrison | Kind::Turret => {
+            draw_seen(cam, g, u, min, max, Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 55));
+            circle(cam, u.pos, max, 1.0, Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 120));
+        }
         Kind::Sniper | Kind::Railgun => {
             let half = u.kind.cone().unwrap_or(0.0);
             let at = |a: f32, d: f32| p(u.pos.x + a.cos() * d, u.pos.y + a.sin() * d);
+            draw_seen(cam, g, u, min, max, Color::new(0.75, 0.45, 1.0, 0.22));
             for side in [-half, half] {
                 line(cam, at(u.aim + side, min), at(u.aim + side, max), 1.5, col);
             }

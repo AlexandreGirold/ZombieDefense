@@ -198,11 +198,8 @@ fn cone(app: &App, u: &Unit) {
         p(u.pos.x + a.cos() * d, u.pos.y + a.sin() * d)
     };
     let col = Color::new(0.8, 0.9, 1.0, 0.85);
+    view::draw_seen(&app.cam, g, u, min, r, Color::new(0.75, 0.45, 1.0, 0.22));
     for i in 0..10 {
-        let [a, b, c, d] = [at(i, min), at(i, r), at(i + 1, r), at(i + 1, min)].map(|q| app.cam.to_screen(q));
-        let fill = Color::new(0.75, 0.45, 1.0, 0.16);
-        draw_triangle(a, b, c, fill);
-        draw_triangle(a, c, d, fill);
         for d in [min, r] {
             view::line(&app.cam, at(i, d), at(i + 1, d), 1.5, col);
         }
@@ -299,6 +296,12 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let (w, h) = (screen_width(), screen_height());
     let mut out = Vec::new();
     let tool = |t: Tool| (Action::Pick(t), app.tool == t);
+    // The view selector, top right.
+    if matches!(g.phase, Phase::Planning | Phase::Battle) {
+        for (i, label) in ["Normal", "[V] Buildings", "Ground"].into_iter().enumerate() {
+            out.push(button(w - 372.0 + i as f32 * 122.0, view::TOP + 6.0, 118.0, 22.0, label, "", Action::View(i as u8), app.view == i as u8));
+        }
+    }
     match g.phase {
         Phase::Planning => {
             let gate = format!("${GATE_COST}");
@@ -661,6 +664,13 @@ pub fn draw(app: &App) {
         ghost(app);
         selection(app);
     }
+
+    let heights = &g.map.elev.credit;
+    let credit = format!("Map data (c) OpenStreetMap contributors{}{heights}", if heights.is_empty() { "" } else { " | Heights: " });
+    let size = measure_text(&credit, None, 14, 1.0);
+    let (x, y) = ((w - size.width) * 0.5, h - BOTTOM - 4.0);
+    draw_rectangle(x - 4.0, y - 12.0, size.width + 8.0, 16.0, Color::new(0.0, 0.0, 0.0, 0.6));
+    text(&credit, x, y, 14.0, DIM);
 
     let top = top_center(w);
     panel(top);

@@ -20,6 +20,9 @@ use view::{Cam, Effect, Trail};
 const PARIS: &str = include_str!("../maps/paris.map");
 const HELSINKI: &str = include_str!("../maps/helsinki.map");
 const KOTKA: &str = include_str!("../maps/kotka.map");
+const PARIS_ELEV: &str = include_str!("../maps/paris.elev");
+const HELSINKI_ELEV: &str = include_str!("../maps/helsinki.elev");
+const KOTKA_ELEV: &str = include_str!("../maps/kotka.elev");
 const CIVILIANS: usize = 6000;
 const SEED: u64 = 7;
 const MAX_STEPS: u32 = 12;
@@ -52,6 +55,7 @@ pub enum Action {
     NewPlan,
     SwitchMap,
     Classes,
+    View(u8),
     Panel,
     /// Control panel: knob index and direction.
     Turn(usize, i32),
@@ -104,6 +108,8 @@ pub struct App {
     pub custom_map: bool,
     /// [C]: colour the special buildings by class.
     pub classes: bool,
+    /// [V]: 0 normal, 1 building height, 2 ground elevation.
+    pub view: u8,
     /// The control panel is open; holds whether the battle was already paused.
     pub panel: Option<bool>,
     /// The loadout screen is open.
@@ -176,6 +182,7 @@ impl App {
             message: None,
             custom_map,
             classes: false,
+            view: 0,
             panel: None,
             loadout: false,
             hint_closed: false,
@@ -248,6 +255,7 @@ impl App {
                 self.points.clear();
             }
             Action::Classes => self.classes = !self.classes,
+            Action::View(v) => self.view = v,
             Action::Pause => self.paused = !self.paused,
             Action::Speed(s) => self.speed = s,
             Action::Detonate => {
@@ -294,8 +302,9 @@ impl App {
             Action::SwitchMap => {
                 if self.game.phase == Phase::Planning {
                     let now = MAPS.iter().position(|m| Map::parse(m.1).is_ok_and(|x| x.name == self.map.name)).unwrap_or(0);
-                    let text = MAPS[(now + 1) % MAPS.len()].1;
-                    let map = Map::parse(text).expect("embedded map");
+                    let (_, text, elev) = MAPS[(now + 1) % MAPS.len()];
+                    let mut map = Map::parse(text).expect("embedded map");
+                    map.add_elev(elev).expect("embedded elevation");
                     let (mouse, tune, stage) = (self.mouse, self.game.tune.clone(), self.game.stage);
                     *self = App::new(map.clone(), false);
                     self.mouse = mouse;
@@ -619,6 +628,9 @@ impl App {
                 self.speed = s;
             }
         }
+        if is_key_pressed(K::V) {
+            self.act(Action::View((self.view + 1) % 3));
+        }
         if is_key_pressed(K::C) {
             self.act(Action::Classes);
         }
@@ -703,6 +715,9 @@ impl App {
     pub fn draw(&self) {
         clear_background(Color::from_rgba(12, 12, 18, 255));
         view::world(&self.cam, &self.game, &self.city, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
+        if self.view > 0 {
+            view::elevation(&self.cam, &self.game, self.view);
+        }
         if self.classes {
             view::classes(&self.cam, &self.game);
         }
@@ -713,17 +728,19 @@ impl App {
 }
 
 /// Built-in maps by `--map` name; [M] cycles through them.
-const MAPS: [(&str, &str); 3] = [("paris", PARIS), ("helsinki", HELSINKI), ("kotka", KOTKA)];
+const MAPS: [(&str, &str, &str); 3] = [("paris", PARIS, PARIS_ELEV), ("helsinki", HELSINKI, HELSINKI_ELEV), ("kotka", KOTKA, KOTKA_ELEV)];
 
 fn load_map(arg: &str) -> Result<(Map, bool), String> {
-    let (text, custom) = match MAPS.iter().find(|m| m.0 == arg) {
-        Some(m) => (m.1.to_string(), false),
+    let (text, elev, custom) = match MAPS.iter().find(|m| m.0 == arg) {
+        Some(m) => (m.1.to_string(), Some(m.2.to_string()), false),
         #[cfg(not(target_arch = "wasm32"))]
-        None => (std::fs::read_to_string(arg).map_err(|e| format!("cannot read map '{arg}': {e}"))?, true),
+        // A .elev file beside a custom map is optional.
+        None => (std::fs::read_to_string(arg).map_err(|e| format!("cannot read map '{arg}': {e}"))?, std::fs::read_to_string(std::path::Path::new(arg).with_extension("elev")).ok(), true),
         #[cfg(target_arch = "wasm32")]
         None => return Err(format!("unknown map '{arg}'")),
     };
-    Map::parse(&text).map(|m| (m, custom)).map_err(|e| format!("cannot load map '{arg}': {e}"))
+    let with_ground = |mut m: Map| elev.map_or(Ok(()), |e| m.add_elev(&e)).map(|()| (m, custom));
+    Map::parse(&text).and_then(with_ground).map_err(|e| format!("cannot load map '{arg}': {e}"))
 }
 
 fn parse_args() -> Result<((Map, bool), Option<String>, Option<String>), String> {

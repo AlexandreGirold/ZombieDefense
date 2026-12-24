@@ -479,7 +479,8 @@ fn road_width(highway: &str) -> f64 {
     }
 }
 
-fn building_height(t: &Tags, id: i64) -> f64 {
+/// Metres; negative when the data has none and this is a guess from the building type.
+fn building_height(t: &Tags) -> f64 {
     for (key, scale) in [("height", 1.0), ("building:levels", 3.0)] {
         let v = tag(t, key).trim_start();
         let num: String = v
@@ -492,7 +493,15 @@ fn building_height(t: &Tags, id: i64) -> f64 {
             }
         }
     }
-    9.0 + (id.unsigned_abs() % 10 * 7 % 10) as f64
+    -match tag(t, "building") {
+        "garage" | "garages" | "shed" | "hut" | "roof" => 3.0,
+        "house" | "detached" | "terrace" | "bungalow" => 7.0,
+        "industrial" | "warehouse" => 8.0,
+        "apartments" | "residential" => 15.0,
+        "commercial" | "office" | "hotel" | "public" => 18.0,
+        "church" | "cathedral" => 20.0,
+        _ => 12.0,
+    }
 }
 
 /// 'W' water, 'B' building, 'P' green, or nothing.
@@ -559,7 +568,7 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
     let polygon = |prefix: String, pts: Vec<Pt>| item(prefix, &clip_poly(pts, w, h), h, false);
     let outline = |prefix: String, refs: &[i64]| polygon(prefix, ring(xy(refs), w, h));
     let prefix = |kind: char, t: &Tags, id: i64| match kind {
-        'B' => format!("B {}", building_height(t, id)),
+        'B' => format!("B {}", building_height(t)),
         k => k.to_string(),
     };
     let closed = |r: &[i64]| r.len() > 3 && r[0] == r[r.len() - 1];

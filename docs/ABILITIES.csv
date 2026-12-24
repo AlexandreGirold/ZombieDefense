@@ -1,0 +1,16 @@
+Building Class,Ability,Direct Activation Price,Indirect Requirement / Cost,Exact Effect
+Civic (Blue),Broadcast,$0,Enclose whole building in Safe Zone,"Calls calm outside crowds within 600–1,500 m toward accessible gates at 23.4 m/s."
+Civic (Blue),Radio Tower,$0,Enclose whole building in Safe Zone,"Boosts firing range of planning units in 650–1,625 m (Battleships included) by +50% (+25% per extra tower)."
+Civic (Blue),Police,$0,Enclose whole building in Safe Zone,Spawns 1 officer every 2 s (up to 100) to guard walls or hunt map-wide (Pursue).
+Civic (Blue),Militia,$0,Enclose whole building in Safe Zone,"On wall breach, arms 35% of civilians within 250–625 m (armed civilians leave your saved count)."
+Armory (Pink),Supply,$0,Enclose whole building in Safe Zone,"Boosts reload speed by +30% (+15% per extra) within 600–1,500 m for planning units."
+Armory (Pink),Command Post,$0,Enclose whole building in Safe Zone,"Boosts fire rate by +25% (+12.5% per extra) within 650–1,625 m for planning guns."
+Armory (Pink),Speed (Roof),$0,Cost of the single gun on that roof,Grants +60% fire rate to the weapon stationed on that building.
+Armory (Pink),Range (Roof),$0,Cost of the single gun on that roof,Grants +40% firing range to the weapon stationed on that building.
+Trade (Yellow),Budget,$0,Enclose whole building in Safe Zone,"Cuts placement cost by 20% within 300–750 m for guns, artillery, traps, and Battleships."
+Trade (Yellow),Reduced Cost (Roof),$0,40% of the single gun's price on that roof,Cuts placement and upgrade cost by 60% for the weapon stationed on that building.
+Trade (Yellow),Repair,$0,Enclose whole building in Safe Zone,Heals standing Safe Zone wall cells within 200–500 m at 40 HP/s (+20 HP/s per extra).
+Rescue (Green),Medic,$0 (Auto),Enclose whole building in Safe Zone,"Officers (Police, Paratroopers, Militia) within 400–1,000 m survive their first bite."
+Rescue (Green),Airlift,$0 (Auto),Enclose whole building in Safe Zone,"Flies 5 civilians/s out of the zone within 200–500 m, permanently banking them as saved."
+Rescue (Green),Evacuate,$0 (Auto),Enclose whole building in Safe Zone,"Evacuates 5 civilians/s from transit hubs within 200–500 m, permanently banking them as saved."
+Fuel (Hazard),Explosive,$0 (Passive),None (active inside or outside zones),"Detonates on blast/fire contact, dealing 100 HP damage across 55 m + 4 m/m width (up to 350 m)."

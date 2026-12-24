@@ -426,7 +426,7 @@ impl Game {
             };
             // The gunship looks under its circle, the others around themselves.
             let around = if k == VKind::Gunship { v.goal } else { v.pos };
-            let Some(aimed) = self.area_target(around, min, max) else {
+            let Some(aimed) = self.area_target(around, min, max, k == VKind::Tank) else {
                 v.cooldown = 0.5;
                 return;
             };

@@ -29,6 +29,8 @@ impl P {
 #[derive(Clone)]
 pub struct Building {
     pub height: f32,
+    /// The map data had no height: `height` is a guess from the building type.
+    pub unknown: bool,
     pub poly: Vec<P>,
     pub center: P,
     pub area: f32,
@@ -117,6 +119,16 @@ pub struct Map {
     pub specials: Vec<(usize, Ability)>,
     /// `A` lines: playable polygon of stage 1, 2, ... each containing the previous.
     pub stages: Vec<Vec<P>>,
+    pub elev: Elev,
+}
+
+/// Ground heights in metres above sea level on a grid, row 0 north. Empty means flat.
+#[derive(Clone, Default)]
+pub struct Elev {
+    pub cols: usize,
+    pub rows: usize,
+    pub h: Vec<f32>,
+    pub credit: String,
 }
 
 pub fn area(poly: &[P]) -> f32 {
@@ -129,6 +141,41 @@ pub fn area(poly: &[P]) -> f32 {
 }
 
 impl Map {
+    /// Ground height at `q`, bilinear between grid cell centres.
+    pub fn ground(&self, q: P) -> f32 {
+        let e = &self.elev;
+        if e.h.is_empty() {
+            return 0.0;
+        }
+        let fx = (q.x / self.w * e.cols as f32 - 0.5).clamp(0.0, (e.cols - 1) as f32);
+        let fy = (q.y / self.h * e.rows as f32 - 0.5).clamp(0.0, (e.rows - 1) as f32);
+        let (x, y) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x + 1).min(e.cols - 1), (y + 1).min(e.rows - 1));
+        let (tx, ty) = (fx - x as f32, fy - y as f32);
+        let row = |y: usize| e.h[y * e.cols + x] * (1.0 - tx) + e.h[y * e.cols + x1] * tx;
+        row(y) * (1.0 - ty) + row(y1) * ty
+    }
+
+    /// Read a `zelev 1` file: credit, size, grid, then one line of heights per row.
+    pub fn add_elev(&mut self, text: &str) -> Result<(), String> {
+        let bad = || "not a valid zelev 1 file".to_string();
+        let mut lines = text.lines();
+        if lines.next() != Some("zelev 1") {
+            return Err(bad());
+        }
+        let mut field = |tag: &str| lines.next().and_then(|l| l.strip_prefix(tag)).ok_or_else(bad);
+        let credit = field("credit ")?.to_string();
+        field("size ")?;
+        let grid: Vec<usize> = field("grid ")?.split_ascii_whitespace().map(|s| s.parse().map_err(|_| bad())).collect::<Result<_, _>>()?;
+        let [cols, rows] = grid[..] else { return Err(bad()) };
+        let h: Vec<f32> = lines.flat_map(str::split_ascii_whitespace).map(|s| s.parse().map_err(|_| bad())).collect::<Result<_, _>>()?;
+        if cols == 0 || rows == 0 || cols.checked_mul(rows) != Some(h.len()) || h.iter().any(|v| !v.is_finite()) {
+            return Err(bad());
+        }
+        self.elev = Elev { cols, rows, h, credit };
+        Ok(())
+    }
+
     pub fn parse(text: &str) -> Result<Map, String> {
         let mut m = Map::default();
         let mut lines = text.lines();
@@ -175,7 +222,8 @@ impl Map {
                 ("B", Some(height)) if pts.len() >= 3 => {
                     let center = roof_point(&pts);
                     let area = area(&pts);
-                    m.buildings.push(Building { height, poly: pts, center, area });
+                    // The importer writes a guessed height as negative.
+                    m.buildings.push(Building { height: height.abs(), unknown: height < 0.0, poly: pts, center, area });
                 }
                 ("R", Some(width)) => m.roads.push(Line { width, pts }),
                 ("G", Some(width)) => m.bridges.push(Line { width, pts }),
@@ -273,6 +321,18 @@ pub fn fill_line(pts: &[P], width: f32, scale: f32, w: usize, h: usize, mut f: i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevation_and_unknown_heights() {
+        let mut m = Map::parse("zmap 1\nsize 100 100\nB -12 1 1 9 1 9 9\n").unwrap();
+        assert!(m.buildings[0].unknown && m.buildings[0].height == 12.0);
+        m.add_elev("zelev 1\ncredit X\nsize 100 100\ngrid 2 2\n0 10\n20 30\n").unwrap();
+        assert_eq!((m.ground(p(25.0, 25.0)), m.ground(p(75.0, 25.0)), m.ground(p(50.0, 50.0))), (0.0, 10.0, 15.0));
+        assert!(m.add_elev("zelev 1\ncredit X\nsize 1 1\ngrid 2 2\n0\n").is_err());
+        for (map, elev) in [(include_str!("../maps/paris.map"), include_str!("../maps/paris.elev")), (include_str!("../maps/helsinki.map"), include_str!("../maps/helsinki.elev")), (include_str!("../maps/kotka.map"), include_str!("../maps/kotka.elev"))] {
+            Map::parse(map).unwrap().add_elev(elev).unwrap();
+        }
+    }
 
     #[test]
     fn roof_point_is_on_the_roof() {

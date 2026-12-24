@@ -4,6 +4,8 @@
 
 use crate::map::{area, fill_line, fill_poly, p, point_in, Ability, Map, Terrain, CELL, P};
 use crate::tuning::{self, Tuning};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Mosh pit pull radius in metres, countdown in seconds, and how many it can trap.
@@ -272,6 +274,7 @@ pub struct Game {
     pub terrain: Vec<Terrain>,
     /// Building index + 1 for building cells (also under roads carved through them).
     building_at: Vec<u32>,
+    sights: RefCell<HashMap<[u32; 3], Rc<Sight>>>,
     pub wall_hp: Vec<f32>,
     /// Index into `zones` for wall cells.
     wall_zone: Vec<u16>,
@@ -550,6 +553,7 @@ impl Game {
             gh,
             terrain,
             building_at,
+            sights: Default::default(),
             wall_hp: vec![0.0; n],
             wall_zone: vec![0; n],
             wall_zone2: vec![0; n],
@@ -1628,9 +1632,9 @@ impl Game {
 
     /// Where an area weapon should fire: a thick crowd, preferably near a safe zone, with some luck
     /// so that guns do not all pick the same spot. Scored on the coarse zombie grid.
-    fn area_target(&mut self, from: P, min: f32, max: f32) -> Option<P> {
+    fn area_target(&mut self, from: P, min: f32, max: f32, sight: bool) -> Option<P> {
         let bw = (self.map.w / BUCKET) as usize + 1;
-        let mut best: Option<(f32, usize)> = None;
+        let mut best: Option<(f32, P)> = None;
         for b in 0..self.bucket_start.len().saturating_sub(1) {
             let (start, end) = (self.bucket_start[b] as usize, self.bucket_start[b + 1] as usize);
             if start == end {
@@ -1652,13 +1656,15 @@ impl Game {
             let luck = self.rng.f() * self.tune.target_randomness;
             let score = (end - start) as f32 * (1.0 + self.tune.target_zone_weight * near) * (1.0 + luck);
             if best.map_or(true, |(s, _)| score > s) {
-                best = Some((score, b));
+                // One of the bucket's zombies, from a random start; a tank needs to see it.
+                let first = (self.rng.f() * (end - start) as f32) as usize;
+                let seen = (0..end - start).map(|i| self.zombies[self.bucket_items[start + (first + i) % (end - start)] as usize].pos).find(|&z| !sight || self.line_of_sight(from, z, None));
+                if let Some(z) = seen {
+                    best = Some((score, z));
+                }
             }
         }
-        let (_, b) = best?;
-        let (start, end) = (self.bucket_start[b] as usize, self.bucket_start[b + 1] as usize);
-        let pick = start + (self.rng.f() * (end - start) as f32) as usize % (end - start);
-        Some(self.zombies[self.bucket_items[pick] as usize].pos)
+        best.map(|b| b.1)
     }
 
     /// Live zombies within `radius` of `at`.
@@ -2014,24 +2020,31 @@ impl Game {
         }
     }
 
-    /// Is the line from `a` to `b` free of buildings (other than the shooter's)?
+    /// Does the ground leave `b` visible from `a`, `own` being the roof the gun stands on? Buildings never block.
     pub fn line_of_sight(&self, a: P, b: P, own: Option<usize>) -> bool {
-        let d = a.dist(b);
-        let steps = (d / CELL) as usize;
-        // From the shooter's eye (1.5 m above their roof) down to a zombie's head.
-        let eye = own.map_or(0.0, |o| self.map.buildings[o].height) + 1.5;
-        let own = own.map_or(0, |o| o as u32 + 1);
+        if self.map.elev.h.is_empty() {
+            return true;
+        }
+        let eye = self.map.ground(a) + own.map_or(0.0, |o| self.map.buildings[o].height) + 1.5;
+        let target = self.map.ground(b) + 1.5;
+        // The elevation grid is about 10 m, so sampling twice that far apart is enough for moving guns.
+        let steps = (a.dist(b) / 20.0).ceil() as usize;
         (1..steps).all(|i| {
             let t = i as f32 / steps as f32;
-            let c = self.cell(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
-            // Scenery outside the stage is Building terrain with no building: it blocks.
-            self.terrain[c] != Terrain::Building
-                || self.building_at[c] > 0 && (self.building_at[c] == own || self.map.buildings[self.building_at[c] as usize - 1].height < eye + (1.5 - eye) * t)
+            self.map.ground(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) < eye + (target - eye) * t
         })
+    }
+
+    /// What a fixed gun sees, worked out once per place.
+    pub fn sight(&self, at: P, own: Option<usize>) -> Rc<Sight> {
+        let key = [at.x.to_bits(), at.y.to_bits(), own.map_or(0, |o| o as u32 + 1)];
+        self.sights.borrow_mut().entry(key).or_insert_with(|| Rc::new(Sight::new(&self.map, at, own))).clone()
     }
 
     /// Nearest zombie in the ring [min, max] (and cone) that can be seen.
     fn find_target(&self, u: &Unit, min: f32, max: f32, cone: Option<f32>, need_sight: bool) -> Option<usize> {
+        // Guns on roofs never move, so their view is kept; vehicles look as they go.
+        let sight = (need_sight && u.building.is_some()).then(|| self.sight(u.pos, u.building));
         // Search close first so dense hordes do not cost a full-range scan.
         let mut r = (min + 40.0).min(max);
         loop {
@@ -2045,7 +2058,8 @@ impl Game {
                 true
             });
             for &(_, i) in found.iter().filter(|f| f.1 != usize::MAX) {
-                if !need_sight || self.line_of_sight(u.pos, self.zombies[i].pos, u.building) {
+                let z = self.zombies[i].pos;
+                if !need_sight || sight.as_ref().map_or_else(|| self.line_of_sight(u.pos, z, None), |s| s.sees(z)) {
                     return Some(i);
                 }
             }
@@ -2127,7 +2141,7 @@ impl Game {
                     }
                     None => u.cooldown = 0.25,
                 },
-                Kind::Mortar | Kind::FireMortar | Kind::GasMortar | Kind::Howitzer | Kind::Mlrs => match self.area_target(u.pos, min, max) {
+                Kind::Mortar | Kind::FireMortar | Kind::GasMortar | Kind::Howitzer | Kind::Mlrs => match self.area_target(u.pos, min, max, false) {
                     Some(target) => {
                         let level = if matches!(u.kind, Kind::FireMortar | Kind::GasMortar) { 1.0 } else { [1.0, 3.0, 6.0, 12.0][u.level] };
                         let damage = w.damage * level;
@@ -2169,13 +2183,26 @@ impl Game {
         self.units = units;
     }
 
-    /// The rail bolt: hurts every zombie on the line through `target` until a building or `range`.
+    /// The rail bolt: hurts every zombie on the line through `target` until a safe zone wall (not the
+    /// one of the zone the gun stands in), rising ground, the map edge or `range`.
     fn pierce(&mut self, u: &Unit, target: P, range: f32, damage: f32) -> u32 {
+        const STEP: f32 = CELL * 0.5;
         let d = u.pos.dist(target).max(0.1);
         let at = |l: f32| p(u.pos.x + (target.x - u.pos.x) * l / d, u.pos.y + (target.y - u.pos.y) * l / d);
-        let mut len = d;
-        while len + 10.0 <= range && self.line_of_sight(u.pos, at(len + 10.0), u.building) {
-            len += 10.0;
+        let own = (self.inside[self.cell(u.pos)] as usize).checked_sub(1);
+        let sight = self.sight(u.pos, u.building);
+        let mut len = 0.0;
+        while len + STEP <= range {
+            let q = at(len + STEP);
+            if q.x < 0.0 || q.y < 0.0 || q.x >= self.map.w || q.y >= self.map.h {
+                break;
+            }
+            let c = self.cell(q);
+            let zone = self.wall_zone[c] as usize;
+            if self.wall_hp[c] > 0.0 && self.zones[zone].closed && own != Some(zone) || !sight.sees(q) {
+                break;
+            }
+            len += STEP;
         }
         let end = at(len);
         let mut hit = Vec::new();
@@ -2793,7 +2820,7 @@ mod tests {
         let mut g = Game::new(test_map(), 0, 1);
         let c = g.cell(p(50.0, 50.0));
         g.terrain[c] = Terrain::Building;
-        assert!(!g.line_of_sight(p(20.0, 50.0), p(80.0, 50.0), None));
+        assert!(g.line_of_sight(p(20.0, 50.0), p(80.0, 50.0), None));
     }
 
     #[test]
@@ -3090,6 +3117,90 @@ mod bench {
 #[path = "nav.rs"]
 mod nav;
 use nav::{steps, STRAIGHT};
+
+const RAYS: usize = 360;
+const SIGHT_STEP: f32 = 10.0;
+
+/// Which ground a fixed gun can see, one ray per degree.
+pub struct Sight {
+    from: P,
+    len: usize,
+    /// Empty on a flat map, where everything is seen.
+    seen: Vec<bool>,
+}
+
+impl Sight {
+    fn new(map: &Map, from: P, own: Option<usize>) -> Sight {
+        let len = (map.w.hypot(map.h) / SIGHT_STEP) as usize + 2;
+        let mut seen = Vec::new();
+        if !map.elev.h.is_empty() {
+            seen = vec![false; RAYS * len];
+            let eye = map.ground(from) + own.map_or(0.0, |o| map.buildings[o].height) + 1.5;
+            for ray in 0..RAYS {
+                let (sin, cos) = (ray as f32 / RAYS as f32 * std::f32::consts::TAU).sin_cos();
+                let mut horizon = f32::MIN;
+                for i in 1..len {
+                    let d = i as f32 * SIGHT_STEP;
+                    let q = p(from.x + cos * d, from.y + sin * d);
+                    if q.x < -SIGHT_STEP || q.y < -SIGHT_STEP || q.x > map.w + SIGHT_STEP || q.y > map.h + SIGHT_STEP {
+                        break;
+                    }
+                    let ground = map.ground(q);
+                    seen[ray * len + i] = (ground + 1.5 - eye) / d >= horizon;
+                    horizon = horizon.max((ground - eye) / d);
+                }
+            }
+        }
+        Sight { from, len, seen }
+    }
+
+    pub fn sees(&self, q: P) -> bool {
+        let i = (q.dist(self.from) / SIGHT_STEP).round() as usize;
+        if self.seen.is_empty() || i == 0 {
+            return true;
+        }
+        let turn = (q.y - self.from.y).atan2(q.x - self.from.x) / std::f32::consts::TAU;
+        let ray = (turn.rem_euclid(1.0) * RAYS as f32).round() as usize % RAYS;
+        i < self.len && self.seen[ray * self.len + i]
+    }
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::*;
+
+    /// A 50 m ridge in the middle of a 600 by 300 m map, with a tall block in front of it.
+    fn game() -> Game {
+        let mut map = Map::parse("zmap 1\nsize 600 300\nB 20 40 140 60 140 60 160 40 160\nB 30 190 20 210 20 210 80 190 80\n").unwrap();
+        map.add_elev("zelev 1\ncredit X\nsize 600 300\ngrid 5 1\n0 0 50 0 0\n").unwrap();
+        Game::new(map, 0, 1)
+    }
+
+    #[test]
+    fn roof_height_adds_reach() {
+        let g = game();
+        let gun = |kind| Unit { kind, pos: p(50.0, 150.0), building: Some(0), level: 0, base: 0, paid: 0, aim: 0.0, ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
+        for (kind, per_metre) in [(Kind::Sniper, 4.7), (Kind::Mortar, 2.0), (Kind::FireMortar, 2.0), (Kind::GasMortar, 2.0)] {
+            let reach = g.reach(&gun(kind)).unwrap().1;
+            assert!((reach - g.tune.weapons[kind as usize].range - 20.0 * per_metre).abs() < 0.01, "{}", kind.name());
+        }
+    }
+
+    #[test]
+    fn hills_block_direct_fire_but_buildings_do_not() {
+        let mut g = game();
+        let (near, over) = (p(100.0, 50.0), p(500.0, 50.0));
+        // A 30 m building stands between `near` and x = 250; nothing but the ridge hides `over`.
+        assert!(g.line_of_sight(near, p(240.0, 50.0), None) && g.sight(near, None).sees(p(240.0, 50.0)));
+        assert!(!g.line_of_sight(near, over, None), "ridge between");
+        assert!(!g.sight(near, None).sees(over));
+        // Tank shells pick only what the tank sees; arcing fire picks anything.
+        g.spawn_zombie(over);
+        g.index_zombies();
+        assert!(g.area_target(near, 0.0, 600.0, true).is_none());
+        assert!(g.area_target(near, 0.0, 600.0, false).is_some());
+    }
+}
 
 #[path = "loadout.rs"]
 mod loadout;
@@ -3401,19 +3512,6 @@ mod review_tests {
         assert!(g.add_gate(p(450.0, 308.0)).is_err());
     }
 
-    #[test]
-    fn tall_shooters_see_over_low_buildings() {
-        let mut m = tests::test_map();
-        let mut tower = m.buildings[0].clone();
-        tower.height = 80.0;
-        tower.poly = sq(40.0, 100.0, 30.0);
-        m.buildings.push(tower);
-        let g = Game::new(m, 0, 1);
-        // The 12 m building at 100..130 stands between x = 55 and the target.
-        let (from, to) = (p(55.0, 115.0), p(200.0, 115.0));
-        assert!(g.line_of_sight(from, to, Some(1)));
-        assert!(!g.line_of_sight(from, to, None));
-    }
 }
 
 #[cfg(test)]
@@ -3424,7 +3522,11 @@ mod horde_bench {
     #[test]
     #[ignore]
     fn horde_time() {
-        let map = Map::parse(include_str!("../maps/paris.map")).unwrap();
+        let mut map = Map::parse(include_str!("../maps/paris.map")).unwrap();
+        // ELEV=0 times the flat map.
+        if std::env::var("ELEV").as_deref() != Ok("0") {
+            map.add_elev(include_str!("../maps/paris.elev")).unwrap();
+        }
         let last = map.stages.len() + 1;
         let mut g = Game::new_stage(map, 6000, 7, last.min(3));
         g.randomize_outbreaks(5);
