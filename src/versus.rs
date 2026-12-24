@@ -324,7 +324,8 @@ impl Versus {
     pub fn winner(&self) -> Option<u8> {
         let [a, b] = [1, 2].map(|seat| {
             let wins = self.results.iter().filter(|r| (r.0 == seat) == r.3).count();
-            let mine = self.results.iter().filter(|r| r.0 == seat).fold((0.0, 0.0), |s, r| (s.0 + r.1, s.1 + r.2));
+            // A fallen round always ends just under the goal, so only the time it lasted counts.
+            let mine = self.results.iter().filter(|r| r.0 == seat).fold((0.0, 0.0), |s, r| (s.0 + if r.3 { r.1 } else { 0.0 }, s.1 + r.2));
             (wins, mine.0, mine.1)
         });
         (a.partial_cmp(&b)).and_then(|o| match o {
@@ -871,7 +872,7 @@ impl App {
                     (format!("Two rounds of {} minutes, then you swap sides.", ROUND_SECONDS as u32 / 60), 18.0, DIM),
                     (format!("The defender wins a round if {SAVE_GOAL:.0}% of the people are safe or alive at the end"), 18.0, DIM),
                     ("(or the horde is wiped out). The zombies win as soon as it falls below that.".to_string(), 18.0, DIM),
-                    ("One round each: whoever saved more while defending takes the match.".to_string(), 18.0, DIM),
+                    ("One round each: most people saved wins; both fell: longest defence.".to_string(), 18.0, DIM),
                 ];
                 let mut y = h * 0.5 - 120.0;
                 for (s, size, c) in lines {
@@ -906,7 +907,7 @@ impl App {
                 let (title, c) = if held == v.defending() { ("YOU WIN THE ROUND", green) } else { ("YOU LOSE THE ROUND", RED) };
                 let mut lines = vec![(title.to_string(), 44.0, c), (format!("{saved:.1}% of the people left after {}:{:02}", time as u32 / 60, time as u32 % 60), 22.0, INK)];
                 for (i, r) in v.results.iter().enumerate() {
-                    lines.push((format!("Round {}: {} defended and saved {:.1}%", i + 1, if mine(r.0) { "you" } else { "the other player" }, r.1), 18.0, DIM));
+                    lines.push((format!("Round {}: {} defended, {:.1}% left after {}:{:02}", i + 1, if mine(r.0) { "you" } else { "the other player" }, r.1, r.2 as u32 / 60, r.2 as u32 % 60), 18.0, DIM));
                 }
                 if v.results.len() >= 2 {
                     let line = match v.winner() {
@@ -989,6 +990,13 @@ pub fn buttons(app: &App) -> Vec<Button> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_both_fall_the_longer_defence_wins() {
+        let mut v = Versus::new();
+        v.results = vec![(1, 39.95, 130.0, false), (2, 39.90, 248.0, false)];
+        assert_eq!(v.winner(), Some(2));
+    }
 
     #[test]
     fn orders_survive_the_wire_and_junk_does_not() {
