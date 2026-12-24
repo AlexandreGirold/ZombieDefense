@@ -12,7 +12,7 @@ fn pose(at: P, heading: f32, alt: f32) -> Pose {
     Pose { at, heading, alt, aim: None, spin: 0.35 }
 }
 
-fn save(dir: &str, name: &str) -> Result<(), String> {
+pub fn save(dir: &str, name: &str) -> Result<(), String> {
     // export_png panics on a bad path, so check the file is writable first.
     let path = format!("{dir}/{name}.png");
     std::fs::File::create(&path).map_err(|e| format!("cannot write {path}: {e}"))?;
@@ -31,7 +31,7 @@ fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
 /// A frame of the game with vehicles above the city and below the panels.
 fn scene(app: &App, fleet: &Fleet, list: &[(Model, Pose)]) {
     clear_background(BLACK);
-    view::world(&app.cam, &app.game, fleet, &app.city, 0, false, &app.walls, &app.tint, &app.trail, &app.effects, 0.0);
+    view::world(&app.cam, &app.game, fleet, &app.city, 0, false, &app.walls, &app.tint, &app.trail, &app.effects, 0.0, None);
     fleet.draw(&app.cam, list);
     crate::ui::draw(app);
 }

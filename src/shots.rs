@@ -131,6 +131,63 @@ async fn shot(app: &mut App, dir: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `--growth DIR`: pictures and frame times of the way through every stage of the map.
+pub async fn growth(app: &mut App, dir: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
+    let dt = 1.0 / 30.0;
+    for _ in 0..3 {
+        app.draw();
+        next_frame().await;
+    }
+    app.open_city();
+    loop {
+        let (mut clock, mut worst, mut all, mut frames) = (0.0f32, 0.0f64, 0.0, 0);
+        while app.growth.is_some() {
+            let t = Instant::now();
+            app.input(dt);
+            app.update(dt);
+            app.draw();
+            // In step with the clock below, whatever this machine's speed.
+            if frames % 10 == 0 {
+                crate::model_shots::save(dir, &format!("stage{}_{clock:.1}s", app.game.stage))?;
+            }
+            app.turn_page(dt);
+            next_frame().await;
+            if frames % 10 != 0 {
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                (worst, all) = (f64::max(worst, ms), all + ms);
+            }
+            (clock, frames) = (clock + dt, frames + 1);
+        }
+        println!("stage {}: {clock:.1} s, {:.1} ms a frame, worst {worst:.1}", app.game.stage, all / (frames - frames / 10) as f64);
+        for name in ["fade", "after"] {
+            app.draw();
+            crate::model_shots::save(dir, &format!("stage{}_{name}", app.game.stage))?;
+            for _ in 0..12 {
+                app.turn_page(dt);
+            }
+            next_frame().await;
+        }
+        if app.game.stage == app.game.stage_count() {
+            return Ok(());
+        }
+        app.game.phase = Phase::Won;
+        for _ in 0..5 {
+            app.update(dt);
+            app.draw();
+            let t = Instant::now();
+            app.turn_page(dt);
+            println!("  prepared in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+            next_frame().await;
+        }
+        app.draw();
+        crate::model_shots::save(dir, &format!("stage{}_won", app.game.stage))?;
+        app.act(Action::NextStage);
+        app.turn_page(dt);
+        next_frame().await;
+    }
+}
+
 pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
     next_frame().await;
