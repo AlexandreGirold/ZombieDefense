@@ -157,7 +157,7 @@ pub struct App {
     pub picker: Option<(usize, usize)>,
     pub grab: Option<(usize, usize)>,
     pub hint_closed: bool,
-    /// (zones, gates) when Ready last warned about a zone without a gate.
+    /// (zones, gates) when Ready last warned.
     warned: Option<(usize, usize)>,
     /// The control panel shows vehicle numbers.
     pub vehicle_page: bool,
@@ -398,9 +398,9 @@ impl App {
                     self.say(Err("Finish or cancel the zone first"));
                 } else if self.game.cash < 0 {
                     self.say(Err("Cash below $0"));
-                } else if self.game.ungated_zone() && self.warned != Some((self.game.zones.len(), self.game.gates.len())) {
+                } else if let Some(warning) = self.game.ready_warning().filter(|_| self.warned != Some((self.game.zones.len(), self.game.gates.len()))) {
                     self.warned = Some((self.game.zones.len(), self.game.gates.len()));
-                    self.say(Err("A zone has no gate, so nobody can get in. Press Ready again to start anyway."));
+                    self.say(Err(warning));
                 } else {
                     self.pick(Tool::None);
                     self.snapshot = Some(self.game.clone());

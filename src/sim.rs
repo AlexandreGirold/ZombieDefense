@@ -396,15 +396,6 @@ fn grant(civs: usize, tune: &Tuning) -> i32 {
     (starting_cash(civs) as f32 * tune.cash_multiplier.max(0.0)).round() as i32
 }
 
-/// Badge name for a stage-1 survival score in percent.
-pub fn badge(score: f32) -> &'static str {
-    [(40.0, "Ruby"), (35.0, "Emerald"), (30.0, "Sapphire"), (25.0, "Diamond"), (17.0, "Gold"), (8.0, "Silver"), (4.0, "Bronze")]
-        .iter()
-        .find(|(t, _)| score >= *t)
-        .map_or("None", |b| b.1)
-}
-
-/// `badge` with the targets of a later stage (SPEC Part 1).
 pub const BADGES: [&str; 8] = ["None", "Bronze", "Silver", "Gold", "Diamond", "Sapphire", "Emerald", "Ruby"];
 
 /// The score each badge from Bronze up needs on this stage.
@@ -419,6 +410,7 @@ pub fn badge_steps(stage: usize) -> [f32; 7] {
     ][stage.clamp(1, 6) - 1]
 }
 
+/// Badge name for a survival score in percent (SPEC Part 1).
 pub fn stage_badge(score: f32, stage: usize) -> &'static str {
     BADGES[badge_steps(stage).iter().filter(|&&t| score >= t).count()]
 }
@@ -1353,9 +1345,16 @@ impl Game {
         [self.zones.iter().any(|z| z.closed), !self.gates.is_empty(), self.units.iter().any(|u| u.kind == Kind::Garrison)]
     }
 
-    /// A safe zone that nobody can walk into.
-    pub fn ungated_zone(&self) -> bool {
-        self.zones.iter().filter(|z| z.closed).any(|z| !self.gates.iter().any(|&g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g, a, b) <= 2.0 * CELL)))
+    /// Why pressing Ready now is probably a mistake.
+    pub fn ready_warning(&self) -> Option<&'static str> {
+        let mut closed = self.zones.iter().filter(|z| z.closed).peekable();
+        if closed.peek().is_none() {
+            Some("No safe zone, so nobody can be saved. Press Ready again to start anyway.")
+        } else if closed.any(|z| !self.gates.iter().any(|&g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g, a, b) <= 2.0 * CELL))) {
+            Some("A zone has no gate, so nobody can get in. Press Ready again to start anyway.")
+        } else {
+            None
+        }
     }
 
     pub fn upgrade_cost(u: &Unit) -> Option<i32> {
@@ -3093,12 +3092,12 @@ mod tests {
     fn the_checklist_and_the_gate_warning_follow_the_plan() {
         let mut g = Game::new(test_map(), 0, 1);
         g.cash = 100_000;
-        assert_eq!((g.starter_ticks(), g.ungated_zone()), ([false; 3], false));
+        assert_eq!((g.starter_ticks(), g.ready_warning().is_some()), ([false; 3], true));
         g.add_wall(vec![p(20.0, 400.0), p(120.0, 400.0), p(120.0, 500.0), p(20.0, 500.0)], true).unwrap();
-        assert_eq!((g.starter_ticks(), g.ungated_zone()), ([true, false, false], true));
+        assert_eq!((g.starter_ticks(), g.ready_warning().is_some()), ([true, false, false], true));
         g.add_gate(p(120.0, 450.0)).unwrap();
         g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
-        assert_eq!((g.starter_ticks(), g.ungated_zone()), ([true; 3], false));
+        assert_eq!((g.starter_ticks(), g.ready_warning().is_some()), ([true; 3], false));
     }
 
     #[test]
@@ -4401,9 +4400,6 @@ mod review_tests {
         g.walkable_land = 159e6;
         assert!((g.max_coverage() - 0.12).abs() < 1e-6);
         assert_eq!((stage_badge(8.0, 1), stage_badge(8.0, 2), stage_badge(72.0, 9)), ("Silver", "Bronze", "Ruby"));
-        for score in 0..50 {
-            assert_eq!(stage_badge(score as f32, 1), badge(score as f32));
-        }
     }
 
     #[test]
