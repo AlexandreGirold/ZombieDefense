@@ -63,6 +63,7 @@ pub enum Action {
     NewPlan,
     SwitchMap,
     Classes,
+    Ranges,
     View(u8),
     Panel,
     /// Control panel: knob index and direction.
@@ -78,6 +79,11 @@ pub enum Action {
     Page,
     /// Control panel: next graphics quality.
     Quality,
+    /// Unit panel: upgrade or refund this unit.
+    LevelUp(usize),
+    SellUnit(usize),
+    /// Units list: select this unit and look at it.
+    Look(usize),
     /// Open the key menu.
     Keys,
     /// Key menu: wait for the new key of this action.
@@ -101,7 +107,7 @@ pub struct KeysPage {
 pub enum Sel {
     /// Index into `Game::specials`.
     Special(usize),
-    /// Index into `Game::units`; only snipers.
+    /// Index into `Game::units`.
     Unit(usize),
 }
 
@@ -141,6 +147,8 @@ pub struct App {
     pub custom_map: bool,
     /// [C]: colour the special buildings by class.
     pub classes: bool,
+    /// Every unit's range at once; otherwise only while placing, or the unit looked at.
+    pub ranges: bool,
     /// [V]: 0 normal, 1 building height, 2 ground elevation.
     pub view: u8,
     /// The control panel is open; holds whether the battle was already paused.
@@ -155,6 +163,8 @@ pub struct App {
     pub picker: Option<(usize, usize)>,
     pub grab: Option<(usize, usize)>,
     pub hint_closed: bool,
+    /// (zones, gates) when Ready last warned.
+    warned: Option<(usize, usize)>,
     /// The control panel shows vehicle numbers.
     pub vehicle_page: bool,
     /// Vehicle taking orders.
@@ -239,16 +249,21 @@ fn take_steps(accum: &mut f32, elapsed: f32) -> u32 {
     n
 }
 
-/// Where most civilians are: the starting view centres here.
+/// Where most civilians are: the view of a map with no stages starts here.
 fn main_crowd(g: &Game) -> P {
     let near = |q: P| g.civs.iter().filter(|c| c.pos.dist(q) < 120.0).count();
     g.civs.iter().step_by(40).map(|c| c.pos).max_by_key(|&q| near(q)).unwrap_or(p(g.map.w * 0.5, g.map.h * 0.5))
 }
 
-/// Fill the window with the current stage, centred on the main crowd.
+/// Fill the window with the current stage, centred on it.
 pub fn start_cam(g: &Game, screen: (f32, f32)) -> Cam {
-    let stage_width = g.stage_poly().map(|poly| poly.iter().map(|q| q.x).fold(f32::MIN, f32::max) - poly.iter().map(|q| q.x).fold(f32::MAX, f32::min));
-    Cam::cover(g.map.w, g.map.h, screen, main_crowd(g), stage_width.map_or(0.0, |w| screen.0 / w))
+    let (mut width, mut center) = (None, None);
+    if let Some(poly) = g.stage_poly() {
+        let lo = poly.iter().fold(p(f32::MAX, f32::MAX), |m, q| p(m.x.min(q.x), m.y.min(q.y)));
+        let hi = poly.iter().fold(p(f32::MIN, f32::MIN), |m, q| p(m.x.max(q.x), m.y.max(q.y)));
+        (width, center) = (Some(hi.x - lo.x), Some(p((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)));
+    }
+    Cam::cover(g.map.w, g.map.h, screen, center.unwrap_or_else(|| main_crowd(g)), width.map_or(0.0, |w| screen.0 / w))
 }
 
 fn fresh_seed() -> u64 {
@@ -298,6 +313,7 @@ impl App {
             message: None,
             custom_map,
             classes: false,
+            ranges: false,
             view: 0,
             panel: None,
             keys: Keys::load(),
@@ -307,6 +323,7 @@ impl App {
             picker: None,
             grab: None,
             hint_closed: false,
+            warned: None,
             vehicle_page: false,
             vehicle: None,
             fleet: models::Fleet::new(),
@@ -386,6 +403,26 @@ impl App {
                     self.loadout = !self.loadout;
                 }
             }
+            Action::LevelUp(i) => {
+                if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
+                    let r = self.run(Cmd::Upgrade(at));
+                    self.say(r);
+                }
+            }
+            Action::SellUnit(i) => {
+                if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
+                    let r = self.run(Cmd::Refund(at));
+                    self.say(r);
+                    self.selected = None;
+                }
+            }
+            Action::Look(i) => {
+                if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
+                    self.cam.center = at;
+                    self.cam.clamp(self.game.map.w, self.game.map.h);
+                    self.selected = Some(Sel::Unit(i));
+                }
+            }
             Action::Page => self.vehicle_page = !self.vehicle_page,
             Action::Quality => {
                 self.cam.quality = (self.cam.quality + 1) % 3;
@@ -398,11 +435,15 @@ impl App {
                     self.say(Err("Finish or cancel the zone first"));
                 } else if self.game.cash < 0 {
                     self.say(Err("Cash below $0"));
+                } else if let Some(warning) = self.game.ready_warning().filter(|_| self.warned != Some((self.game.zones.len(), self.game.gates.len()))) {
+                    self.warned = Some((self.game.zones.len(), self.game.gates.len()));
+                    self.say(Err(warning));
                 } else {
                     self.pick(Tool::None);
                     self.snapshot = Some(self.game.clone());
                     self.game.start();
                     self.paused = false;
+                    self.speed = 1.0;
                     self.accum = 0.0;
                 }
             }
@@ -412,6 +453,7 @@ impl App {
                 self.points.clear();
             }
             Action::Classes => self.classes = !self.classes,
+            Action::Ranges => self.ranges = !self.ranges,
             Action::View(v) => self.view = v,
             Action::Pause => self.paused = !self.paused,
             Action::Speed(s) => self.speed = s,
@@ -514,6 +556,7 @@ impl App {
         self.trail = Trail::default();
         self.tool = Tool::None;
         self.points.clear();
+        self.speed = 1.0;
         self.drag = None;
         self.aiming = None;
         self.corner = None;
@@ -618,7 +661,7 @@ impl App {
                 }
                 let hit = self.game.vehicle_at(at, (12.0f32).max(24.0 / self.cam.zoom));
                 self.selected = if hit.is_some() { None } else { ui::pick_at(self, self.mouse) };
-                if let (Some(Sel::Unit(i)), Phase::Planning) = (self.selected, self.game.phase) {
+                if let (Some(Sel::Unit(i)), Phase::Planning, true) = (self.selected, self.game.phase, matches!(self.selected, Some(Sel::Unit(i)) if self.game.units[i].kind.cone().is_some())) {
                     self.aiming = Some((i, self.mouse));
                 }
                 match (hit, self.vehicle) {
@@ -942,7 +985,7 @@ impl App {
 
     pub fn gate_quote(&self, at: P) -> Result<i32, &'static str> {
         let g = &self.game;
-        g.gate_spot(at)?;
+        g.gate_spot(g.gate_snap(at))?;
         if g.cash < GATE_COST {
             Err("Not enough cash")
         } else {
@@ -952,7 +995,8 @@ impl App {
 
     pub fn draw(&self) {
         clear_background(Color::from_rgba(12, 12, 18, 255));
-        view::world(&self.cam, &self.game, &self.fleet, &self.city, self.view, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
+        let ranges = self.ranges || matches!(self.tool, Tool::Place(_) | Tool::Ship);
+        view::world(&self.cam, &self.game, &self.fleet, &self.city, self.view, ranges, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
         if self.view > 0 {
             view::legend(&self.cam, &self.game, self.view);
         }

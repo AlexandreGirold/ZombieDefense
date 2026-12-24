@@ -324,6 +324,13 @@ impl Game {
             (x, y, n) = (x + (civ.pos.x - z.x) * w, y + (civ.pos.y - z.y) * w, n + 1);
             n < 32
         });
+        for h in self.fires(civ.pos) {
+            // A fire pushes like a zombie at its edge.
+            let (dx, dy) = (civ.pos.x - h.at.x, civ.pos.y - h.at.y);
+            let d = (dx.hypot(dy) - h.radius).max(1.0);
+            let w = 1.0 / ((d * d + 4.0) * dx.hypot(dy).max(1.0)) * d;
+            (x, y, n) = (x + dx * w, y + dy * w, n + 1);
+        }
         if n == 0 && (civ.dir.x != 0.0 || civ.dir.y != 0.0) {
             return civ.dir;
         }
@@ -345,7 +352,9 @@ impl Game {
     }
 
     /// One panicked step.
-    pub(super) fn flee(&self, civ: &mut Civ, i: u64, speed: f32) {
+    /// True if a standing wall was in the way.
+    pub(super) fn flee(&self, civ: &mut Civ, i: u64, speed: f32) -> bool {
+        let mut walled = false;
         let c = self.cell(civ.pos);
         if (self.tick + i) % 8 == 0 || civ.dir.x == 0.0 && civ.dir.y == 0.0 {
             civ.dir = self.escape(civ, i);
@@ -358,8 +367,9 @@ impl Game {
             let n = self.cell(next);
             if next.dist(civ.pos) > 0.01 && (n == c || self.civ_step(c, n)) {
                 civ.pos = next;
-                return;
+                return walled;
             }
+            walled |= self.wall_hp[n] > 0.0;
             // Blocked: think again, then try anything.
             civ.dir = if attempt == 0 {
                 self.escape(civ, i ^ self.tick)
@@ -368,10 +378,30 @@ impl Game {
                 p(a.cos(), a.sin())
             };
         }
+        walled
     }
 
-    /// Is a zombie close enough, and in view, to set off panic? Returns where.
+    /// The way away from a zombie within twice the panic radius, seen or not; zero if there is none.
+    pub(super) fn wary(&self, at: P) -> P {
+        let mut away = p(0.0, 0.0);
+        self.zombies_near(at, 2.0 * self.tune.civ_panic_radius, |i, _| {
+            let z = self.zombies[i].pos;
+            away = unit(at.x - z.x, at.y - z.y);
+            false
+        });
+        away
+    }
+
+    /// Burning ground whose edge is within the panic radius.
+    fn fires(&self, at: P) -> impl Iterator<Item = &Hazard> {
+        self.hazards.iter().filter(move |h| matches!(h.effect, Effect::Fire(..)) && h.at.dist(at) <= h.radius + self.tune.civ_panic_radius)
+    }
+
+    /// Is a zombie close enough, and in view, or a fire close enough, to set off panic? Returns where.
     pub(super) fn scare(&self, at: P) -> Option<P> {
+        if let Some(h) = self.fires(at).next() {
+            return Some(h.at);
+        }
         let (mut seen, mut looks) = (None, 0);
         self.zombies_near(at, self.tune.civ_panic_radius, |i, _| {
             let z = self.zombies[i].pos;
@@ -596,50 +626,79 @@ mod tests {
         assert!(hp(&g, true) < gate && hp(&g, false) == wall);
     }
 
-    /// A crowd against a zone's west wall with the only gate on the far side walks round to it.
     #[test]
-    fn people_walk_round_to_a_gate_without_orders() {
+    fn people_flee_a_breached_zone_to_another() {
         let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
         g.outbreaks.clear();
-        g.add_wall(vec![p(420.0, 250.0), p(500.0, 250.0), p(500.0, 350.0), p(420.0, 350.0)], true).unwrap();
-        g.add_gate(p(500.0, 300.0)).unwrap();
-        g.civs = (0..60).map(|i| Civ { pos: p(400.0 + (i % 6) as f32 * 2.0, 280.0 + (i / 6) as f32 * 4.0), off: p((i as f32 / 60.0) - 0.5, ((i * 7 % 60) as f32 / 60.0) - 0.5), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
-        g.initial_civs = 60;
-        (g.tune.die_out_count, g.tune.civ_gate_reach) = (0, 300.0);
+        for x in [60.0, 420.0] {
+            g.add_wall(vec![p(x, 270.0), p(x + 60.0, 270.0), p(x + 60.0, 330.0), p(x, 330.0)], true).unwrap();
+        }
+        g.add_gate(p(120.0, 300.0)).unwrap();
+        g.add_gate(p(420.0, 300.0)).unwrap();
+        g.civs = (0..30).map(|i| Civ { pos: p(75.0 + (i % 6) as f32 * 5.0, 285.0 + (i / 6) as f32 * 6.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+        g.initial_civs = 30;
+        g.tune.die_out_count = 0;
         g.start();
-        // A zombie stuck far away keeps the round going.
         g.spawn_zombie(p(20.0, 20.0));
         g.zombies[0].stun = 1e9;
-        let inside = |g: &Game| g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
-        for _ in 0..(20.0 / DT) as usize {
+        let c = g.cell(p(60.0, 300.0));
+        g.breach(c);
+        g.walls_changed();
+        for _ in 0..(60.0 / DT) as usize {
             g.step();
         }
-        // They set off one by one.
-        assert!(inside(&g) < 60);
-        for _ in 0..(70.0 / DT) as usize {
-            g.step();
-        }
-        assert_eq!(inside(&g), 60);
+        let there = g.civs.iter().filter(|c| c.pos.x > 420.0 && g.inside[g.cell(c.pos)] > 0).count();
+        assert!(there >= 27, "{there} of 30");
     }
 
+    /// A gate in a slanted wall lets the whole crowd through.
     #[test]
-    fn people_do_not_walk_into_the_horde_to_reach_a_gate() {
+    fn a_slanted_gate_lets_everyone_in() {
+        for dy in [15.0, 30.0, 45.0, 60.0, 90.0] {
+            let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+            g.outbreaks.clear();
+            let (a, b) = (p(420.0, 270.0), p(420.0 + dy, 370.0));
+            g.add_wall(vec![a, p(520.0, 270.0), p(520.0, 370.0), b], true).unwrap();
+            if (1..20).all(|k| g.add_gate(p(a.x + dy * k as f32 / 20.0, a.y + 5.0 * k as f32)).is_err()) {
+                continue;
+            }
+            g.civs = (0..20).map(|i| Civ { pos: p(380.0 + (i % 5) as f32, 310.0 + i as f32), off: p((i as f32 / 20.0) - 0.5, ((i * 7 % 20) as f32 / 20.0) - 0.5), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+            g.initial_civs = 20;
+            g.tune.die_out_count = 0;
+            g.add_goal(Order::Corridor, p(385.0, 320.0), p(470.0, 320.0)).unwrap();
+            g.start();
+            g.spawn_zombie(p(20.0, 20.0));
+            g.zombies[0].stun = 1e9;
+            for _ in 0..(40.0 / DT) as usize {
+                g.stalled = 0.0;
+                g.step();
+            }
+            let inside = g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
+            assert_eq!(inside, 20, "slant {dy}");
+        }
+    }
+
+    /// People brought in by a corridor move on into the zone and leave the gate free.
+    #[test]
+    fn arrivals_spread_out_and_clear_the_gate() {
         let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
         g.outbreaks.clear();
-        g.add_wall(vec![p(420.0, 270.0), p(480.0, 270.0), p(480.0, 330.0), p(420.0, 330.0)], true).unwrap();
+        g.add_wall(vec![p(420.0, 250.0), p(540.0, 250.0), p(540.0, 350.0), p(420.0, 350.0)], true).unwrap();
         g.add_gate(p(420.0, 300.0)).unwrap();
-        g.civs = vec![Civ { pos: p(340.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
-        g.initial_civs = 1;
-        (g.tune.civ_calm_speed, g.tune.civ_panic_radius) = (0.0, 0.0);
+        g.add_goal(Order::Corridor, p(370.0, 300.0), p(430.0, 300.0)).unwrap();
+        g.civs = (0..200).map(|i| Civ { pos: p(360.0 + (i % 10) as f32, 290.0 + (i / 10) as f32), off: p((i as f32 / 200.0) - 0.5, ((i * 7 % 200) as f32 / 200.0) - 0.5), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+        g.initial_civs = 200;
+        g.tune.die_out_count = 0;
         g.start();
-        // Between them and the gate, on the road.
-        for i in 0..5 {
-            g.spawn_zombie(p(385.0, 296.0 + i as f32 * 2.0));
-        }
-        g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
-        for _ in 0..(10.0 / DT) as usize {
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies[0].stun = 1e9;
+        for _ in 0..(60.0 / DT) as usize {
+            g.stalled = 0.0;
             g.step();
         }
-        assert!(g.civs[0].pos.x < 350.0, "{}", g.civs[0].pos.x);
+        let inside: Vec<P> = g.civs.iter().map(|c| c.pos).filter(|&q| g.inside[g.cell(q)] > 0).collect();
+        assert_eq!(inside.len(), 200);
+        let near = inside.iter().filter(|q| q.dist(p(430.0, 300.0)) < 9.0).count();
+        assert!(near < 30, "{near} still by the gate");
     }
 }

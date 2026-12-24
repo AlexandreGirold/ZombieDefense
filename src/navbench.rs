@@ -390,9 +390,6 @@ fn bench_late() {
         }
         println!("zones {} guns {guns} gate cells {}", g.zone_count(), g.gate.iter().filter(|&&x| x).count());
     }
-    if let Ok(v) = std::env::var("REACH") {
-        g.tune.civ_gate_reach = v.parse().unwrap();
-    }
     g.start();
     let mut steps = Vec::new();
     let secs: f32 = std::env::var("SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
@@ -433,4 +430,44 @@ fn bench_late() {
     let avg = steps.iter().sum::<f64>() / n as f64;
     steps.sort_by(f64::total_cmp);
     println!("start {civs} civilians, peak {peak} zombies, {n} steps: avg {avg:.1} ms, p95 {:.1}, worst {:.1}", steps[n * 95 / 100], steps[n - 1]);
+}
+
+/// Step time over the first two minutes of a stage-3 battle: `ZMAP=maps/paris.map`.
+#[test]
+#[ignore]
+fn bench_stage3() {
+    let mut g = Game::new_stage(load(), 6_000, 7, 3);
+    g.start();
+    let mut steps = Vec::new();
+    while steps.len() < 2400 && g.phase == Phase::Battle {
+        steps.push(ms(|| g.step()));
+        g.fx.clear();
+    }
+    let avg = steps.iter().sum::<f64>() / steps.len() as f64;
+    steps.sort_by(f64::total_cmp);
+    println!("stage 3: {} civs at start, {} steps, avg {avg:.2} ms, p99 {:.2} ms, {} zombies at end", g.initial_civs, steps.len(), steps[steps.len() * 99 / 100], g.zombies.len());
+}
+
+/// Seconds until half the city is lost with no defences, over five outbreak layouts.
+#[test]
+#[ignore]
+fn bench_half() {
+    for map in ["maps/helsinki.map", "maps/paris.map"] {
+        let map_ = Map::parse(&std::fs::read_to_string(map).unwrap()).unwrap();
+        for stage in if map.contains("paris") { 1..=1 } else { 1..=2 } {
+            let t: Vec<f32> = (1..=5)
+                .map(|seed| {
+                    let mut g = Game::new_stage(map_.clone(), 6_000, 7, stage);
+                    g.randomize_outbreaks(seed);
+                    g.start();
+                    while g.phase == Phase::Battle && g.saved_percent() > 50.0 && g.time < 600.0 {
+                        g.step();
+                        g.fx.clear();
+                    }
+                    g.time.round()
+                })
+                .collect();
+            println!("{map} stage {stage}: half lost at {t:?} s");
+        }
+    }
 }

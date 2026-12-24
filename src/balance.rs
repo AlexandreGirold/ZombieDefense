@@ -71,6 +71,7 @@ fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool)
     g.tune.zombie_speed_min = env("ZMIN", g.tune.zombie_speed_min);
     g.tune.zombie_speed_max = env("ZMAX", g.tune.zombie_speed_max);
     g.tune.outbreak_size = env("SIZE", g.tune.outbreak_size as f32) as u32;
+    g.tune.turn_delay = env("INC", g.tune.turn_delay);
     if defended {
         defend(&mut g);
     }
@@ -78,9 +79,6 @@ fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool)
         g.horde = Some(Horde::new(vec![ZPerk::Contagion, ZPerk::Gnaw], Vec::new()));
     }
     g.start();
-    if let (Some(h), Ok(v)) = (&mut g.horde, std::env::var("INC")) {
-        h.incubation = v.parse().unwrap();
-    }
     let mut at = [0.0f32; 3];
     while g.phase == Phase::Battle && g.time < ROUND_SECONDS {
         if zombies && g.tick % 100 == 0 {

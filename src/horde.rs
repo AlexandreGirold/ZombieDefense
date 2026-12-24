@@ -9,7 +9,7 @@ pub const ROUND_SECONDS: f32 = 300.0;
 pub const SAVE_GOAL: f32 = 50.0;
 pub const WARNING: f32 = 3.0;
 const EFFECT: f32 = 8.0;
-const INCUBATION: f32 = 10.0;
+pub const FEWEST_STARTING: u32 = 40;
 const BITES_PER_BRAIN: u32 = 20;
 const MAX_BRAINS: u32 = 200;
 pub const RALLY_PICK: f32 = 60.0;
@@ -115,14 +115,11 @@ pub struct Horde {
     pub power_wait: [f32; 4],
     screamers: Vec<P>,
     bites: u32,
-    /// Bitten and not yet risen: when, and where. A pause that keeps a packed city from turning at once.
-    pub(super) rising: std::collections::VecDeque<(f32, P)>,
-    pub incubation: f32,
 }
 
 impl Horde {
     pub fn new(perks: Vec<ZPerk>, spots: Vec<P>) -> Horde {
-        Horde { brains: 60, perks, spots, incubation: INCUBATION, ..Default::default() }
+        Horde { brains: 60, perks, spots, ..Default::default() }
     }
 
     pub fn has(&self, perk: ZPerk) -> bool {
@@ -166,6 +163,8 @@ impl Horde {
 pub fn versus_tune(t: &mut crate::tuning::Tuning) {
     (t.zombie_speed_min, t.zombie_speed_max) = (3.0, 7.0);
     t.outbreak_size = 8;
+    // A longer lie-down than in single player keeps a packed district from turning at once.
+    t.turn_delay = 10.0;
 }
 
 impl Game {
@@ -245,21 +244,9 @@ impl Game {
         Ok(())
     }
 
-    /// The bitten lie still for a while before they rise; without a zombie player they rise at once.
-    pub(super) fn infect(&mut self, q: P) {
-        match &mut self.horde {
-            Some(h) => h.rising.push_back((self.time + h.incubation, q)),
-            None => self.spawn_zombie(q),
-        }
-    }
-
-    /// Once per step: the clock runs, the bitten rise, casts land and spent rallies free their zombies.
+    /// Once per step: the clock runs, casts land and spent rallies free their zombies.
     pub(super) fn run_horde(&mut self) {
         let Some(mut h) = self.horde.take() else { return };
-        while h.rising.front().is_some_and(|r| r.0 <= self.time) {
-            let q = h.rising.pop_front().unwrap().1;
-            self.spawn_zombie(q);
-        }
         h.rally_wait = (h.rally_wait - DT).max(0.0);
         h.power_wait.iter_mut().for_each(|w| *w = (*w - DT).max(0.0));
         if self.tick % 20 == 0 {

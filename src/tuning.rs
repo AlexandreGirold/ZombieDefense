@@ -34,6 +34,8 @@ pub struct Tuning {
     pub zombie_hp_max: f32,
     pub bite_wall_dps: f32,
     pub outbreak_size: u32,
+    /// Seconds a bitten person lies before rising as a zombie.
+    pub turn_delay: f32,
     /// Stragglers die out once this few are left and nobody has been bitten for `die_out_wait` seconds. 0 turns it off.
     pub die_out_count: u32,
     pub die_out_wait: f32,
@@ -55,10 +57,6 @@ pub struct Tuning {
     pub civ_panic_radius: f32,
     /// Longest freeze before running, seconds.
     pub civ_reaction: f32,
-    /// How far (metres walked) calm people will go to a gate on their own, how fast, and the latest they set off (s).
-    pub civ_gate_reach: f32,
-    pub civ_gate_speed: f32,
-    pub civ_set_off: f32,
     // Zombie behaviour
     pub zombie_sight: f32,
     pub zombie_wander: f32,
@@ -121,6 +119,7 @@ impl Default for Tuning {
             zombie_hp_max: 30.0,
             bite_wall_dps: 12.0,
             outbreak_size: 25,
+            turn_delay: 1.5,
             die_out_count: 100,
             die_out_wait: 60.0,
             show_outbreaks: 0,
@@ -134,9 +133,6 @@ impl Default for Tuning {
             civ_panic_speed: 13.0,
             civ_panic_radius: 40.0,
             civ_reaction: 0.4,
-            civ_gate_reach: 60.0,
-            civ_gate_speed: 5.0,
-            civ_set_off: 20.0,
             zombie_sight: 40.0,
             zombie_wander: 0.35,
             zombie_gate_cost: 30.0,

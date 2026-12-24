@@ -38,6 +38,7 @@ pub enum Cmd {
     Unequip(usize, usize),
     Swap(usize, usize, usize),
     Buy(usize),
+    Sell(usize),
     Aim(usize, f32),
     Card(usize, P, P),
     Vehicle(usize, P),
@@ -92,6 +93,7 @@ impl Cmd {
             Cmd::Unequip(r, i) => format!("unequip {r} {i}"),
             Cmd::Swap(r, a, b) => format!("swap {r} {a} {b}"),
             Cmd::Buy(c) => format!("buy {c}"),
+            Cmd::Sell(c) => format!("sell {c}"),
             Cmd::Aim(i, a) => format!("aim {i} {a}"),
             Cmd::Card(c, a, b) => format!("card {c} {} {}", xy(*a), xy(*b)),
             Cmd::Vehicle(i, q) => format!("vehicle {i} {}", xy(*q)),
@@ -138,6 +140,7 @@ impl Cmd {
             "unequip" => Cmd::Unequip(row(&mut w)?, slot(&mut w)?),
             "swap" => Cmd::Swap(row(&mut w)?, slot(&mut w)?, slot(&mut w)?),
             "buy" => Cmd::Buy(w.n().filter(|&c| c < Card::ALL.len())?),
+            "sell" => Cmd::Sell(w.n().filter(|&c| c < Card::ALL.len())?),
             "aim" => Cmd::Aim(w.n()?, w.f()?),
             "card" => Cmd::Card(w.n().filter(|&c| c < Card::ALL.len())?, w.p()?, w.p()?),
             "vehicle" => Cmd::Vehicle(w.n()?, w.p()?),
@@ -153,7 +156,7 @@ impl Cmd {
     pub fn apply(&self, g: &mut Game) -> Result<(), &'static str> {
         match *self {
             Cmd::Wall(closed, ref poly) => g.add_wall(poly.clone(), closed),
-            Cmd::Gate(q) => g.add_gate(q),
+            Cmd::Gate(q) => g.add_gate(g.gate_snap(q)),
             Cmd::Place(k, q) => g.place(k, q),
             Cmd::PaintPlace(k, q) => g.paint_place(k, q),
             Cmd::Upgrade(q) => g.upgrade(q),
@@ -182,6 +185,7 @@ impl Cmd {
                 Ok(())
             }
             Cmd::Buy(c) => g.buy(Card::ALL[c]),
+            Cmd::Sell(c) => g.sell(Card::ALL[c]),
             Cmd::Aim(i, a) => {
                 g.aim(i, a);
                 Ok(())

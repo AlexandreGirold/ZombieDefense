@@ -239,7 +239,9 @@ impl Game {
         }
         self.rebuild_walls();
         let open: f32 = self.zones.iter().filter(|z| !z.closed).map(|z| self.quote_wall(&z.poly, false).2).sum();
-        let why = if closed && area(&self.zones[z].poly) < 50.0 {
+        let why = if closed && sides_cross(&self.zones[z].poly) {
+            Some("The sides cross")
+        } else if closed && area(&self.zones[z].poly) < 50.0 {
             Some("Zone too small")
         } else if self.slots > self.max_zones().max(slots) {
             Some("No safe zone slot left")
