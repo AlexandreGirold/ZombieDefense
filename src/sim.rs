@@ -376,6 +376,8 @@ pub struct Game {
     /// Paratroopers go after the horde instead of holding where they are.
     pub pursue: bool,
     to_horde: Vec<u32>,
+    /// Walk back into a zone, for police called off the hunt while outside.
+    to_home: Vec<u32>,
     pub rallies: Vec<(P, f32)>,
     pub drops: Vec<loadout::Drop>,
     pub time: f32,
@@ -687,6 +689,7 @@ impl Game {
             sp_base: 0,
             pursue: false,
             to_horde: Vec::new(),
+            to_home: Vec::new(),
             rallies: Vec::new(),
             drops: Vec::new(),
             time: 0.0,
@@ -1014,6 +1017,11 @@ impl Game {
 
     fn walkable(&self, c: usize) -> bool {
         self.open_terrain(c) && self.wall_hp[c] <= 0.0
+    }
+
+    /// Police, paratroopers and hunters also use gates, both ways. Zombies still have to break them.
+    fn officer_open(&self, c: usize) -> bool {
+        self.walkable(c) || self.gate[c] && self.open_terrain(c)
     }
 
     /// Civilians may also enter gates, but never leave a zone through one.
@@ -3024,18 +3032,27 @@ impl Game {
                 continue;
             }
             let c = self.cell(o.pos);
-            // Police walk to the nearest wall under attack and stop about 12 m short of it.
-            if o.station > 0 && !self.hunts(o.station) && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 * STRAIGHT {
-                if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b) && !taken.contains(&b)) {
+            // Guards walk to the nearest wall under attack and stop about 12 m short of it, after
+            // coming back in if they were out hunting. Hunters close in on the horde to about 40 m.
+            let hunts = self.hunts(o.station);
+            let guard = !hunts && o.station > 0;
+            let called_in = guard && o.station != loadout::MILITIA && self.inside[c] == 0;
+            let (field, stop) = if hunts {
+                (&self.to_horde, steps(15.0))
+            } else if called_in {
+                (&self.to_home, 0)
+            } else if guard {
+                (&self.to_attack, 4 * STRAIGHT)
+            } else {
+                (&self.to_attack, UNREACHED)
+            };
+            // Only hunters and those coming home go through gates.
+            let pass = |b: usize| if hunts || called_in { self.officer_open(b) } else { self.walkable(b) };
+            if field.len() > c && field[c] != UNREACHED && field[c] > stop {
+                // Coming home they file past each other, or the first one in would plug the gate.
+                if let Some(n) = self.downhill(c, field, false, |_, b| pass(b) && (called_in || !taken.contains(&b))) {
                     taken.insert(n);
-                    o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
-                }
-            }
-            // Pursuing paratroopers close in to about 40 m.
-            if self.hunts(o.station) && self.to_horde.len() > c && self.to_horde[c] != UNREACHED && self.to_horde[c] > steps(40.0) {
-                if let Some(n) = self.downhill(c, &self.to_horde, false, |_, b| self.walkable(b) && !taken.contains(&b)) {
-                    taken.insert(n);
-                    o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
+                    o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| pass(b));
                 }
             }
             o.cooldown -= DT;
@@ -4001,6 +4018,62 @@ mod special_tests {
             run(&mut g, 3.0);
             assert_eq!((g.airlifted, g.saved_percent(), g.phase), (12, 100.0, Phase::Won));
         }
+    }
+
+    #[test]
+    fn pursuing_police_leave_by_the_gate_and_kill_far_from_the_zone() {
+        let play = |pursue: bool| {
+            let mut g = game(Ability::Police);
+            enclose(&mut g);
+            g.add_gate(p(120.0, 180.0)).unwrap();
+            g.tune.die_out_count = 0;
+            g.specials[0].pursue = pursue;
+            g.civs = vec![civ(100.0, 100.0)];
+            g.start();
+            // Held still, 250 m south of the zone: out of range from inside it.
+            for i in 0..10 {
+                g.spawn_zombie(p(110.0 + i as f32 * 3.0, 430.0));
+                g.zombies[i].stun = 1e9;
+            }
+            for _ in 0..(90.0 / DT) as usize {
+                g.step();
+            }
+            let out = g.officers.iter().filter(|o| g.inside[g.cell(o.pos)] == 0).count();
+            let (kills, left) = (g.kills, g.zombies.len());
+            // Called off the hunt, they come back in (a frozen zombie keeps the battle going).
+            g.spawn_zombie(p(560.0, 560.0));
+            g.zombies.last_mut().unwrap().stun = 1e9;
+            g.specials[0].pursue = false;
+            g.phase = Phase::Battle;
+            for _ in 0..(60.0 / DT) as usize {
+                g.step();
+            }
+            assert!(g.officers.iter().all(|o| g.inside[g.cell(o.pos)] > 0), "left outside");
+            (kills, out, left)
+        };
+        assert_eq!(play(false), (0, 0, 10), "guards stay behind their walls");
+        let (kills, out, left) = play(true);
+        assert!(kills == 10 && left == 0 && out > 0, "{kills} killed, {out} outside");
+    }
+
+    #[test]
+    fn hunters_go_after_the_zombies_away_from_the_walls_first() {
+        let mut g = game(Ability::Police);
+        enclose(&mut g);
+        g.add_gate(p(120.0, 180.0)).unwrap();
+        g.specials[0].pursue = true;
+        g.civs = vec![civ(100.0, 100.0)];
+        g.start();
+        let (besieger, roamer) = (p(120.0, 195.0), p(120.0, 430.0));
+        g.spawn_zombie(besieger);
+        g.spawn_zombie(roamer);
+        g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
+        g.officers.push(Officer { pos: p(150.0, 150.0), cooldown: 1e9, dead: false, station: 1, medic_used: false });
+        for _ in 0..20 {
+            g.run_cards();
+            g.tick += 1;
+        }
+        assert!(g.to_horde[g.cell(roamer)] == 0 && g.to_horde[g.cell(besieger)] > 0);
     }
 
     #[test]

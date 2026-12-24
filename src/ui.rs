@@ -594,7 +594,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
         let s = &app.game.specials[i];
         if s.ability == Ability::Police {
             let y = q.y + 160.0 + choices(app, i).len() as f32 * 26.0;
-            let label = if s.pursue { "Orders: PURSUE" } else { "Orders: GUARD WALLS" };
+            let label = if s.pursue { "Orders: PURSUE (click: guard)" } else { "Orders: GUARD (click: pursue)" };
             out.push(button(q.x + 10.0, y, q.w - 20.0, 23.0, label, "", Action::Pursue(i), s.pursue));
         }
     }
