@@ -65,6 +65,17 @@ pub fn input(app: &mut App) {
         return;
     }
     if left {
+        if let Some((c, more)) = under(at).and_then(|(row, i)| match app.game.equipped[row][i] {
+            Some(Item::Card(c)) => {
+                let (minus, plus) = plus_minus(slot_rect(row, i));
+                (minus.contains(at) || plus.contains(at)).then(|| (c, plus.contains(at)))
+            }
+            _ => None,
+        }) {
+            let r = if more { app.game.buy(c) } else { app.game.sell(c) };
+            app.say(r);
+            return;
+        }
         app.grab = under(at);
     }
     if right {
@@ -137,9 +148,15 @@ fn owned_line(app: &App, item: Item) -> String {
         Item::Card(c) if g.level(c) >= MAX_LEVEL => "max".into(),
         Item::Card(c) if g.card_cost(c) > g.sp => format!("needs {} SP, you have {}", g.card_cost(c), g.sp),
         Item::Card(c) if g.level(c) == 0 => "click to buy".into(),
-        Item::Card(c) => format!("click: one more, {} SP", g.card_cost(c)),
+        Item::Card(c) => format!("+1 costs {} SP", g.card_cost(c)),
         Item::Perk(_) => String::new(),
     }
+}
+
+/// The boxes of a battle card's - and + buttons; the number of uses sits between them.
+fn plus_minus(r: Rect) -> (Rect, Rect) {
+    let y = r.y + r.h - 48.0;
+    (Rect::new(r.x + 6.0, y, 26.0, 24.0), Rect::new(r.x + 82.0, y, 26.0, 24.0))
 }
 
 fn card(app: &App, item: Item, r: Rect, tint: Color, key: &str) {
@@ -158,9 +175,16 @@ fn card(app: &App, item: Item, r: Rect, tint: Color, key: &str) {
         if app.game.level(c) < MAX_LEVEL && app.game.card_cost(c) > app.game.sp {
             color = TINTS[1];
         }
-        // How many uses are bought, big enough to see at a glance.
-        if app.game.level(c) > 0 {
-            text(&format!("x{}", app.game.uses_left(c)), r.x + 6.0, r.y + r.h - 28.0, 36.0, GOLD);
+        // How many uses are bought, between the - and + buttons. The list of choices has none.
+        if !key.is_empty() {
+            let (minus, plus) = plus_minus(r);
+            for (b, sign, on) in [(minus, "-", app.game.level(c) > 0), (plus, "+", app.game.level(c) < MAX_LEVEL && app.game.card_cost(c) <= app.game.sp)] {
+                panel(b);
+                draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, if on { INK } else { DIM });
+                text(sign, b.x + 9.0, b.y + 18.0, 24.0, if on { INK } else { DIM });
+            }
+            let n = format!("x{}", app.game.uses_left(c));
+            text(&n, (minus.x + minus.w + plus.x) * 0.5 - measure_text(&n, None, 24, 1.0).width * 0.5, minus.y + 18.0, 24.0, GOLD);
         }
     }
     text(&owned, r.x + 6.0, r.y + r.h - 7.0, 15.0, color);
@@ -199,7 +223,7 @@ pub fn screen(app: &App) {
     panel(b);
     draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, TINTS[2]);
     text(&format!("[{}] BACK TO PLANNING", app.keys.label(Act::Loadout)), b.x + 14.0, b.y + 22.0, 19.0, INK);
-    text("Click a slot to choose, click a card again to buy one more use. Drag to swap. Right-click: one less, or remove.", b.x, b.y + b.h + 24.0, 17.0, DIM);
+    text("Click a slot to choose. + and - buy and give back uses. Drag to swap. Right-click: one less, or remove.", b.x, b.y + b.h + 24.0, 17.0, DIM);
     if let Some((row, _)) = app.picker {
         draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.85));
         for (item, r) in choices(app, row) {
@@ -215,7 +239,8 @@ pub fn screen(app: &App) {
 /// "NEW: ..." while the player can afford a vehicle or troops and owns none.
 pub fn hint(app: &App) -> Option<(Card, Rect)> {
     let g = &app.game;
-    if app.hint_closed || Card::ALL.iter().any(|&c| g.level(c) > 0) {
+    // The first-stage checklist speaks first.
+    if app.hint_closed || g.stage == 1 && g.starter_ticks().contains(&false) || Card::ALL.iter().any(|&c| g.level(c) > 0) {
         return None;
     }
     let pick = [Card::Vehicle(VKind::Apc), Card::Vehicle(VKind::Tank), Card::Paratroopers].into_iter().find(|&c| g.card_cost(c) <= g.sp)?;

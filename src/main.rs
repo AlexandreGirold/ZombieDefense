@@ -76,6 +76,11 @@ pub enum Action {
     Page,
     /// Control panel: next graphics quality.
     Quality,
+    /// Unit panel: upgrade or refund this unit.
+    LevelUp(usize),
+    SellUnit(usize),
+    /// Units list: select this unit and look at it.
+    Look(usize),
     /// Open the key menu.
     Keys,
     /// Key menu: wait for the new key of this action.
@@ -98,7 +103,7 @@ pub struct KeysPage {
 pub enum Sel {
     /// Index into `Game::specials`.
     Special(usize),
-    /// Index into `Game::units`; only snipers.
+    /// Index into `Game::units`.
     Unit(usize),
 }
 
@@ -152,6 +157,8 @@ pub struct App {
     pub picker: Option<(usize, usize)>,
     pub grab: Option<(usize, usize)>,
     pub hint_closed: bool,
+    /// (zones, gates) when Ready last warned about a zone without a gate.
+    warned: Option<(usize, usize)>,
     /// The control panel shows vehicle numbers.
     pub vehicle_page: bool,
     /// Vehicle taking orders.
@@ -282,6 +289,7 @@ impl App {
             picker: None,
             grab: None,
             hint_closed: false,
+            warned: None,
             vehicle_page: false,
             vehicle: None,
             fleet: models::Fleet::new(),
@@ -353,6 +361,26 @@ impl App {
                     self.loadout = !self.loadout;
                 }
             }
+            Action::LevelUp(i) => {
+                if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
+                    let r = self.game.upgrade(at);
+                    self.say(r);
+                }
+            }
+            Action::SellUnit(i) => {
+                if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
+                    let r = self.game.refund(at);
+                    self.say(r);
+                    self.selected = None;
+                }
+            }
+            Action::Look(i) => {
+                if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
+                    self.cam.center = at;
+                    self.cam.clamp(self.game.map.w, self.game.map.h);
+                    self.selected = Some(Sel::Unit(i));
+                }
+            }
             Action::Page => self.vehicle_page = !self.vehicle_page,
             Action::Quality => {
                 self.cam.quality = (self.cam.quality + 1) % 3;
@@ -365,6 +393,9 @@ impl App {
                     self.say(Err("Finish or cancel the zone first"));
                 } else if self.game.cash < 0 {
                     self.say(Err("Cash below $0"));
+                } else if self.game.ungated_zone() && self.warned != Some((self.game.zones.len(), self.game.gates.len())) {
+                    self.warned = Some((self.game.zones.len(), self.game.gates.len()));
+                    self.say(Err("A zone has no gate, so nobody can get in. Press Ready again to start anyway."));
                 } else {
                     self.pick(Tool::None);
                     self.snapshot = Some(self.game.clone());
@@ -582,7 +613,7 @@ impl App {
                 }
                 let hit = self.game.vehicle_at(at, (12.0f32).max(24.0 / self.cam.zoom));
                 self.selected = if hit.is_some() { None } else { ui::pick_at(self, self.mouse) };
-                if let (Some(Sel::Unit(i)), Phase::Planning) = (self.selected, self.game.phase) {
+                if let (Some(Sel::Unit(i)), Phase::Planning, true) = (self.selected, self.game.phase, matches!(self.selected, Some(Sel::Unit(i)) if self.game.units[i].kind.cone().is_some())) {
                     self.aiming = Some((i, self.mouse));
                 }
                 match (hit, self.vehicle) {

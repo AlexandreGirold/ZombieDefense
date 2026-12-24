@@ -405,16 +405,22 @@ pub fn badge(score: f32) -> &'static str {
 }
 
 /// `badge` with the targets of a later stage (SPEC Part 1).
-pub fn stage_badge(score: f32, stage: usize) -> &'static str {
-    let t: [f32; 7] = [
+pub const BADGES: [&str; 8] = ["None", "Bronze", "Silver", "Gold", "Diamond", "Sapphire", "Emerald", "Ruby"];
+
+/// The score each badge from Bronze up needs on this stage.
+pub fn badge_steps(stage: usize) -> [f32; 7] {
+    [
         [4.0, 8.0, 17.0, 25.0, 30.0, 35.0, 40.0],
         [4.0, 9.0, 20.0, 29.0, 35.0, 41.0, 46.0],
         [4.0, 11.0, 22.0, 33.0, 40.0, 46.0, 53.0],
         [4.0, 12.0, 25.0, 37.0, 44.0, 52.0, 59.0],
         [4.0, 13.0, 28.0, 41.0, 49.0, 57.0, 66.0],
         [4.0, 15.0, 30.0, 45.0, 54.0, 63.0, 72.0],
-    ][stage.clamp(1, 6) - 1];
-    ["None", "Bronze", "Silver", "Gold", "Diamond", "Sapphire", "Emerald", "Ruby"][t.iter().filter(|&&t| score >= t).count()]
+    ][stage.clamp(1, 6) - 1]
+}
+
+pub fn stage_badge(score: f32, stage: usize) -> &'static str {
+    BADGES[badge_steps(stage).iter().filter(|&&t| score >= t).count()]
 }
 
 impl Game {
@@ -1308,6 +1314,16 @@ impl Game {
     fn zone_at_wall(&self, at: P) -> Option<usize> {
         let near = self.gate_cells(at).first().map(|&c| self.wall_zone[c] as usize);
         near.or_else(|| (self.inside[self.cell(at)] as usize).checked_sub(1))
+    }
+
+    /// The first-stage checklist: a safe zone drawn, a gate in it, a garrison on a roof.
+    pub fn starter_ticks(&self) -> [bool; 3] {
+        [self.zones.iter().any(|z| z.closed), !self.gates.is_empty(), self.units.iter().any(|u| u.kind == Kind::Garrison)]
+    }
+
+    /// A safe zone that nobody can walk into.
+    pub fn ungated_zone(&self) -> bool {
+        self.zones.iter().filter(|z| z.closed).any(|z| !self.gates.iter().any(|&g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g, a, b) <= 2.0 * CELL)))
     }
 
     pub fn upgrade_cost(u: &Unit) -> Option<i32> {
@@ -2469,8 +2485,7 @@ impl Game {
                 Kind::Mortar | Kind::FireMortar | Kind::GasMortar | Kind::Howitzer | Kind::Mlrs => match self.area_target(u.pos, min, max, false) {
                     Some(target) => {
                         u.aim = (target.y - u.pos.y).atan2(target.x - u.pos.x);
-                        let level = if matches!(u.kind, Kind::FireMortar | Kind::GasMortar) { 1.0 } else { [1.0, 3.0, 6.0, 12.0][u.level] };
-                        let damage = w.damage * level;
+                        let damage = hit_damage(&self.tune, u.kind, u.level);
                         let effect = match u.kind {
                             Kind::FireMortar => Effect::Fire(damage, w.lasts),
                             Kind::GasMortar => Effect::Gas(w.lasts),
@@ -2945,6 +2960,12 @@ impl Game {
     }
 }
 
+/// Damage of one hit or shell: upgrades make the big shells hit harder.
+pub fn hit_damage(tune: &Tuning, kind: Kind, level: usize) -> f32 {
+    let up = if matches!(kind, Kind::Mortar | Kind::Howitzer | Kind::Mlrs) { [1.0, 3.0, 6.0, 12.0][level] } else { 1.0 };
+    tune.weapons[kind as usize].damage * up
+}
+
 pub fn magazine(tune: &Tuning, kind: Kind, level: usize) -> u32 {
     let base = tune.weapons[kind as usize].magazine;
     match kind {
@@ -3028,6 +3049,18 @@ mod tests {
         for q in [p(300.0, 90.0), p(340.0, 130.0), p(300.0, 170.0), p(260.0, 130.0)] {
             assert!(g.gate_cells(q).iter().any(|&c| g.wall_hp[c] > 0.0), "no wall at {} {}", q.x, q.y);
         }
+    }
+
+    #[test]
+    fn the_checklist_and_the_gate_warning_follow_the_plan() {
+        let mut g = Game::new(test_map(), 0, 1);
+        g.cash = 100_000;
+        assert_eq!((g.starter_ticks(), g.ungated_zone()), ([false; 3], false));
+        g.add_wall(vec![p(20.0, 400.0), p(120.0, 400.0), p(120.0, 500.0), p(20.0, 500.0)], true).unwrap();
+        assert_eq!((g.starter_ticks(), g.ungated_zone()), ([true, false, false], true));
+        g.add_gate(p(120.0, 450.0)).unwrap();
+        g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+        assert_eq!((g.starter_ticks(), g.ungated_zone()), ([true; 3], false));
     }
 
     #[test]
