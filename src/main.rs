@@ -122,6 +122,8 @@ pub struct App {
     pub drag: Option<P>,
     /// Sniper being aimed, and where the press was: it turns once the mouse moves away from there.
     pub aiming: Option<(usize, Vec2)>,
+    /// (zone, corner) being dragged.
+    corner: Option<(usize, usize)>,
     /// What was clicked with no tool active.
     pub selected: Option<Sel>,
     pub mouse: Vec2,
@@ -256,6 +258,7 @@ impl App {
             points: Vec::new(),
             drag: None,
             aiming: None,
+            corner: None,
             selected: None,
             mouse: vec2(0.0, 0.0),
             paused: false,
@@ -283,7 +286,7 @@ impl App {
     }
 
     pub fn say(&mut self, r: Result<(), &'static str>) {
-        if let Err(e) = r {
+        if let Some(e) = r.err().filter(|e| !e.is_empty()) {
             self.message = Some((e, get_time()));
         }
     }
@@ -303,6 +306,7 @@ impl App {
             }));
         }
         self.tool = tool;
+        self.corner = None;
         self.points.clear();
         self.drag = None;
         self.selected = None;
@@ -475,6 +479,7 @@ impl App {
         self.points.clear();
         self.drag = None;
         self.aiming = None;
+        self.corner = None;
         self.selected = None;
         self.paused = false;
         self.panel = None;
@@ -564,6 +569,11 @@ impl App {
         match self.tool {
             // A vehicle wins the click; else whatever else is there; else the selected vehicle goes there.
             Tool::None => {
+                let hit = self.corners().find(|c| c.2.distance(self.mouse) < 10.0).map(|c| (c.0, c.1));
+                self.corner = hit;
+                if self.corner.is_some() {
+                    return;
+                }
                 let hit = self.game.vehicle_at(at, (12.0f32).max(24.0 / self.cam.zoom));
                 self.selected = if hit.is_some() { None } else { ui::pick_at(self, self.mouse) };
                 if let (Some(Sel::Unit(i)), Phase::Planning) = (self.selected, self.game.phase) {
@@ -590,7 +600,8 @@ impl App {
                 }
             }
             Tool::Zone | Tool::Wall => {
-                let near_first = self.points.first().is_some_and(|&q| self.cam.to_screen(q).distance(self.mouse) < 10.0);
+                let at = self.game.into_stage(at);
+                let near_first = self.points.first().is_some_and(|&q| self.cam.to_screen(q).distance(self.cam.to_screen(at)) < 10.0);
                 if near_first && self.points.len() >= 3 {
                     self.finish_shape();
                 } else {
@@ -613,7 +624,7 @@ impl App {
                 let r = self.game.refund(at);
                 self.say(r);
             }
-            Tool::Corridor | Tool::Hold | Tool::Card(Card::Airstrike | Card::Paratroopers) => self.drag = Some(at),
+            Tool::Corridor | Tool::Hold | Tool::Card(Card::Airstrike | Card::Paratroopers | Card::Demolition) => self.drag = Some(at),
             Tool::Card(card) => self.card(card, at, at),
         }
     }
@@ -626,7 +637,38 @@ impl App {
         self.say(r);
     }
 
+    /// The corners that can be dragged now, with their screen places.
+    fn corners(&self) -> impl Iterator<Item = (usize, usize, Vec2)> + '_ {
+        let on = self.tool == Tool::None && self.game.phase == Phase::Planning;
+        self.game.zones.iter().enumerate().filter(move |_| on).flat_map(move |(z, zone)| zone.poly.iter().enumerate().map(move |(i, &q)| (z, i, self.cam.to_screen(q))))
+    }
+
+    fn draw_corners(&self) {
+        for (z, i, s) in self.corners() {
+            draw_circle(s.x, s.y, 5.0, WHITE);
+            if self.corner == Some((z, i)) {
+                let zone = &self.game.zones[z];
+                let n = zone.poly.len();
+                for j in [(i + n - 1) % n, (i + 1) % n] {
+                    if zone.closed || j.abs_diff(i) == 1 {
+                        let o = self.cam.to_screen(zone.poly[j]);
+                        let m = self.cam.to_screen(self.game.into_stage(self.cam.to_world(self.mouse)));
+                        draw_line(o.x, o.y, m.x, m.y, 2.0, YELLOW);
+                    }
+                }
+            }
+        }
+    }
+
     fn release(&mut self) {
+        if let Some((z, i)) = self.corner.take() {
+            let moved = self.game.zones.get(z).and_then(|z| z.poly.get(i)).is_some_and(|&q| self.cam.to_screen(q).distance(self.mouse) > 6.0);
+            if moved {
+                let r = self.game.move_corner(z, i, self.cam.to_world(self.mouse));
+                self.say(r);
+            }
+            return;
+        }
         let Some(from) = self.drag.take() else { return };
         let to = self.cam.to_world(self.mouse);
         match self.tool {
@@ -849,6 +891,7 @@ impl App {
         }
         let time = self.game.time + if self.game.phase == Phase::Planning { get_time() as f32 } else { 0.0 };
         vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.vehicle, time);
+        self.draw_corners();
         ui::draw(self);
     }
 }

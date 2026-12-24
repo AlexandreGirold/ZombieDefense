@@ -117,7 +117,7 @@ impl Item {
             Item::Perk(Perk::QuickDeploy) => "Cards arrive after a third less waiting.",
             Item::Perk(Perk::HotterFire) => "Fires burn wider and hurt half as much again.",
             Item::Perk(Perk::FlammableGas) => "Fire sets stun gas alight.",
-            Item::Perk(Perk::CollapseGas) => "Fallen bridges and blown fuel buildings leave stun gas.",
+            Item::Perk(Perk::CollapseGas) => "Falling bridges and buildings leave stun gas.",
         }
     }
 }
@@ -181,11 +181,12 @@ pub enum Card {
     Rally,
     CallToArms,
     SeekDestroy,
+    Demolition,
 }
 
 impl Card {
     /// Shop order: troops and vehicles first.
-    pub const ALL: [Card; 18] = [
+    pub const ALL: [Card; 19] = [
         Card::Paratroopers,
         Card::Vehicle(VKind::Helicopter),
         Card::Vehicle(VKind::Apc),
@@ -204,6 +205,7 @@ impl Card {
         Card::Rally,
         Card::CallToArms,
         Card::SeekDestroy,
+        Card::Demolition,
     ];
 
     pub fn index(self) -> usize {
@@ -224,6 +226,7 @@ impl Card {
             Card::Rally => "Rally",
             Card::CallToArms => "Call to Arms",
             Card::SeekDestroy => "Seek & Destroy",
+            Card::Demolition => "Controlled Demolition",
         }
     }
 
@@ -247,6 +250,7 @@ impl Card {
             Card::Rally => "guns in 200 m fire 50% faster for 10 s",
             Card::CallToArms => "arms 5% of people in 150 m",
             Card::SeekDestroy => "a garrison leaves its roof to hunt",
+            Card::Demolition => "drag: topple a 60 m tower. 3 uses, from 0:20",
         }
     }
 
@@ -268,6 +272,7 @@ impl Card {
     fn charges(self) -> u32 {
         match self {
             Card::Cruise => tuning::WEAPONS[tuning::CRUISE].magazine,
+            Card::Demolition => 3,
             _ => 1,
         }
     }
@@ -281,6 +286,7 @@ impl Game {
         match card {
             Card::Paratroopers => 1,
             Card::Vehicle(k) => self.tune.vehicles[k as usize].cost,
+            Card::Demolition => 1,
             _ => 2,
         }
     }
@@ -434,6 +440,7 @@ impl Game {
             Card::Nuke => self.blasts.push(Blast { hits_safe_zones: true, heavy: true, structure: 40_000.0, ..blast(at, w.reload) }),
             Card::Rally => self.rallies.push((at, 10.0)),
             Card::SeekDestroy => self.seek_and_destroy(at)?,
+            Card::Demolition => self.demolish(at, to)?,
             Card::CallToArms => {
                 if self.arm_civilians(at, CALL_RADIUS, 0.05) == 0 {
                     return Err("Nobody there to arm");
@@ -457,11 +464,12 @@ impl Game {
         for i in 0..want {
             let along = len * (i as f32 + 0.5) / want as f32;
             let q = p(from.x + dir.x * along + self.rng.range(-6.0, 6.0), from.y + dir.y * along + self.rng.range(-6.0, 6.0));
-            // Never on water or a roof: the closest open ground instead.
+            // Never on water, a roof or outside the stage: the closest open ground instead.
+            let q = self.onto_ground(self.clamp(q));
             let ground = (0..40)
                 .flat_map(|r| (0..16).map(move |a| (r as f32 * CELL, a as f32 * TAU / 16.0)))
                 .map(|(r, a)| self.clamp(p(q.x + r * a.cos(), q.y + r * a.sin())))
-                .find(|&g| self.walkable(self.cell(g)));
+                .find(|&g| self.walkable(self.cell(g)) && self.play[self.cell(g)]);
             if let Some(g) = ground {
                 spots.push((g, arrive + along / PLANE_SPEED + FALL));
             }

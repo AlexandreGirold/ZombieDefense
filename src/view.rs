@@ -619,6 +619,34 @@ pub fn fill_building(cam: &Cam, g: &Game, building: usize, color: Color) {
     });
 }
 
+const RUBBLE: Color = Color::new(0.36, 0.31, 0.27, 1.0);
+
+/// Toppled towers, and from far out the fallen buildings painted over the city picture.
+fn ruins(cam: &Cam, g: &Game) {
+    let mut batch = Batch::new(None);
+    if cam.zoom < cam.close() {
+        GFX.with(|c| {
+            let c = c.borrow();
+            let Some(gfx) = c.as_ref() else { return };
+            for &i in &g.ruins {
+                // Twice: the roof, and the strip of wall painted below it.
+                let d = (g.map.buildings[i].height * 0.3).clamp(2.0, 12.0);
+                for dy in [0.0, d] {
+                    for t in &gfx.roofs[i].0 {
+                        let [a, b, c] = t.map(|q| cam.to_screen(p(q.x, q.y + dy)));
+                        batch.tri(a, b, c, RUBBLE);
+                    }
+                }
+            }
+        });
+    }
+    for s in &g.strips {
+        let v = s.map(|q| (cam.to_screen(q), Vec2::ZERO));
+        batch.quad(v, RUBBLE);
+    }
+    batch.flush();
+}
+
 /// Visible buildings as raised blocks, far from the view centre first.
 fn raised(cam: &Cam, g: &Game, gfx: &Gfx, tinted: &HashMap<usize, [u8; 3]>) {
     let (from, to) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(cam.screen.0, cam.screen.1)));
@@ -635,6 +663,13 @@ fn raised(cam: &Cam, g: &Game, gfx: &Gfx, tinted: &HashMap<usize, [u8; 3]>) {
     for (_, i) in seen {
         let (tris, _, _, stage) = &gfx.roofs[i];
         let b = &g.map.buildings[i];
+        if g.fallen(i) {
+            for t in tris {
+                let [a, c, d] = t.map(|q| cam.to_screen(q));
+                batch.tri(a, c, d, RUBBLE);
+            }
+            continue;
+        }
         let roof = tinted.get(&i).copied().unwrap_or_else(|| roof_color(b.height));
         let col = |k: f32| {
             let c = greyed(roof.map(|x| (x as f32 * k) as u8), *stage);
@@ -773,7 +808,9 @@ pub fn classes(cam: &Cam, g: &Game) {
     for s in &g.specials {
         let (r, gr, b) = if s.destroyed { (90, 90, 90) } else { s.ability.color() };
         let alpha = if s.active { 255 } else { 190 };
-        fill_building(cam, g, s.building, Color::from_rgba(r, gr, b, alpha));
+        if !g.fallen(s.building) {
+            fill_building(cam, g, s.building, Color::from_rgba(r, gr, b, alpha));
+        }
     }
 }
 
@@ -874,7 +911,7 @@ thread_local! {
 pub fn seen(g: &Game, u: &Unit, lo: f32, hi: f32) -> Seen {
     // Aim in 2 degree steps, so dragging a cone does not redo it every frame.
     let aim = u.kind.cone().map_or(0.0, |_| (u.aim.to_degrees() / 2.0).round() * 2.0).to_radians();
-    let key = [std::sync::Arc::as_ptr(&g.map) as usize as u32, g.stage as u32, u.pos.x.to_bits(), u.pos.y.to_bits(), lo.to_bits(), hi.to_bits(), aim.to_bits(), u.building.map_or(0, |b| b as u32 + 1)];
+    let key = [std::sync::Arc::as_ptr(&g.map) as usize as u32, g.stage as u32 | (g.ruins.len() as u32) << 8, u.pos.x.to_bits(), u.pos.y.to_bits(), lo.to_bits(), hi.to_bits(), aim.to_bits(), u.building.map_or(0, |b| b as u32 + 1)];
     if let Some(s) = SEEN.with(|c| c.borrow().get(&key).cloned()) {
         return s;
     }
@@ -1049,6 +1086,7 @@ fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, h: &Handles, held: &[u
     for &b in held {
         held_block(cam, g, b, 1.0);
     }
+    ruins(cam, g);
 
     // The grid is a whole number of cells, a little larger than the map.
     let heat_size = vec2(h.stain.width(), h.stain.height()) * HEAT * cam.zoom;
@@ -1128,7 +1166,7 @@ struct Handles {
 fn layer_key(cam: &Cam, g: &Game, view: u8, range_key: &[[f32; 4]]) -> u64 {
     let mut h = DefaultHasher::new();
     let floats = [cam.center.x, cam.center.y, cam.zoom, cam.screen.0, cam.screen.1];
-    (floats.map(f32::to_bits), cam.quality, view, g.stage).hash(&mut h);
+    (floats.map(f32::to_bits), cam.quality, view, g.stage, g.ruins.len()).hash(&mut h);
     for u in &g.units {
         (u.building, u.dead, u.aim.to_bits(), u.pos.x.to_bits(), u.level).hash(&mut h);
     }
@@ -1148,6 +1186,9 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, view: u8, walls: &[(usize, f
     let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
     let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
     for s in &g.specials {
+        if g.fallen(s.building) {
+            continue;
+        }
         let (r, gr, b) = if s.destroyed { (90, 90, 90) } else { s.ability.color() };
         // Muted, so a whole station does not outshine the battle.
         tinted.entry(s.building).or_insert([r, gr, b].map(|x| (x as f32 * 0.66) as u8));
