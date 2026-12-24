@@ -2,6 +2,7 @@
 
 use crate::map::{p, point_in, Ability, P};
 use crate::sim::{Deploy, Item, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::keys::{Act, TABLE};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
 use crate::{Action, App, Sel, Tool};
@@ -122,7 +123,8 @@ fn slot(page: bool, i: usize) -> (f32, f32) {
     (r.x + 520.0 * (i / rows(page)) as f32, r.y + 56.0 + (i % rows(page)) as f32 * row_height(page))
 }
 
-fn panel_buttons(page: bool, quality: u8) -> Vec<Button> {
+fn panel_buttons(app: &App) -> Vec<Button> {
+    let (page, quality) = (app.vehicle_page, app.cam.quality);
     let r = panel_rect(page);
     let (first, list) = knobs()[page as usize];
     let mut out = Vec::new();
@@ -134,7 +136,7 @@ fn panel_buttons(page: bool, quality: u8) -> Vec<Button> {
     let y = r.y + r.h - 44.0;
     out.push(button(r.x + 16.0, y, 156.0, 32.0, "Reset to defaults", "", Action::ResetTuning, false));
     out.push(button(r.x + 182.0, y, 156.0, 32.0, if page { "Game rules" } else { "Vehicles" }, "", Action::Page, false));
-    out.push(button(r.x + 348.0, y, 156.0, 32.0, "[P] Close", "", Action::Panel, true));
+    out.push(button(r.x + 348.0, y, 156.0, 32.0, format!("[{}] Close", app.keys.label(Act::Panel)), "", Action::Panel, true));
     out.push(button(r.x + 514.0, y, 220.0, 32.0, format!("Graphics: {}", crate::QUALITY[quality as usize]), "", Action::Quality, false));
     out
 }
@@ -157,6 +159,57 @@ fn control_panel(app: &App) {
         };
         centered(&value, x + 438.0, y, 18.0, GOLD);
     }
+}
+
+/// Two columns of actions, each with its key as a button.
+const KEY_ROWS: usize = TABLE.len().div_ceil(2);
+
+fn keys_rect() -> (Rect, f32) {
+    let row = ((screen_height() - 140.0) / KEY_ROWS as f32).clamp(16.0, 27.0);
+    let (w, h) = (900.0, KEY_ROWS as f32 * row + 140.0);
+    (Rect::new((screen_width() - w) * 0.5, ((screen_height() - h) * 0.5).max(0.0), w, h), row)
+}
+
+fn key_slot(i: usize) -> (f32, f32, f32) {
+    let (r, row) = keys_rect();
+    (r.x + 450.0 * (i / KEY_ROWS) as f32, r.y + 56.0 + (i % KEY_ROWS) as f32 * row, row)
+}
+
+fn key_buttons(app: &App, waiting: Option<Act>) -> Vec<Button> {
+    let r = keys_rect().0;
+    let mut out: Vec<Button> = TABLE
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, ..))| {
+            let (x, y, row) = key_slot(i);
+            let label = if waiting == Some(a) { "press a key".into() } else { app.keys.label(a) };
+            button(x + 300.0, y, 130.0, row - 3.0, label, "", Action::Rebind(a), waiting == Some(a))
+        })
+        .collect();
+    let y = r.y + r.h - 44.0;
+    out.push(button(r.x + 16.0, y, 180.0, 32.0, "AZERTY preset", "", Action::Preset(true), app.keys.azerty));
+    out.push(button(r.x + 206.0, y, 180.0, 32.0, "QWERTY preset", "", Action::Preset(false), !app.keys.azerty));
+    out.push(button(r.x + 396.0, y, 180.0, 32.0, "Reset keys", "", Action::Preset(app.keys.azerty), false));
+    out.push(button(r.x + r.w - 196.0, y, 180.0, 32.0, format!("[{}] Close", app.keys.label(Act::Cancel)), "", Action::Panel, false));
+    out
+}
+
+fn key_menu(app: &App, warning: &str) {
+    let r = keys_rect().0;
+    draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.45));
+    panel(r);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, DIM);
+    text("KEYS - click a key to change it", r.x + 16.0, r.y + 32.0, 24.0, INK);
+    for (i, &(_, name, _, second)) in TABLE.iter().enumerate() {
+        let (x, y, row) = key_slot(i);
+        let base = y + row * 0.5 + 4.0;
+        text(name, x + 16.0, base, 18.0, INK);
+        if let Some(k) = second {
+            let s = format!("or {}", app.keys.name(k));
+            text(&s, x + 292.0 - width(&s, 16.0), base, 16.0, DIM);
+        }
+    }
+    text(warning, r.x + 16.0, r.y + r.h - 58.0, 20.0, GOLD);
 }
 
 // shortcut: copy of view.rs `lift` (private there) so clicks hit roofs as drawn; use a view fn once one is public.
@@ -294,7 +347,10 @@ fn selection(app: &App) {
 
 pub fn buttons(app: &App) -> Vec<Button> {
     if app.panel.is_some() {
-        return panel_buttons(app.vehicle_page, app.cam.quality);
+        return match &app.keys_page {
+            Some(page) => key_buttons(app, page.waiting),
+            None => panel_buttons(app),
+        };
     }
     // The loadout screen handles its own clicks.
     if app.loadout {
@@ -304,9 +360,11 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let (w, h) = (screen_width(), screen_height());
     let mut out = Vec::new();
     let tool = |t: Tool| (Action::Pick(t), app.tool == t);
+    let k = |a: Act, what: &str| format!("[{}] {what}", app.keys.label(a));
+    out.push(button(8.0, 134.0, 118.0, 22.0, "Keys...", "", Action::Keys, false));
     // The view selector, on the left under the loadout hint.
     if matches!(g.phase, Phase::Planning | Phase::Battle) {
-        for (i, label) in ["Normal", "[V] Buildings", "Ground"].into_iter().enumerate() {
+        for (i, label) in ["Normal".into(), k(Act::View, "Buildings"), "Ground".into()].into_iter().enumerate() {
             out.push(button(8.0 + i as f32 * 122.0, 108.0, 118.0, 22.0, label, "", Action::View(i as u8), app.view == i as u8));
         }
     }
@@ -323,12 +381,12 @@ pub fn buttons(app: &App) -> Vec<Button> {
                     Deploy::Unit(k) => (cost(k), Tool::Place(k)),
                     Deploy::Ship => (format!("${}+", g.tune.vehicles[7].cost), Tool::Ship),
                 };
-                Some((format!("[{}] {}", crate::loadout_ui::KEYS[i], Item::Deploy(d).name()), note, t))
+                Some((k(crate::loadout_ui::SLOTS[i], Item::Deploy(d).name()), note, t))
             });
             let columns: [Vec<(String, String, Tool)>; 3] = [
                 deploy.collect(),
-                vec![("[Q] Corridor".into(), "$/len".into(), Tool::Corridor), ("[E] Hold".into(), "$/rad".into(), Tool::Hold)],
-                vec![("[B] Safe Zone".into(), "$100+".into(), Tool::Zone), ("[Z] Wall".into(), "$25+".into(), Tool::Wall), ("[G] Gate".into(), gate, Tool::Gate), ("[F] Upgrade".into(), String::new(), Tool::Upgrade), ("[X] Refund".into(), String::new(), Tool::Refund)],
+                vec![(k(Act::Corridor, "Corridor"), "$/len".into(), Tool::Corridor), (k(Act::Hold, "Hold"), "$/rad".into(), Tool::Hold)],
+                vec![(k(Act::Zone, "Safe Zone"), "$100+".into(), Tool::Zone), (k(Act::Wall, "Wall"), "$25+".into(), Tool::Wall), (k(Act::Gate, "Gate"), gate, Tool::Gate), (k(Act::Upgrade, "Upgrade"), String::new(), Tool::Upgrade), (k(Act::Refund, "Refund"), String::new(), Tool::Refund)],
             ];
             for (col, rows) in columns.iter().enumerate() {
                 // DEPLOY and BUILD wrap into a second sub-column after four rows.
@@ -338,42 +396,42 @@ pub fn buttons(app: &App) -> Vec<Button> {
                     out.push(button(x, h - BOTTOM + 24.0 + (i % 4) as f32 * 23.0, COLUMN_W, 21.0, label, note, a, on));
                 }
             }
-            out.push(button(w - 372.0, h - BOTTOM + 24.0, 128.0, 22.0, "[C] Classes", "", Action::Classes, app.classes));
-            out.push(button(w - 372.0, h - BOTTOM + 47.0, 128.0, 22.0, "[P] Control", "", Action::Panel, false));
+            out.push(button(w - 372.0, h - BOTTOM + 24.0, 128.0, 22.0, k(Act::Classes, "Classes"), "", Action::Classes, app.classes));
+            out.push(button(w - 372.0, h - BOTTOM + 47.0, 128.0, 22.0, k(Act::Panel, "Control"), "", Action::Panel, false));
             let x = w - 232.0;
-            out.push(button(x, h - BOTTOM + 18.0, 220.0, 28.0, "[Spc] READY", "", Action::Ready, true));
-            out.push(button(x, h - BOTTOM + 48.0, 220.0, 28.0, "[Tab] LOADOUT", format!("{} SP", g.sp), Action::Loadout, false));
+            out.push(button(x, h - BOTTOM + 18.0, 220.0, 28.0, k(Act::Ready, "READY"), "", Action::Ready, true));
+            out.push(button(x, h - BOTTOM + 48.0, 220.0, 28.0, k(Act::Loadout, "LOADOUT"), format!("{} SP", g.sp), Action::Loadout, false));
             out.push(button(x, h - BOTTOM + 79.0, 220.0, 19.0, "REFUND ALL", "", Action::RefundAll, false));
             if !app.custom_map {
-                out.push(button(x, h - BOTTOM + 100.0, 220.0, 19.0, "[M] Map", g.map.name.clone(), Action::SwitchMap, false));
+                out.push(button(x, h - BOTTOM + 100.0, 220.0, 19.0, k(Act::SwitchMap, "Map"), g.map.name.clone(), Action::SwitchMap, false));
             }
         }
         Phase::Battle => {
             // Bought cards, bottom left, each under its slot's key.
             for (n, (i, c)) in g.owned().into_iter().enumerate() {
                 let (a, on) = tool(Tool::Card(c));
-                out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, format!("[{}] {}", crate::loadout_ui::KEYS[i], c.name()), match c {
+                out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, k(crate::loadout_ui::SLOTS[i], c.name()), match c {
                     Card::Vehicle(k) if g.rearming(k).is_some() => format!("REARM {:.0}s", g.rearming(k).unwrap().ceil()),
                     _ => format!("x{}", g.uses_left(c)),
                 }, a, on));
             }
             if g.units.iter().any(|u| matches!(u.kind, Kind::C4 | Kind::Napalm) && !u.dead) {
-                out.push(button(12.0, h - 86.0, 170.0, 34.0, "[K] Detonate", "", Action::Detonate, false));
+                out.push(button(12.0, h - 86.0, 170.0, 34.0, k(Act::Detonate, "Detonate"), "", Action::Detonate, false));
             }
             let x = w - 132.0;
-            out.push(button(x, h - 218.0, 120.0, 26.0, "[C] Classes", "", Action::Classes, app.classes));
-            out.push(button(x, h - 246.0, 120.0, 26.0, "[P] Control", "", Action::Panel, false));
-            for (i, (label, s)) in [("F1 1/2x", 0.5), ("F2 1x", 1.0), ("F3 2x", 2.0), ("F4 4x", 4.0), ("F5 8x", 8.0)].into_iter().enumerate() {
-                out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, label, "", Action::Speed(s), app.speed == s));
+            out.push(button(x, h - 218.0, 120.0, 26.0, k(Act::Classes, "Classes"), "", Action::Classes, app.classes));
+            out.push(button(x, h - 246.0, 120.0, 26.0, k(Act::Panel, "Control"), "", Action::Panel, false));
+            for (i, (a, what, s)) in [(Act::Speed1, "1/2x", 0.5), (Act::Speed2, "1x", 1.0), (Act::Speed3, "2x", 2.0), (Act::Speed4, "4x", 4.0), (Act::Speed5, "8x", 8.0)].into_iter().enumerate() {
+                out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, format!("{} {what}", app.keys.label(a)), "", Action::Speed(s), app.speed == s));
             }
-            out.push(button(x, h - 46.0, 120.0, 34.0, if app.paused { "[Spc] Resume" } else { "[Spc] Pause" }, "", Action::Pause, app.paused));
-            out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, "[R] Retry", "", Action::Retry, false));
+            out.push(button(x, h - 46.0, 120.0, 34.0, k(Act::Ready, if app.paused { "Resume" } else { "Pause" }), "", Action::Pause, app.paused));
+            out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, "Retry"), "", Action::Retry, false));
         }
         Phase::Won | Phase::Lost => {
-            out.push(button(w * 0.5 - 210.0, h * 0.5 + 40.0, 200.0, 44.0, "[R] Retry", "", Action::Retry, true));
-            out.push(button(w * 0.5 + 10.0, h * 0.5 + 40.0, 200.0, 44.0, "[N] New plan", "", Action::NewPlan, false));
+            out.push(button(w * 0.5 - 210.0, h * 0.5 + 40.0, 200.0, 44.0, k(Act::Retry, "Retry"), "", Action::Retry, true));
+            out.push(button(w * 0.5 + 10.0, h * 0.5 + 40.0, 200.0, 44.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
             if g.phase == Phase::Won && g.stage < g.stage_count() {
-                out.push(button(w * 0.5 - 210.0, h * 0.5 + 96.0, 420.0, 40.0, "[Enter] Next stage", "", Action::NextStage, true));
+                out.push(button(w * 0.5 - 210.0, h * 0.5 + 96.0, 420.0, 40.0, k(Act::Confirm, "Next stage"), "", Action::NextStage, true));
             }
         }
     }
@@ -529,8 +587,8 @@ fn ghost(app: &App) {
                     tips.push((format!("length {length:.0} m"), INK));
                 }
             }
-            let help = if closed { "Enter close, Backspace undo" } else { "click start, then end" };
-            tips.push((help.into(), DIM));
+            let help = if closed { format!("{} close, {} undo", app.keys.label(Act::Confirm), app.keys.label(Act::Undo)) } else { "click start, then end".into() };
+            tips.push((help, DIM));
         }
         Tool::Gate => {
             tips.push(("Gate".into(), INK));
@@ -718,9 +776,11 @@ pub fn draw(app: &App) {
         Phase::Battle => format!("{}  BATTLE {}x", g.map.name, app.speed),
         _ => g.map.name.clone(),
     };
-    panel(Rect::new(0.0, 0.0, width(&status, 18.0).max(width("wheel zoom, WASD pan, Esc", 16.0)) + 20.0, 44.0));
+    let pan = [Act::Up, Act::Left, Act::Down, Act::Right].map(|a| app.keys.label(a)).join("");
+    let help = format!("wheel zoom, {pan} pan, {}", app.keys.label(Act::Cancel));
+    panel(Rect::new(0.0, 0.0, width(&status, 18.0).max(width(&help, 16.0)) + 20.0, 44.0));
     text(&status, 10.0, 18.0, 18.0, INK);
-    text("wheel zoom, WASD pan, Esc", 10.0, 36.0, 16.0, DIM);
+    text(&help, 10.0, 36.0, 16.0, DIM);
 
     if g.phase == Phase::Planning {
         panel(Rect::new(0.0, h - BOTTOM, w, BOTTOM));
@@ -760,8 +820,11 @@ pub fn draw(app: &App) {
         }
     }
     if app.panel.is_some() {
-        control_panel(app);
-        for b in panel_buttons(app.vehicle_page, app.cam.quality) {
+        match &app.keys_page {
+            Some(page) => key_menu(app, &page.warning),
+            None => control_panel(app),
+        }
+        for b in buttons(app) {
             draw_button(app, &b);
         }
     }

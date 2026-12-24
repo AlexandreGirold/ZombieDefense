@@ -177,7 +177,7 @@ impl Card {
 
     pub fn about(self) -> &'static str {
         match self {
-            Card::Paratroopers => "officers, 5 dmg, 120 m. Shift+Q: guard or pursue",
+            Card::Paratroopers => "officers, 5 dmg, 120 m. Shift+{stance}: guard or pursue",
             Card::Vehicle(VKind::Helicopter) => "flying gun, goes off map to rearm",
             Card::Vehicle(VKind::Apc) => "4 guns, rearms at an intact zone",
             Card::Vehicle(VKind::Tank) => "heavy shells, crushes zombies",

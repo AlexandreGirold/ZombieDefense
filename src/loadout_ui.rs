@@ -2,11 +2,12 @@
 
 use crate::sim::{Card, Deploy, Item, Kind, VKind, MAX_LEVEL, ROWS};
 use crate::ui::{panel, text, DIM, INK};
+use crate::keys::Act;
 use crate::App;
 use macroquad::prelude::*;
 
-/// The keys of the seven slots, in planning and in battle.
-pub const KEYS: [&str; 7] = ["1", "2", "3", "4", "5", "6", "T"];
+/// The actions of the seven slots, in planning and in battle.
+pub const SLOTS: [Act; 7] = [Act::Slot1, Act::Slot2, Act::Slot3, Act::Slot4, Act::Slot5, Act::Slot6, Act::Slot7];
 const GAP: f32 = 8.0;
 const TOPS: [f32; 3] = [108.0, 340.0, 532.0];
 const HEIGHTS: [f32; 3] = [170.0, 150.0, 76.0];
@@ -49,7 +50,7 @@ pub fn input(app: &mut App) {
     let left = is_mouse_button_pressed(MouseButton::Left);
     let right = is_mouse_button_pressed(MouseButton::Right);
     if let Some((row, i)) = app.picker {
-        if left || right || is_key_pressed(KeyCode::Escape) {
+        if left || right || app.hit(Act::Cancel) {
             let hit = choices(app, row).into_iter().find(|c| c.1.contains(at));
             app.picker = None;
             if let Some((item, _)) = hit.filter(|_| left) {
@@ -59,7 +60,7 @@ pub fn input(app: &mut App) {
         }
         return;
     }
-    if is_key_pressed(KeyCode::Escape) || left && back_rect().contains(at) {
+    if app.hit(Act::Cancel) || left && back_rect().contains(at) {
         app.loadout = false;
         return;
     }
@@ -150,7 +151,7 @@ fn card(app: &App, item: Item, r: Rect, tint: Color, key: &str) {
     // Perks have no line at the bottom, so their text may use the room.
     let owned = owned_line(app, item);
     let foot = if owned.is_empty() { 6.0 } else { 22.0 };
-    wrapped(item.about(), r.x + 6.0, r.y + 56.0, r.w - 12.0, r.y + r.h - foot, 15.0, DIM);
+    wrapped(&item.about().replace("{stance}", &app.keys.label(Act::Corridor)), r.x + 6.0, r.y + 56.0, r.w - 12.0, r.y + r.h - foot, 15.0, DIM);
     text(&owned, r.x + 6.0, r.y + r.h - 7.0, 15.0, INK);
 }
 
@@ -160,7 +161,7 @@ pub fn screen(app: &App) {
     let x = (screen_width() - width()) * 0.5;
     let top = slot_rect(0, 0).y;
     text("LOADOUT", x, top - 62.0, 30.0, GOLD);
-    text("Choose what sits on the keys 1-6 and T, in planning and in battle.", x, top - 40.0, 18.0, DIM);
+    text(&format!("Choose what sits on the keys {}, in planning and in battle.", SLOTS.map(|a| app.keys.label(a)).join(" ")), x, top - 40.0, 18.0, DIM);
     let spent = (g.sp_base + g.tune.skill_points).saturating_sub(g.sp);
     for (row, title) in ["PLANNING - placed with money", "BATTLE - bought with skill points", "PERKS - rules for the whole map"].into_iter().enumerate() {
         let used = g.equipped[row].iter().flatten().count();
@@ -171,7 +172,8 @@ pub fn screen(app: &App) {
         }
         for i in 0..ROWS[row] {
             let r = slot_rect(row, i);
-            let key = if row == 2 { "" } else { KEYS[i] };
+            let key = if row == 2 { String::new() } else { app.keys.label(SLOTS[i]) };
+            let key = key.as_str();
             match g.equipped[row][i] {
                 Some(item) => card(app, item, r, TINTS[row], key),
                 None => {
@@ -185,7 +187,7 @@ pub fn screen(app: &App) {
     let b = back_rect();
     panel(b);
     draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, TINTS[2]);
-    text("[Tab] BACK TO PLANNING", b.x + 14.0, b.y + 22.0, 19.0, INK);
+    text(&format!("[{}] BACK TO PLANNING", app.keys.label(Act::Loadout)), b.x + 14.0, b.y + 22.0, 19.0, INK);
     text("Click a slot to choose, click a card to buy a level. Drag to swap. Right-click: one level less, or remove.", b.x, b.y + b.h + 24.0, 17.0, DIM);
     if let Some((row, _)) = app.picker {
         draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.85));
@@ -214,5 +216,5 @@ pub fn draw_hint(app: &App) {
     panel(r);
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, GOLD);
     text(&format!("NEW: {}", card.name()), r.x + 8.0, r.y + 19.0, 18.0, GOLD);
-    text(&format!("Buy {} in the LOADOUT (Tab)", card.name()), r.x + 8.0, r.y + 40.0, 18.0, INK);
+    text(&format!("Buy {} in the LOADOUT ({})", card.name(), app.keys.label(Act::Loadout)), r.x + 8.0, r.y + 40.0, 18.0, INK);
 }

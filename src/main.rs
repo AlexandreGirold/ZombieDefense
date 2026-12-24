@@ -1,3 +1,4 @@
+mod keys;
 mod loadout_ui;
 mod map;
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,6 +13,7 @@ mod ui;
 mod vehicle_view;
 mod view;
 
+use keys::{Act, Keys};
 use macroquad::prelude::*;
 use map::{p, Ability, Map, P};
 use sim::{Card, Deploy, Item, Game, Kind, Order, Phase, DT, GATE_COST};
@@ -70,6 +72,22 @@ pub enum Action {
     Page,
     /// Control panel: next graphics quality.
     Quality,
+    /// Open the key menu.
+    Keys,
+    /// Key menu: wait for the new key of this action.
+    Rebind(Act),
+    /// Key menu: take the AZERTY (true) or QWERTY preset.
+    Preset(bool),
+}
+
+/// The key menu, a page of the control panel.
+#[derive(Default)]
+pub struct KeysPage {
+    /// Action waiting for a key.
+    pub waiting: Option<Act>,
+    /// Taken key that a second press will swap.
+    swap: Option<KeyCode>,
+    pub warning: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -114,6 +132,10 @@ pub struct App {
     pub view: u8,
     /// The control panel is open; holds whether the battle was already paused.
     pub panel: Option<bool>,
+    pub keys: Keys,
+    pub keys_page: Option<KeysPage>,
+    /// Keys pressed this frame.
+    pub pressed: Vec<KeyCode>,
     /// The loadout screen is open.
     pub loadout: bool,
     /// Loadout: the slot whose list of choices is open, and the slot being dragged.
@@ -203,6 +225,9 @@ impl App {
             classes: false,
             view: 0,
             panel: None,
+            keys: Keys::load(),
+            keys_page: None,
+            pressed: Vec::new(),
             loadout: false,
             picker: None,
             grab: None,
@@ -240,6 +265,33 @@ impl App {
         self.selected = None;
     }
 
+    pub fn hit(&self, a: Act) -> bool {
+        self.keys.get(a).iter().any(|k| self.pressed.contains(k))
+    }
+
+    fn save_keys(&mut self) {
+        let r = self.keys.save();
+        self.say(r);
+    }
+
+    /// The key menu is waiting: the next key pressed is the new binding.
+    fn capture(&mut self, act: Act) {
+        let Some(&k) = self.pressed.iter().find(|k| !matches!(k, KeyCode::LeftShift | KeyCode::RightShift | KeyCode::LeftControl | KeyCode::RightControl | KeyCode::LeftAlt | KeyCode::RightAlt)) else { return };
+        let Some(page) = &mut self.keys_page else { return };
+        // Esc gives up, except when choosing the cancel key itself.
+        if k == KeyCode::Escape && act != Act::Cancel {
+            *page = KeysPage::default();
+            return;
+        }
+        match self.keys.bind(act, k, page.swap == Some(k)) {
+            Ok(()) => {
+                *page = KeysPage::default();
+                self.save_keys();
+            }
+            Err(warning) => (page.swap, page.warning) = (Some(k), warning),
+        }
+    }
+
     pub fn act(&mut self, a: Action) {
         match a {
             Action::Pick(t) => self.pick(t),
@@ -256,7 +308,7 @@ impl App {
             Action::Ready => {
                 if self.game.phase != Phase::Planning {
                 } else if !self.points.is_empty() {
-                    self.say(Err("Finish or cancel (Esc) the zone first"));
+                    self.say(Err("Finish or cancel the zone first"));
                 } else if self.game.cash < 0 {
                     self.say(Err("Cash below $0"));
                 } else {
@@ -296,13 +348,30 @@ impl App {
                 }
             }
             Action::Panel => match self.panel.take() {
-                Some(was_paused) => self.paused = was_paused,
+                Some(was_paused) => {
+                    self.paused = was_paused;
+                    self.keys_page = None;
+                }
                 None => {
                     self.panel = Some(self.paused);
                     self.paused = true;
                     self.drag = None;
                 }
             },
+            Action::Keys => {
+                self.act(Action::Panel);
+                self.keys_page = Some(KeysPage::default());
+            }
+            Action::Rebind(a) => {
+                if let Some(page) = &mut self.keys_page {
+                    *page = KeysPage { waiting: Some(a), ..Default::default() };
+                }
+            }
+            Action::Preset(azerty) => {
+                self.keys = Keys::preset(azerty, keys::WEB);
+                self.keys_page = Some(KeysPage::default());
+                self.save_keys();
+            }
             Action::Turn(i, dir) => {
                 ui::turn(&mut self.game.tune, i, dir);
                 self.game.apply_tuning();
@@ -329,7 +398,9 @@ impl App {
                     let mut map = Map::parse(text).expect("embedded map");
                     map.add_elev(elev).expect("embedded elevation");
                     let (mouse, tune, stage) = (self.mouse, self.game.tune.clone(), self.game.stage);
+                    let keys = self.keys.clone();
                     *self = App::new(map.clone(), false);
+                    self.keys = keys;
                     self.mouse = mouse;
                     self.game.tune = tune;
                     self.restore(Game::new_stage(map, CIVILIANS, SEED, stage));
@@ -361,6 +432,7 @@ impl App {
         self.selected = None;
         self.paused = false;
         self.panel = None;
+        self.keys_page = None;
         self.loadout = false;
         (self.picker, self.grab) = (None, None);
         self.vehicle = None;
@@ -533,12 +605,13 @@ impl App {
         self.cam.screen = screen;
         let planning = self.game.phase == Phase::Planning;
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-        let down = |k: KeyCode| is_key_down(k) as i32 as f32;
-        let right = down(KeyCode::Right).max(down(KeyCode::D));
-        let left = down(KeyCode::Left).max(down(KeyCode::A));
-        let pan = 700.0 * dt / self.cam.zoom;
-        self.cam.center.x += (right - left) * pan;
-        self.cam.center.y += (down(KeyCode::S).max(down(KeyCode::Down)) - down(KeyCode::W).max(down(KeyCode::Up))) * pan;
+        // Drained every frame, or typed characters pile up.
+        let chars: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
+        self.pressed = self.keys.pressed(get_keys_pressed().into_iter().collect(), &chars);
+        let down = |a: Act| self.keys.get(a).into_iter().any(is_key_down) as i32 as f32;
+        let pan = if self.keys_page.is_some() { 0.0 } else { 700.0 * dt / self.cam.zoom };
+        self.cam.center.x += (down(Act::Right) - down(Act::Left)) * pan;
+        self.cam.center.y += (down(Act::Down) - down(Act::Up)) * pan;
         let dragging = is_mouse_button_down(MouseButton::Middle) || is_mouse_button_down(MouseButton::Right) && !shift;
         let just = is_mouse_button_pressed(MouseButton::Middle) || is_mouse_button_pressed(MouseButton::Right);
         if dragging && !just {
@@ -575,16 +648,20 @@ impl App {
             }
         }
 
-        use KeyCode as K;
-        if is_key_pressed(K::Tab) && self.panel.is_none() {
-            self.act(Action::Loadout);
-        }
-        if self.loadout {
-            loadout_ui::input(self);
-            return;
-        }
-        if is_key_pressed(K::P) || self.panel.is_some() && is_key_pressed(K::Escape) {
-            self.act(Action::Panel);
+        if let Some(act) = self.keys_page.as_ref().and_then(|p| p.waiting) {
+            self.capture(act);
+        } else {
+            if self.hit(Act::Loadout) && self.panel.is_none() {
+                self.act(Action::Loadout);
+            }
+            if self.loadout {
+                loadout_ui::input(self);
+                return;
+            }
+            if self.hit(Act::Panel) || self.panel.is_some() && self.hit(Act::Cancel) {
+                self.act(Action::Panel);
+                return;
+            }
         }
         if self.panel.is_some() {
             if is_mouse_button_pressed(MouseButton::Left) {
@@ -596,8 +673,8 @@ impl App {
         }
         let battle = self.game.phase == Phase::Battle;
         // Slot keys: what they pick depends on the loadout and the phase.
-        for (i, k) in [K::Key1, K::Key2, K::Key3, K::Key4, K::Key5, K::Key6, K::T].into_iter().enumerate() {
-            if !is_key_pressed(k) {
+        for (i, a) in [Act::Slot1, Act::Slot2, Act::Slot3, Act::Slot4, Act::Slot5, Act::Slot6, Act::Slot7].into_iter().enumerate() {
+            if !self.hit(a) {
                 continue;
             }
             match self.game.equipped[battle as usize][i] {
@@ -607,62 +684,54 @@ impl App {
                 _ => {}
             }
         }
-        let keys = [
-            (K::B, Tool::Zone),
-            (K::Z, Tool::Wall),
-            (K::G, Tool::Gate),
-            (K::Q, Tool::Corridor),
-            (K::E, Tool::Hold),
-            (K::F, Tool::Upgrade),
-            (K::X, Tool::Refund),
-        ];
-        if shift && is_key_pressed(K::Q) {
+        if shift && self.hit(Act::Corridor) {
             self.game.cycle_stance(self.vehicle);
             if self.vehicle.is_none() {
                 self.game.pursue = !self.game.pursue;
                 self.message = Some((if self.game.pursue { "Paratroopers: PURSUE" } else { "Paratroopers: GUARD" }, get_time()));
             }
         }
-        for (k, t) in keys {
-            if is_key_pressed(k) && !(shift && k == K::Q) {
+        let tools = [(Act::Zone, Tool::Zone), (Act::Wall, Tool::Wall), (Act::Gate, Tool::Gate), (Act::Corridor, Tool::Corridor), (Act::Hold, Tool::Hold), (Act::Upgrade, Tool::Upgrade), (Act::Refund, Tool::Refund)];
+        for (a, t) in tools {
+            if self.hit(a) && !(shift && a == Act::Corridor) {
                 self.pick(t);
             }
         }
-        for (k, s) in [(K::F1, 0.5), (K::F2, 1.0), (K::F3, 2.0), (K::F4, 4.0), (K::F5, 8.0)] {
-            if is_key_pressed(k) {
+        for (a, s) in [(Act::Speed1, 0.5), (Act::Speed2, 1.0), (Act::Speed3, 2.0), (Act::Speed4, 4.0), (Act::Speed5, 8.0)] {
+            if self.hit(a) {
                 self.speed = s;
             }
         }
-        if is_key_pressed(K::V) {
+        if self.hit(Act::View) {
             self.act(Action::View((self.view + 1) % 3));
         }
-        if is_key_pressed(K::C) {
+        if self.hit(Act::Classes) {
             self.act(Action::Classes);
         }
-        if is_key_pressed(K::Space) {
+        if self.hit(Act::Ready) {
             self.act(if planning { Action::Ready } else { Action::Pause });
         }
-        if is_key_pressed(K::K) && self.game.phase == Phase::Battle {
+        if self.hit(Act::Detonate) && self.game.phase == Phase::Battle {
             self.act(Action::Detonate);
         }
-        if is_key_pressed(K::R) && !planning {
+        if self.hit(Act::Retry) && !planning {
             self.act(Action::Retry);
         }
-        if is_key_pressed(K::N) && matches!(self.game.phase, Phase::Won | Phase::Lost) {
+        if self.hit(Act::NewPlan) && matches!(self.game.phase, Phase::Won | Phase::Lost) {
             self.act(Action::NewPlan);
         }
-        if is_key_pressed(K::M) && planning && !self.custom_map {
+        if self.hit(Act::SwitchMap) && planning && !self.custom_map {
             self.act(Action::SwitchMap);
         }
-        if is_key_pressed(K::Escape) {
+        if self.hit(Act::Cancel) {
             self.selected = None;
             self.vehicle = None;
             self.pick(Tool::None);
         }
-        if is_key_pressed(K::Backspace) {
+        if self.hit(Act::Undo) {
             self.points.pop();
         }
-        if is_key_pressed(K::Enter) || is_key_pressed(K::KpEnter) {
+        if self.hit(Act::Confirm) {
             if self.game.phase == Phase::Won {
                 self.act(Action::NextStage);
             } else if !self.points.is_empty() {
