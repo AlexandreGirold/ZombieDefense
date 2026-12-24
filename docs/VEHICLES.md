@@ -32,3 +32,8 @@ control panel, second page.
   helicopter takes to swap a load are placeholders.
 - The bus and medivac deliver when full or after loading for a while; the bus takes people into the nearest
   intact zone, or off the map if none is left.
+- The tank cannon cannot hit inside 30 m (it still crushes). The gunship only fires into its 390 m circle, which
+  stays where you put it (no patrol or pursue); 60 s on station, 30 s away.
+- Gas freezes your own officers: no walking, no shooting.
+- Seek & Destroy (2 SP): click a garrison. Its crew becomes 10, 30, 60 or 120 police (by garrison level) who
+  hunt the horde. The garrison is gone.

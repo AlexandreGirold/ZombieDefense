@@ -323,8 +323,8 @@ pub struct Game {
     /// Skill points this stage granted before the panel's extra.
     pub sp_base: u32,
     /// Card levels bought, and uses spent this battle, by `Card::index`.
-    pub loadout: [u8; 17],
-    used: [u32; 17],
+    pub loadout: [u8; 18],
+    used: [u32; 18],
     /// Paratroopers go after the horde instead of holding where they are.
     pub pursue: bool,
     to_horde: Vec<u32>,
@@ -597,8 +597,8 @@ impl Game {
             phase: Phase::Planning,
             cash,
             sp: 0,
-            loadout: [0; 17],
-            used: [0; 17],
+            loadout: [0; 18],
+            used: [0; 18],
             equipped: loadout::default_slots(),
             sp_base: 0,
             pursue: false,
@@ -1740,7 +1740,7 @@ impl Game {
             if best.map_or(true, |(s, _)| score > s) {
                 // One of the bucket's zombies, from a random start; a tank needs to see it.
                 let first = (self.rng.f() * (end - start) as f32) as usize;
-                let seen = (0..end - start).map(|i| self.zombies[self.bucket_items[start + (first + i) % (end - start)] as usize].pos).find(|&z| !sight || self.line_of_sight(from, z, None));
+                let seen = (0..end - start).map(|i| self.zombies[self.bucket_items[start + (first + i) % (end - start)] as usize].pos).find(|&z| (min..=max).contains(&z.dist(from)) && (!sight || self.line_of_sight(from, z, None)));
                 if let Some(z) = seen {
                     best = Some((score, z));
                 }
@@ -2413,6 +2413,10 @@ impl Game {
         // One officer to a cell: the others fan out instead of piling up.
         let mut taken: std::collections::HashSet<usize> = officers.iter().map(|o| self.cell(o.pos)).collect();
         for o in &mut officers {
+            // Stun gas freezes friends too: no walking, no shooting.
+            if self.gassed(o.pos) {
+                continue;
+            }
             let c = self.cell(o.pos);
             // Police walk to the nearest wall under attack and stop about 12 m short of it.
             if o.station > 0 && !self.hunts(o.station) && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 * STRAIGHT {
@@ -2427,9 +2431,6 @@ impl Game {
                     taken.insert(n);
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
-            }
-            if self.gassed(o.pos) {
-                continue;
             }
             o.cooldown -= DT;
             if o.cooldown > 0.0 {

@@ -30,7 +30,7 @@ pub(crate) const KNOBS: &[Knob] = &[
     ("Gunship speed (m/s)", 5.00, 0.0, 400.0, |t| Value::Real(&mut t.vehicles[3].speed)),
     ("Gunship damage", 5.00, 0.0, 500.0, |t| Value::Real(&mut t.vehicles[3].damage)),
     ("Gunship salvos /s", 0.05, 0.0, 200.0, |t| Value::Real(&mut t.vehicles[3].rate)),
-    ("Gunship range (m)", 10.00, 0.0, 3000.0, |t| Value::Real(&mut t.vehicles[3].range)),
+    ("Gunship target circle (m)", 10.00, 0.0, 3000.0, |t| Value::Real(&mut t.vehicles[3].range)),
     ("Gunship missiles per salvo", 1.00, 0.0, 5000.0, |t| Value::Whole(&mut t.vehicles[3].ammo)),
     ("Gunship rearm (s)", 1.00, 0.0, 300.0, |t| Value::Real(&mut t.vehicles[3].rearm)),
     ("Gunship blast (m)", 5.00, 0.0, 300.0, |t| Value::Real(&mut t.vehicles[3].blast)),
