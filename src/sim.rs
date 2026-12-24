@@ -30,6 +30,8 @@ pub const GATE_UPGRADE: [i32; 3] = [50, 100, 200];
 pub const CORRIDOR_WIDTH: f32 = 150.0;
 pub const MIN_GATE_WALL: f32 = 20.0;
 const OUTBREAK_GAP: f32 = 60.0;
+/// Open ground joined to this many cells is the street network, not a closed yard (27,000 m2).
+const STREET: usize = 3000;
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
 const UNREACHED: u32 = u32::MAX;
 const BUCKET: f32 = 30.0;
@@ -901,26 +903,51 @@ impl Game {
         }
     }
 
+    /// The first of `cells`, best first, that leads out to the streets: not a yard walled in by buildings,
+    /// where officers would be stuck for good. Walls and gates do not count.
+    fn way_out(&self, cells: impl Iterator<Item = usize>) -> Option<usize> {
+        let mut shut = std::collections::HashSet::new();
+        for start in cells {
+            if shut.contains(&start) {
+                continue;
+            }
+            let mut seen = std::collections::HashSet::from([start]);
+            let mut todo = vec![start];
+            while let Some(c) = todo.pop() {
+                self.neighbors(c, |_, b| self.open_terrain(b), |n| {
+                    if seen.insert(n) {
+                        todo.push(n);
+                    }
+                });
+                if seen.len() >= STREET {
+                    return Some(start);
+                }
+            }
+            shut.extend(seen);
+        }
+        None
+    }
+
     /// Open cell inside a zone closest to a building, where its officers appear.
     fn doorstep(&self, building: usize) -> Option<P> {
         let at = self.map.buildings[building].center;
-        let reach = (self.map.buildings[building].area.sqrt() / CELL) as isize + 8;
+        // Far enough to get round the biggest buildings to a real street.
+        let reach = (self.map.buildings[building].area.sqrt() / CELL) as isize + 60;
         let c = self.cell(at);
         let (x, y) = ((c % self.gw) as isize, (c / self.gw) as isize);
         // Each officer takes a spot of their own, so a squad does not look like one dot.
         let taken: std::collections::HashSet<usize> = self.officers.iter().map(|o| self.cell(o.pos)).collect();
-        let mut best: Option<(bool, f32, P)> = None;
+        let mut cells = Vec::new();
         for ny in (y - reach).max(0)..(y + reach).min(self.gh as isize) {
             for nx in (x - reach).max(0)..(x + reach).min(self.gw as isize) {
                 let n = ny as usize * self.gw + nx as usize;
-                let q = self.center(n);
-                let rank = (taken.contains(&n), q.dist(at));
-                if self.walkable(n) && self.inside[n] > 0 && best.map_or(true, |b| rank < (b.0, b.1)) {
-                    best = Some((rank.0, rank.1, q));
+                if self.walkable(n) && self.inside[n] > 0 {
+                    cells.push((taken.contains(&n), self.center(n).dist(at), n));
                 }
             }
         }
-        best.map(|b| b.2)
+        cells.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        self.way_out(cells.into_iter().map(|c| c.2)).map(|n| self.center(n))
     }
 
     fn run_specials(&mut self) {
@@ -4074,6 +4101,37 @@ mod special_tests {
             g.tick += 1;
         }
         assert!(g.to_horde[g.cell(roamer)] == 0 && g.to_horde[g.cell(besieger)] > 0);
+        // Shut in where no officer can walk, the far one no longer draws them.
+        let c = g.cell(roamer);
+        for n in [c - 1, c + 1, c - g.gw, c + g.gw, c - g.gw - 1, c - g.gw + 1, c + g.gw - 1, c + g.gw + 1] {
+            g.terrain[n] = Terrain::Building;
+        }
+        for _ in 0..20 {
+            g.run_cards();
+            g.tick += 1;
+        }
+        assert_eq!(g.to_horde[g.cell(besieger)], 0);
+    }
+
+    #[test]
+    fn officers_do_not_appear_in_a_closed_courtyard() {
+        let mut g = game(Ability::Police);
+        enclose(&mut g);
+        // A yard walled in by its own building, right at the middle of it.
+        let at = g.map.buildings[0].center;
+        assert!(g.terrain[g.cell(at)] == Terrain::Building);
+        let yard = g.cell(at);
+        for dy in 0..3 {
+            for dx in 0..3 {
+                g.terrain[yard - g.gw - 1 + dy * g.gw + dx] = Terrain::Ground;
+            }
+        }
+        g.civs = vec![civ(500.0, 500.0)];
+        run(&mut g, 4.1);
+        assert!(!g.officers.is_empty());
+        for o in &g.officers {
+            assert!(o.pos.dist(at) > 6.0, "stuck in the yard at {} {}", o.pos.x, o.pos.y);
+        }
     }
 
     #[test]

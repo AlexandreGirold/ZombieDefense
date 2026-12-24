@@ -470,11 +470,11 @@ impl Game {
             let q = p(from.x + dir.x * along + self.rng.range(-6.0, 6.0), from.y + dir.y * along + self.rng.range(-6.0, 6.0));
             // Never on water, a roof or outside the stage: the closest open ground instead.
             let q = self.onto_ground(self.clamp(q));
-            let ground = (0..40)
+            let around = (0..40)
                 .flat_map(|r| (0..16).map(move |a| (r as f32 * CELL, a as f32 * TAU / 16.0)))
-                .map(|(r, a)| self.clamp(p(q.x + r * a.cos(), q.y + r * a.sin())))
-                .find(|&g| self.walkable(self.cell(g)) && self.play[self.cell(g)]);
-            if let Some(g) = ground {
+                .map(|(r, a)| self.cell(self.clamp(p(q.x + r * a.cos(), q.y + r * a.sin()))))
+                .filter(|&c| self.walkable(c) && self.play[c]);
+            if let Some(g) = self.way_out(around).map(|c| self.center(c)) {
                 spots.push((g, arrive + along / PLANE_SPEED + FALL));
             }
         }
@@ -544,12 +544,12 @@ impl Game {
             .position(|u| u.kind == super::Kind::Garrison && !u.dead && (building.is_some() && u.building == building || u.pos.dist(at) <= 15.0))
             .ok_or("Click a garrison")?;
         let (from, want) = (self.units[i].pos, SEEK_OFFICERS[self.units[i].level]);
-        // The closest open ground: the building itself is not walkable.
-        let door = (0..60)
+        // The closest open ground with a way out: the building itself is not walkable.
+        let around = (0..60)
             .flat_map(|r| (0..16).map(move |a| (r as f32 * CELL, a as f32 * TAU / 16.0)))
-            .map(|(r, a)| self.clamp(p(from.x + r * a.cos(), from.y + r * a.sin())))
-            .find(|&q| self.walkable(self.cell(q)))
-            .ok_or("No way out of that building")?;
+            .map(|(r, a)| self.cell(self.clamp(p(from.x + r * a.cos(), from.y + r * a.sin()))))
+            .filter(|&c| self.walkable(c));
+        let door = self.center(self.way_out(around).ok_or("No way out of that building")?);
         for _ in 0..want {
             let q = p(door.x + self.rng.range(-8.0, 8.0), door.y + self.rng.range(-8.0, 8.0));
             let pos = if self.walkable(self.cell(q)) { q } else { door };
@@ -572,6 +572,11 @@ impl Game {
             let mut field = std::mem::take(&mut self.to_horde);
             field.resize(self.gw * self.gh, UNREACHED); // empty until first needed
             let mut sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.officer_open(c)).collect();
+            // A zombie shut in a yard is no target: keep those a hunter can walk to.
+            let mut reach = vec![UNREACHED; self.gw * self.gh];
+            let from: Vec<usize> = self.officers.iter().filter(|o| self.hunts(o.station)).map(|o| self.cell(o.pos)).collect();
+            self.flood(&mut reach, from.into_iter(), UNREACHED - 1, |g, _, b| g.officer_open(b));
+            sources.retain(|&c| reach[c] != UNREACHED);
             // They go out after the ones away from the walls; only with none left do they turn on the besiegers.
             let mut near = vec![UNREACHED; self.gw * self.gh];
             let zones = (0..self.inside.len()).filter(|&c| self.inside[c] > 0 && self.walkable(c)).collect::<Vec<_>>();
