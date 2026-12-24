@@ -646,4 +646,28 @@ mod tests {
             assert_eq!(inside, 20, "slant {dy}");
         }
     }
+
+    /// People brought in by a corridor move on into the zone and leave the gate free.
+    #[test]
+    fn arrivals_spread_out_and_clear_the_gate() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.add_wall(vec![p(420.0, 250.0), p(540.0, 250.0), p(540.0, 350.0), p(420.0, 350.0)], true).unwrap();
+        g.add_gate(p(420.0, 300.0)).unwrap();
+        g.add_goal(Order::Corridor, p(370.0, 300.0), p(430.0, 300.0)).unwrap();
+        g.civs = (0..200).map(|i| Civ { pos: p(360.0 + (i % 10) as f32, 290.0 + (i / 10) as f32), off: p((i as f32 / 200.0) - 0.5, ((i * 7 % 200) as f32 / 200.0) - 0.5), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+        g.initial_civs = 200;
+        g.tune.die_out_count = 0;
+        g.start();
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies[0].stun = 1e9;
+        for _ in 0..(60.0 / DT) as usize {
+            g.stalled = 0.0;
+            g.step();
+        }
+        let inside: Vec<P> = g.civs.iter().map(|c| c.pos).filter(|&q| g.inside[g.cell(q)] > 0).collect();
+        assert_eq!(inside.len(), 200);
+        let near = inside.iter().filter(|q| q.dist(p(430.0, 300.0)) < 9.0).count();
+        assert!(near < 30, "{near} still by the gate");
+    }
 }

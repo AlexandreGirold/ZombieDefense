@@ -363,6 +363,8 @@ pub struct Game {
     sweep: nav::Sweep,
     pub tune: Tuning,
     to_gate: Vec<u32>,
+    /// Walk from the nearest gate into its zone.
+    from_gate: Vec<u32>,
     zombies_at: Vec<u8>,
     bucket_start: Vec<u32>,
     bucket_items: Vec<u32>,
@@ -638,6 +640,7 @@ impl Game {
             senses: Default::default(),
             sweep: Default::default(),
             to_gate: vec![UNREACHED; n],
+            from_gate: vec![UNREACHED; n],
             zombies_at: vec![0; n],
             bucket_start: Vec::new(),
             bucket_items: Vec::new(),
@@ -1279,6 +1282,11 @@ impl Game {
         let exit = |g: &Game, c: usize| g.gate[c] && g.zones[g.wall_zone[c] as usize].breached;
         self.flood(&mut field, sources.into_iter(), reach, |g, a, b| g.walkable(b) && open(g, a, b) || g.gate[b] && g.gate[a] || exit(g, b) || exit(g, a) && g.open_terrain(b) && g.wall_hp[b] <= 0.0);
         self.to_gate = field;
+        // And how deep inside each spot is.
+        let mut deep = std::mem::take(&mut self.from_gate);
+        let doors: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0).collect();
+        self.flood(&mut deep, doors.into_iter(), steps(60.0), |g, a, b| g.inside[b] > 0 && g.walkable(b) || g.gate[a] && g.gate[b]);
+        self.from_gate = deep;
         for i in 0..self.goals.len() {
             let g = &self.goals[i];
             let dest = self.cell(if g.order == Order::Hold { g.from } else { g.to });
@@ -2039,6 +2047,11 @@ impl Game {
                     None => {}
                 }
                 if target.is_none() {
+                    // Newcomers move off into the zone, each to their own depth, so the gate stays free.
+                    if sheltered && self.from_gate[c] < steps(6.0 + 48.0 * civ.off.x.abs()) {
+                        self.settle(civ, i, c, speed);
+                        continue;
+                    }
                     self.wander(civ, i, speed * 0.7);
                     continue;
                 }
@@ -2051,6 +2064,24 @@ impl Game {
             }
         }
         self.civs = civs;
+    }
+
+    /// A step deeper into the zone, in whatever direction that does it.
+    fn settle(&self, civ: &mut Civ, i: u64, c: usize, speed: f32) {
+        let first = nav::noise(i, self.tick / 40) * std::f32::consts::TAU;
+        for k in 0..8 {
+            // Turn by 135 degrees each time, which tries all eight headings.
+            let a = first + k as f32 * std::f32::consts::TAU * 0.375;
+            let (dx, dy) = (a.cos(), a.sin());
+            let probe = self.cell(p(civ.pos.x + dx * CELL, civ.pos.y + dy * CELL));
+            let next = p(civ.pos.x + dx * speed * DT, civ.pos.y + dy * speed * DT);
+            let n = self.cell(next);
+            if self.walkable(probe) && self.from_gate[probe] > self.from_gate[c] && (n == c || self.walkable(n)) {
+                civ.pos = next;
+                return;
+            }
+        }
+        self.wander(civ, i, speed);
     }
 
     /// The closest open spot inside the zone whose gate is cell `c`.
@@ -2077,7 +2108,8 @@ impl Game {
     /// they get there or panic, even where the streets lead outside the drawn strip.
     fn ordered(&self, civ: &mut Civ, c: usize, sheltered: bool) -> Option<usize> {
         // Orders never take people back out of a zone.
-        let may = |g: &Goal| !sheltered || self.inside[self.cell(g.to)] == self.inside[c];
+        // A corridor is over once you are in: kept up, it pulls arrivals back into a ring around its end.
+        let may = |g: &Goal| !sheltered || g.order == Order::Hold && self.inside[self.cell(g.to)] == self.inside[c];
         let arrived = |g: &Goal, q: P| match g.order {
             Order::Corridor => q.dist(g.to) <= 6.0,
             Order::Hold => q.dist(g.from) <= g.radius,
