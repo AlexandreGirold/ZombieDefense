@@ -519,7 +519,7 @@ fn drawn_zone(app: &App) -> Option<Vec<P>> {
         return None;
     }
     let mut poly = app.points.clone();
-    poly.push(app.cam.to_world(app.mouse));
+    poly.push(app.game.into_stage(app.cam.to_world(app.mouse)));
     Some(poly)
 }
 
@@ -536,6 +536,9 @@ fn ghost(app: &App) {
                 tips.push(("drag to set direction".into(), DIM));
             }
         }
+        // Nothing to place out in the grey.
+        Tool::Place(kind) if app.quote(kind, at) == Err("") => {}
+        Tool::Ship if g.quote_ship(at) == Err("") => {}
         Tool::Place(kind) => {
             let q = app.quote(kind, at);
             let (pos, building) = g.quote_unit(kind, at).map_or((at, None), |q| (q.2, q.3));
@@ -555,6 +558,7 @@ fn ghost(app: &App) {
             }
         }
         Tool::Zone | Tool::Wall => {
+            let at = g.into_stage(at);
             let closed = app.tool == Tool::Zone;
             if let Some(zone) = drawn_zone(app) {
                 for (i, b) in g.map.buildings.iter().enumerate() {
@@ -627,6 +631,7 @@ fn ghost(app: &App) {
         Tool::Refund => tips.push(("Click to refund".into(), INK)),
         Tool::Ship => {
             let q = g.quote_ship(at).map(|q| q.0);
+            let at = g.ship_spot(at);
             // The hull as it would lie: green floats, red does not.
             let (sin, cos) = g.ship_berth(at).0.sin_cos();
             let [a, b, c, d] = [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)].map(|(i, j)| {
@@ -658,6 +663,12 @@ fn ghost(app: &App) {
                 Card::CallToArms => view::circle(cam, at, CALL_RADIUS, 2.0, SKYBLUE),
                 Card::SeekDestroy => view::circle(cam, at, 15.0, 2.0, GOLD),
                 Card::Vehicle(_) => view::circle(cam, at, 10.0, 2.0, GOLD),
+                Card::Demolition => {
+                    let from = app.drag.unwrap_or(at);
+                    view::line(cam, from, at, 2.0, GOLD);
+                    view::circle(cam, from, 10.0, 2.0, GOLD);
+                    tips.push(("drag from a tower to where it should fall".into(), DIM));
+                }
                 Card::Airstrike => {
                     let from = app.drag.unwrap_or(at);
                     let len = from.dist(at);
