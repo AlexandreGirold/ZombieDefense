@@ -2,9 +2,15 @@
 //!
 //! Path finding lives in nav.rs: a shared flow field far away, eyes and ears up close.
 
-use crate::tuning::Tuning;
 use crate::map::{area, fill_line, fill_poly, p, point_in, Ability, Map, Terrain, CELL, P};
+use crate::tuning::Tuning;
 use std::collections::VecDeque;
+use std::rc::Rc;
+
+/// Mosh pit pull radius in metres, countdown in seconds, and how many it can trap.
+pub const PIT_RADIUS: f32 = 50.0;
+pub const PIT_TIME: f32 = 10.0;
+const PIT_PULL: usize = 150;
 
 pub const DT: f32 = 0.05;
 pub const MAX_ZONES: usize = 4;
@@ -12,7 +18,6 @@ pub const MAX_COVERAGE: f32 = 0.30;
 pub const MAX_LINE_WALL: f32 = 300.0;
 pub const GATE_COST: i32 = 50;
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
-const BITE_DPS: f32 = 12.0;
 const UNREACHED: u32 = u32::MAX;
 const BUCKET: f32 = 30.0;
 const SPECIAL_CELL: f32 = 1000.0;
@@ -100,8 +105,26 @@ pub struct Zone {
     pub land: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mutant {
+    Plain,
+    Explosive,
+    Shielded,
+    Swimmer,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pit {
+    pub pos: P,
+    /// Seconds until the trapped zombies mutate.
+    pub left: f32,
+}
+
 #[derive(Clone, Copy)]
 pub struct Zombie {
+    pub kind: Mutant,
+    /// 0..1 between the tuned minimum and maximum speed.
+    roll: f32,
     pub pos: P,
     speed: f32,
     off: P,
@@ -260,10 +283,30 @@ pub struct Game {
     bucket_items: Vec<u32>,
     queue: VecDeque<u32>,
     stalled: f32,
+    /// 1-based, see `stage_count`.
+    pub stage: usize,
+    pub pits: Vec<Pit>,
+    pit_timer: f32,
+    /// Cells inside the current stage.
+    play: Vec<bool>,
+    /// Flow field towards people that may cross water.
+    swim: Vec<u32>,
+    speeds: (f32, f32),
+    /// Stage-1 civilian count and seed, for the next stage.
+    civ_base: usize,
+    seed: u64,
+    /// What `refund_all` returns to, and the tuned parts of it.
+    base_cash: i32,
+    granted_cash: i32,
+    granted_sp: u32,
 }
 
 pub fn starting_cash(civs: usize) -> i32 {
     (1000.0 + 6000.0 * civs as f64 / (civs as f64 + 15000.0)).round() as i32
+}
+
+fn grant(civs: usize, tune: &Tuning) -> i32 {
+    (starting_cash(civs) as f32 * tune.cash_multiplier.max(0.0)).round() as i32
 }
 
 /// Badge name for a stage-1 survival score in percent.
@@ -275,7 +318,80 @@ pub fn badge(score: f32) -> &'static str {
 }
 
 impl Game {
+    /// Stage 1.
     pub fn new(map: Map, civs: usize, seed: u64) -> Game {
+        Game::new_stage(map, civs, seed, 1)
+    }
+
+    /// `civs` is the stage-1 population; later stages grow with their land area.
+    pub fn new_stage(map: Map, civs: usize, seed: u64, stage: usize) -> Game {
+        Game::build(Rc::new(map), civs, seed, stage, Tuning::default())
+    }
+
+    /// The map's `A` polygons, then the whole map.
+    pub fn stage_count(&self) -> usize {
+        self.map.stages.len() + 1
+    }
+
+    /// Outline of the current stage; None on the last, which is the whole map.
+    pub fn stage_poly(&self) -> Option<&[P]> {
+        self.map.stages.get(self.stage - 1).map(Vec::as_slice)
+    }
+
+    pub fn playable(&self, c: usize) -> bool {
+        self.play[c]
+    }
+
+    pub fn max_zones(&self) -> usize {
+        MAX_ZONES + self.stage - 1
+    }
+
+    pub fn max_line_wall(&self) -> f32 {
+        MAX_LINE_WALL + 100.0 * (self.stage - 1) as f32
+    }
+
+    /// The next stage in planning, keeping what was built and the unspent cash. Call after a win.
+    pub fn next_stage(&self) -> Option<Game> {
+        if self.stage >= self.stage_count() {
+            return None;
+        }
+        let mut g = Game::build(self.map.clone(), self.civ_base, self.seed, self.stage + 1, self.tune.clone());
+        g.cash += self.cash;
+        g.zones = self.zones.clone();
+        g.zones.iter_mut().for_each(|z| (z.breached, z.people) = (false, 0));
+        g.gates = self.gates.clone();
+        g.goals = self.goals.clone();
+        g.units = self.units.iter().filter(|u| !u.dead).cloned().collect();
+        for u in &mut g.units {
+            (u.ammo, u.reloads, u.cooldown, u.fuse) = (magazine(u.kind, u.level), if u.kind == Kind::Turret { 0 } else { 10 }, 0.0, None);
+        }
+        for i in 0..g.units.len() {
+            if g.units[i].kind == Kind::Spikes {
+                let c = g.cell(g.units[i].pos);
+                g.spikes[c] = true;
+            }
+        }
+        g.rebuild_walls();
+        g.base_cash = g.cash
+            + g.units.iter().map(|u| u.paid).sum::<i32>()
+            + g.zones.iter().map(|z| z.paid).sum::<i32>()
+            + g.goals.iter().map(|o| o.paid).sum::<i32>()
+            + g.gates.len() as i32 * GATE_COST;
+        Some(g)
+    }
+
+    /// Call after changing `tune.cash_multiplier` or `tune.skill_points`; other fields apply on their own.
+    pub fn apply_tuning(&mut self) {
+        let cash = grant(self.initial_civs, &self.tune);
+        self.cash += cash - self.granted_cash;
+        self.base_cash += cash - self.granted_cash;
+        self.granted_cash = cash;
+        self.sp = (self.sp + self.tune.skill_points).saturating_sub(self.granted_sp);
+        self.granted_sp = self.tune.skill_points;
+    }
+
+    fn build(map: Rc<Map>, civ_base: usize, seed: u64, stage: usize, tune: Tuning) -> Game {
+        let stage = stage.clamp(1, map.stages.len() + 1);
         let gw = (map.w / CELL).ceil() as usize;
         let gh = (map.h / CELL).ceil() as usize;
         let n = gw * gh;
@@ -330,9 +446,21 @@ impl Game {
                 bridges.push(Bridge { hp, max_hp: hp, down: false, cells });
             }
         }
-        let walkable_land = terrain.iter().filter(|t| **t != Terrain::Water).count() as f32 * CELL * CELL;
+        let mask = |stage: usize| match map.stages.get(stage - 1) {
+            Some(poly) => {
+                let mut m = vec![false; n];
+                fill_poly(poly, s, gw, gh, |x, y| m[y * gw + x] = true);
+                m
+            }
+            None => vec![true; n],
+        };
+        let land = |m: &[bool]| (0..n).filter(|&c| m[c] && terrain[c] != Terrain::Water).count();
+        let play = mask(stage);
+        let civs = (civ_base as f64 * land(&play) as f64 / land(&mask(1)).max(1) as f64).round() as usize;
+        let walkable_land = land(&play) as f32 * CELL * CELL;
+        let cash = grant(civs, &tune);
         let mut g = Game {
-            map: std::rc::Rc::new(map),
+            map,
             gw,
             gh,
             terrain,
@@ -354,8 +482,8 @@ impl Game {
             blasts: Vec::new(),
             fx: Vec::new(),
             phase: Phase::Planning,
-            cash: starting_cash(civs),
-            sp: 2,
+            cash,
+            sp: tune.skill_points,
             cruise_uses: 0,
             time: 0.0,
             tick: 0,
@@ -372,13 +500,24 @@ impl Game {
             to_wall: vec![UNREACHED; n],
             senses: Default::default(),
             sweep: Default::default(),
-            tune: Tuning::default(),
             to_gate: vec![UNREACHED; n],
             zombies_at: vec![0; n],
             bucket_start: Vec::new(),
             bucket_items: Vec::new(),
             queue: VecDeque::new(),
             stalled: 0.0,
+            pits: Vec::new(),
+            pit_timer: 0.0,
+            stage,
+            play,
+            swim: vec![UNREACHED; n],
+            speeds: (tune.zombie_speed_min, tune.zombie_speed_max),
+            civ_base,
+            seed,
+            base_cash: cash,
+            granted_cash: cash,
+            granted_sp: tune.skill_points,
+            tune,
         };
         g.populate(civs);
         g.init_specials();
@@ -397,7 +536,7 @@ impl Game {
         for (building, ability) in all {
             let b = &map.buildings[building];
             let n = per_cell.entry(((b.center.x / SPECIAL_CELL) as i32, (b.center.y / SPECIAL_CELL) as i32)).or_insert(0);
-            if *n >= 2 || self.specials.iter().any(|s| s.building == building) {
+            if !self.play[self.cell(b.center)] || *n >= 2 || self.specials.iter().any(|s| s.building == building) {
                 continue;
             }
             *n += 1;
@@ -543,7 +682,7 @@ impl Game {
     }
 
     pub fn open_terrain(&self, c: usize) -> bool {
-        matches!(self.terrain[c], Terrain::Ground | Terrain::Bridge)
+        self.play[c] && matches!(self.terrain[c], Terrain::Ground | Terrain::Bridge)
     }
 
     fn walkable(&self, c: usize) -> bool {
@@ -620,7 +759,7 @@ impl Game {
 
     fn populate(&mut self, count: usize) {
         // Crowds: cluster centres on streets, people scattered around them.
-        let open: Vec<usize> = (0..self.terrain.len()).filter(|&c| self.terrain[c] == Terrain::Ground).collect();
+        let open: Vec<usize> = (0..self.terrain.len()).filter(|&c| self.play[c] && self.terrain[c] == Terrain::Ground).collect();
         if open.is_empty() {
             return;
         }
@@ -726,7 +865,7 @@ impl Game {
         }
         let mut land = 0.0;
         fill_poly(poly, 1.0 / CELL, self.gw, self.gh, |x, y| {
-            if self.terrain[y * self.gw + x] != Terrain::Water {
+            if self.play[y * self.gw + x] && self.terrain[y * self.gw + x] != Terrain::Water {
                 land += CELL * CELL;
             }
         });
@@ -762,16 +901,19 @@ impl Game {
         if poly.len() < if closed { 3 } else { 2 } {
             return Err("Need more corners");
         }
+        if poly.iter().any(|&q| !self.play[self.cell(q)]) {
+            return Err("Outside this stage");
+        }
         let (cost, land, length) = self.quote_wall(&poly, closed);
         if closed {
-            if self.zone_count() >= MAX_ZONES {
+            if self.zone_count() >= self.max_zones() {
                 return Err("No safe zone slot left");
             }
             if self.coverage() + land / self.walkable_land > MAX_COVERAGE || area(&poly) < 50.0 {
                 return Err("Over the max coverage (or too small)");
             }
-        } else if length + self.zones.iter().filter(|z| !z.closed).map(|z| self.quote_wall(&z.poly, false).2).sum::<f32>() > MAX_LINE_WALL {
-            return Err("Standalone walls are capped at 300 m");
+        } else if length + self.zones.iter().filter(|z| !z.closed).map(|z| self.quote_wall(&z.poly, false).2).sum::<f32>() > self.max_line_wall() {
+            return Err("Standalone walls are at their length cap");
         }
         self.pay(cost)?;
         self.zones.push(Zone { poly, closed, level: 0, paid: cost, breached: false, people: 0, land });
@@ -950,6 +1092,9 @@ impl Game {
     /// Price of placing `kind` at `at`, including the outside-a-safe-zone surcharge.
     pub fn quote_unit(&self, kind: Kind, at: P) -> Result<(i32, i32, P, Option<usize>), &'static str> {
         let c = self.cell(at);
+        if !self.play[c] {
+            return Err("Outside this stage");
+        }
         let building = if kind.on_roof() { Some(self.building_under(at).ok_or("Place it on a building")?) } else { None };
         let pos = building.map_or(self.center(c), |b| self.map.buildings[b].center);
         if building.is_some() && self.units.iter().any(|u| u.building == building) {
@@ -1073,7 +1218,7 @@ impl Game {
         self.gates.clear();
         self.goals.clear();
         self.spikes.fill(false);
-        self.cash = starting_cash(self.initial_civs);
+        self.cash = self.base_cash;
         self.rebuild_walls();
     }
 
@@ -1096,7 +1241,7 @@ impl Game {
             let mut made = 0;
             // The search widens, so walling in a ring only pushes the outbreak outwards.
             for i in 0..20_000 {
-                if made == 25 {
+                if made == self.tune.outbreak_size {
                     break;
                 }
                 let r = 25.0 + i as f32 / 20.0;
@@ -1112,13 +1257,33 @@ impl Game {
 
     pub fn spawn_zombie(&mut self, pos: P) {
         let pos = self.clamp(pos);
-        let speed = self.rng.range(self.tune.zombie_speed_min, self.tune.zombie_speed_max);
+        let roll = self.rng.f();
+        let speed = self.speed_for(roll);
         let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
-        self.zombies.push(Zombie { pos, speed, off, dir: p(0.0, 0.0), prey: pos, lock: 0.0, damage: 0.0, stun: 0.0 });
+        self.zombies.push(Zombie { kind: Mutant::Plain, roll, pos, speed, off, dir: p(0.0, 0.0), prey: pos, lock: 0.0, damage: 0.0, stun: 0.0 });
     }
 
+    fn speed_for(&self, roll: f32) -> f32 {
+        self.tune.zombie_speed_min + (self.tune.zombie_speed_max - self.tune.zombie_speed_min) * roll
+    }
+
+    /// HP of a plain zombie right now; see `max_hp` for mutants.
     pub fn zombie_hp(&self) -> f32 {
-        (1.0 + ((self.time - 60.0).max(0.0) / 60.0) * 3.0).min(30.0).floor()
+        let t = &self.tune;
+        (1.0 + ((self.time - t.zombie_hp_delay).max(0.0) / 60.0) * t.zombie_hp_per_minute).min(t.zombie_hp_max).floor().max(1.0)
+    }
+
+    pub fn max_hp(&self, z: &Zombie) -> f32 {
+        self.zombie_hp() * if z.kind == Mutant::Plain { 1.0 } else { self.tune.mutant_hp_multiplier }
+    }
+
+    /// Small-arms damage after a shield; snipers and blasts pierce it.
+    fn vs_shield(&self, z: &Zombie, damage: f32) -> f32 {
+        if z.kind == Mutant::Shielded {
+            (damage - self.tune.shield_block).max(0.0)
+        } else {
+            damage
+        }
     }
 
     pub fn saved_percent(&self) -> f32 {
@@ -1200,18 +1365,33 @@ impl Game {
         if self.tick % 5 == 1 {
             self.index_people();
         }
+        let speeds = (self.tune.zombie_speed_min, self.tune.zombie_speed_max);
+        if speeds != self.speeds {
+            self.speeds = speeds;
+            for i in 0..self.zombies.len() {
+                self.zombies[i].speed = self.speed_for(self.zombies[i].roll);
+            }
+        }
+        if self.tick % 10 == 8 {
+            self.update_swim();
+        }
         self.index_zombies();
         self.move_civs();
+        // Both mark whoever they move as stunned for this step, so `move_zombies` leaves them alone.
+        self.run_swimmers();
+        self.run_pits();
         self.move_zombies();
+        self.run_explosive();
         self.index_zombies();
         self.run_specials();
         self.fire_units();
         self.fire_officers();
         self.explode();
         self.bite();
-        let hp = self.zombie_hp();
         let before = self.zombies.len();
-        self.zombies.retain(|z| z.damage < hp);
+        let mut zombies = std::mem::take(&mut self.zombies);
+        zombies.retain(|z| z.damage < self.max_hp(z));
+        self.zombies = zombies;
         self.kills += (before - self.zombies.len()) as u32;
         self.officers.retain(|o| !o.dead);
         self.check_end();
@@ -1267,6 +1447,7 @@ impl Game {
                 for &i in &self.bucket_items[self.bucket_start[b] as usize..self.bucket_start[b + 1] as usize] {
                     let z = &self.zombies[i as usize];
                     let d = z.pos.dist(at);
+                    let hp = if z.kind == Mutant::Plain { hp } else { hp * self.tune.mutant_hp_multiplier };
                     if d <= radius && z.damage < hp && !f(i as usize, d) {
                         return;
                     }
@@ -1360,7 +1541,7 @@ impl Game {
                     if applies {
                         target = self.downhill(c, &g.field, false, step);
                         if g.order == Order::Corridor {
-                            speed = 13.0;
+                            speed = self.tune.civ_panic_speed;
                             break;
                         }
                     }
@@ -1416,7 +1597,7 @@ impl Game {
                     let count = biters.entry(n).or_insert(0);
                     if *count < 4 {
                         *count += 1;
-                        self.wall_hp[n] -= BITE_DPS * DT;
+                        self.wall_hp[n] -= self.tune.bite_wall_dps * DT;
                         if self.wall_hp[n] <= 0.0 {
                             self.breach(n);
                             broke = true;
@@ -1432,6 +1613,147 @@ impl Game {
         }
         self.zombies = zombies;
         self.attacked = biters.into_keys().collect();
+        if broke {
+            self.walls_changed();
+        }
+    }
+
+    // ---------------------------------------------------------------- mutations
+
+    fn open_pit(&mut self) {
+        if self.pits.len() >= 4 || self.zombies.is_empty() {
+            return;
+        }
+        let mut best: Option<(usize, P)> = None;
+        for _ in 0..30 {
+            let q = self.zombies[(self.rng.f() * self.zombies.len() as f32) as usize % self.zombies.len()].pos;
+            let clear = self.walkable(self.cell(q))
+                && self.pits.iter().all(|o| o.pos.dist(q) > 2.0 * PIT_RADIUS)
+                && self.zones.iter().all(|z| Self::edges(&z.poly, z.closed).all(|(a, b)| segment_dist(q, a, b) >= 80.0));
+            if clear {
+                let mut n = 0;
+                self.zombies_near(q, PIT_RADIUS, |_, _| {
+                    n += 1;
+                    true
+                });
+                if best.map_or(true, |b| n > b.0) {
+                    best = Some((n, q));
+                }
+            }
+        }
+        if let Some((_, pos)) = best {
+            self.pits.push(Pit { pos, left: PIT_TIME });
+        }
+    }
+
+    fn run_pits(&mut self) {
+        if self.tune.mosh_interval > 0.0 && self.stage >= self.tune.mosh_from_stage as usize {
+            self.pit_timer += DT;
+            if self.pit_timer >= self.tune.mosh_interval {
+                self.pit_timer = 0.0;
+                self.open_pit();
+            }
+        }
+        let mut pits = std::mem::take(&mut self.pits);
+        pits.retain_mut(|pit| {
+            let mut caught = Vec::new();
+            self.zombies_near(pit.pos, PIT_RADIUS, |i, _| {
+                if self.zombies[i].kind == Mutant::Plain {
+                    caught.push(i);
+                }
+                caught.len() < PIT_PULL
+            });
+            pit.left -= DT;
+            let done = pit.left <= DT * 0.5;
+            for i in caught {
+                let z = self.zombies[i];
+                if done {
+                    self.zombies[i].kind = self.mutation();
+                } else if z.stun <= 0.0 && self.walkable(self.cell(z.pos)) {
+                    let ring = p(pit.pos.x + z.off.x * 8.0, pit.pos.y + z.off.y * 8.0);
+                    self.zombies[i].pos = self.advance(z.pos, ring, 20.0 * DT, |_, b| self.walkable(b));
+                    self.zombies[i].stun = DT;
+                }
+            }
+            !done
+        });
+        self.pits = pits;
+    }
+
+    /// Shares are fractions; whatever is left under 1 stays plain.
+    fn mutation(&mut self) -> Mutant {
+        let t = &self.tune;
+        let shares = [(Mutant::Explosive, t.explosive_share), (Mutant::Shielded, t.shielded_share), (Mutant::Swimmer, t.swimmer_share)];
+        let mut roll = self.rng.f() * shares.iter().map(|s| s.1.max(0.0)).sum::<f32>().max(1.0);
+        for (kind, share) in shares {
+            if roll < share.max(0.0) {
+                return kind;
+            }
+            roll -= share.max(0.0);
+        }
+        Mutant::Plain
+    }
+
+    fn swim_pass(&self, c: usize) -> bool {
+        self.walkable(c) || self.play[c] && self.terrain[c] == Terrain::Water && self.wall_hp[c] <= 0.0
+    }
+
+    fn update_swim(&mut self) {
+        if !self.zombies.iter().any(|z| z.kind == Mutant::Swimmer) {
+            return;
+        }
+        let mut swim = std::mem::take(&mut self.swim);
+        let sources: Vec<usize> = self.civs.iter().map(|c| self.cell(c.pos)).chain(self.officers.iter().map(|o| self.cell(o.pos))).filter(|&c| self.walkable(c)).collect();
+        self.flood(&mut swim, sources.into_iter(), UNREACHED - 1, |g, _, b| g.swim_pass(b));
+        self.swim = swim;
+    }
+
+    /// Swimmers take over from normal movement while in water or when water is the shorter way.
+    fn run_swimmers(&mut self) {
+        for i in 0..self.zombies.len() {
+            let z = self.zombies[i];
+            if z.kind != Mutant::Swimmer || z.stun > 0.0 {
+                continue;
+            }
+            let c = self.cell(z.pos);
+            if self.terrain[c] != Terrain::Water && self.swim[c] >= self.prey[c] {
+                continue;
+            }
+            if let Some(n) = self.downhill(c, &self.swim, false, |_, b| self.swim_pass(b)) {
+                let t = self.center(n);
+                self.zombies[i].pos = self.advance(z.pos, p(t.x + z.off.x, t.y + z.off.y), z.speed * DT, |_, b| self.swim_pass(b));
+                self.zombies[i].stun = DT;
+            }
+        }
+    }
+
+    /// Explosive mutants go off on touching a wall: 10% of its full HP to every wall cell within 9 m.
+    fn run_explosive(&mut self) {
+        let mut broke = false;
+        let mut i = 0;
+        while i < self.zombies.len() {
+            let z = self.zombies[i];
+            if z.kind != Mutant::Explosive || self.gate_cells(z.pos).is_empty() {
+                i += 1;
+                continue;
+            }
+            self.zombies.swap_remove(i);
+            self.fx.push(Fx::Boom(z.pos, 9.0));
+            let c = self.cell(z.pos);
+            let (x, y) = (c % self.gw, c / self.gw);
+            for ny in y.saturating_sub(3)..(y + 4).min(self.gh) {
+                for nx in x.saturating_sub(3)..(x + 4).min(self.gw) {
+                    let n = ny * self.gw + nx;
+                    if self.wall_hp[n] > 0.0 && self.center(n).dist(z.pos) <= 9.0 {
+                        self.wall_hp[n] -= 0.1 * WALL_HP[self.zones[self.wall_zone[n] as usize].level];
+                        if self.wall_hp[n] <= 0.0 {
+                            self.breach(n);
+                            broke = true;
+                        }
+                    }
+                }
+            }
+        }
         if broke {
             self.walls_changed();
         }
@@ -1486,7 +1808,6 @@ impl Game {
 
     fn fire_units(&mut self) {
         let mut units = std::mem::take(&mut self.units);
-        let hp = self.zombie_hp();
         for (ui, u) in units.iter_mut().enumerate() {
             if u.dead {
                 continue;
@@ -1535,6 +1856,9 @@ impl Game {
                             u.cooldown = 0.25;
                             break;
                         };
+                        let z = self.zombies[t];
+                        let hp = self.max_hp(&z);
+                        let damage = if u.kind == Kind::Sniper { damage } else { self.vs_shield(&z, damage) };
                         let z = &mut self.zombies[t];
                         z.damage += damage;
                         u.ammo -= 1;
@@ -1576,7 +1900,6 @@ impl Game {
 
     fn fire_officers(&mut self) {
         let mut officers = std::mem::take(&mut self.officers);
-        let hp = self.zombie_hp();
         for o in &mut officers {
             let c = self.cell(o.pos);
             // Police walk to the nearest wall under attack and stop about 12 m short of it.
@@ -1601,8 +1924,9 @@ impl Game {
             o.cooldown = 0.5;
             // Police hit 85% of the time, paratroopers always.
             if let Some(i) = best.filter(|_| o.station == 0 || self.rng.f() < 0.85) {
-                self.zombies[i].damage += 5.0;
-                if self.zombies[i].damage >= hp {
+                let z = self.zombies[i];
+                self.zombies[i].damage += self.vs_shield(&z, 5.0);
+                if self.zombies[i].damage >= self.max_hp(&z) {
                     self.fx.push(Fx::Shot(o.pos, self.zombies[i].pos));
                 }
             }
@@ -1625,10 +1949,11 @@ impl Game {
                 hit.push(z);
                 true
             });
-            let hp = self.zombie_hp();
+            // A blast over the middle of a mosh pit breaks it up.
+            self.pits.retain(|pit| pit.pos.dist(b.at) > b.radius);
             for z in hit {
                 self.zombies[z].damage += b.damage;
-                if self.zombies[z].damage >= hp {
+                if self.zombies[z].damage >= self.max_hp(&self.zombies[z]) {
                     if let Some(u) = b.unit {
                         self.units[u].kills += 1;
                     }
@@ -1693,7 +2018,7 @@ impl Game {
         }
         let mut zombies = std::mem::take(&mut self.zombies);
         let before = zombies.len();
-        zombies.retain(|z| self.terrain[self.cell(z.pos)] != Terrain::Water);
+        zombies.retain(|z| z.kind == Mutant::Swimmer || self.terrain[self.cell(z.pos)] != Terrain::Water);
         self.kills += (before - zombies.len()) as u32;
         self.zombies = zombies;
         let mut civs = std::mem::take(&mut self.civs);
@@ -1761,7 +2086,7 @@ impl Game {
             // Horde cut off from everyone (blown bridges): count down and call it.
             let stuck = self.tick > 20 && self.zombies.iter().all(|z| {
                 let c = self.cell(z.pos);
-                self.prey[c] == UNREACHED && self.to_wall[c] == UNREACHED
+                self.prey[c] == UNREACHED && self.to_wall[c] == UNREACHED && (z.kind != Mutant::Swimmer || self.swim[c] == UNREACHED)
             });
             self.stalled = if stuck { self.stalled + DT } else { 0.0 };
             if self.stalled >= 15.0 {
@@ -2158,7 +2483,7 @@ mod paris_river {
 
     #[test]
     fn seine_is_only_crossed_by_its_bridges() {
-        let mut g = Game::new(Map::parse(include_str!("../maps/paris.map")).unwrap(), 0, 7);
+        let mut g = Game::new_stage(Map::parse(include_str!("../maps/paris.map")).unwrap(), 0, 7, 3);
         let find = |g: &Game, q: P| (0..g.terrain.len()).filter(|&c| g.walkable(c)).min_by(|&a, &b| g.center(a).dist(q).total_cmp(&g.center(b).dist(q))).unwrap();
         let (north, south) = (find(&g, p(1465.0, 300.0)), find(&g, p(1100.0, 1300.0)));
         let mut field = vec![UNREACHED; g.terrain.len()];
@@ -2173,29 +2498,118 @@ mod paris_river {
 }
 
 #[cfg(test)]
-mod balance {
+mod stage_and_tuning_tests {
     use super::*;
+
+    fn civ(x: f32, y: f32) -> Civ {
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }
+    }
+
+    fn still() -> Game {
+        let mut g = Game::new(tests::test_map(), 0, 3);
+        g.outbreaks.clear();
+        (g.tune.zombie_speed_min, g.tune.zombie_speed_max) = (0.0, 0.0);
+        g.civs = vec![civ(500.0, 500.0)];
+        g.initial_civs = 1;
+        g
+    }
+
     #[test]
-    #[ignore]
-    fn balance() {
-        for (name, text) in [("helsinki", include_str!("../maps/helsinki.map")), ("kotka", include_str!("../maps/kotka.map")), ("paris", include_str!("../maps/paris.map"))] {
-            let mut sums = [0.0f32; 4];
-            for seed in 1..=5 {
-                let mut g = Game::new(Map::parse(text).unwrap(), 8000, seed);
-                let e = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-                g.tune.zombie_sight = e("SIGHT", g.tune.zombie_sight);
-                g.tune.civ_reaction = e("REACT", g.tune.civ_reaction);
-                g.tune.civ_panic_radius = e("RADIUS", g.tune.civ_panic_radius);
-                g.start();
-                for s in sums.iter_mut() {
-                    for _ in 0..200 {
-                        g.step();
-                        g.fx.clear();
-                    }
-                    *s += g.saved_percent() / 5.0;
-                }
+    fn tuning_applies() {
+        let mut g = Game::new(tests::test_map(), 500, 1);
+        let cash = g.cash;
+        (g.tune.cash_multiplier, g.tune.skill_points, g.tune.outbreak_size) = (2.0, 7, 4);
+        g.apply_tuning();
+        assert_eq!((g.cash, g.sp), (cash * 2, 7));
+        g.refund_all();
+        assert_eq!(g.cash, cash * 2);
+        g.start();
+        assert_eq!(g.zombies.len(), 4 * g.outbreaks.len());
+        (g.tune.zombie_speed_min, g.tune.zombie_speed_max) = (5.0, 5.0);
+        (g.tune.zombie_hp_delay, g.tune.zombie_hp_per_minute) = (0.0, 6000.0);
+        g.step();
+        assert!(g.zombies.iter().all(|z| z.speed == 5.0));
+        assert!(g.zombie_hp() > 1.0);
+    }
+
+    #[test]
+    fn a_completed_mosh_pit_mutates_and_zero_interval_turns_it_off() {
+        for (interval, mutants) in [(15.0, true), (0.0, false)] {
+            let mut g = still();
+            (g.tune.mosh_from_stage, g.tune.mosh_interval) = (1, interval);
+            g.start();
+            for i in 0..60 {
+                g.spawn_zombie(p(100.0 + (i % 10) as f32, 300.0 + (i / 10) as f32));
             }
-            println!("{name}: alive at 10/20/30/40 s {:.0?}", sums);
+            for _ in 0..(26.0 / DT) as usize {
+                g.step();
+            }
+            let n = g.zombies.iter().filter(|z| z.kind != Mutant::Plain).count();
+            assert_eq!(n > 40, mutants, "{n}");
+        }
+    }
+
+    #[test]
+    fn shields_block_and_explosives_crack_walls() {
+        let mut g = still();
+        g.add_wall(vec![p(60.0, 300.0), p(120.0, 300.0), p(120.0, 360.0), p(60.0, 360.0)], true).unwrap();
+        g.start();
+        g.spawn_zombie(p(57.0, 330.0));
+        g.zombies[0].kind = Mutant::Shielded;
+        assert_eq!(g.vs_shield(&g.zombies[0], 5.0), 2.0);
+        g.zombies[0].kind = Mutant::Explosive;
+        let full: f32 = g.wall_hp.iter().sum();
+        g.run_explosive();
+        assert!(g.zombies.is_empty() && g.wall_hp.iter().sum::<f32>() < full);
+    }
+
+    #[test]
+    fn swimmers_cross_the_river_without_the_bridge() {
+        let mut g = Game::new(tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.civs = vec![civ(500.0, 100.0)];
+        g.initial_civs = 1;
+        g.start();
+        g.collapse(0);
+        g.spawn_zombie(p(200.0, 100.0));
+        g.zombies[0].kind = Mutant::Swimmer;
+        for _ in 0..1200 {
+            g.step();
+        }
+        assert!(g.civs.is_empty());
+    }
+
+    #[test]
+    fn stages_grow_and_carry_over() {
+        let mut m = tests::test_map();
+        m.stages.push(vec![p(0.0, 0.0), p(280.0, 0.0), p(200.0, 600.0), p(0.0, 600.0)]);
+        let mut g = Game::new(m, 100, 1);
+        assert!(!g.playable(g.cell(p(500.0, 100.0))) && g.civs.iter().all(|c| g.playable(g.cell(c.pos))));
+        assert!(g.add_wall(vec![p(400.0, 100.0), p(460.0, 100.0), p(460.0, 160.0)], true).is_err());
+        g.add_wall(vec![p(60.0, 60.0), p(180.0, 60.0), p(180.0, 180.0), p(60.0, 180.0)], true).unwrap();
+        g.add_gate(p(120.0, 180.0)).unwrap();
+        g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+        let next = g.next_stage().unwrap();
+        assert_eq!((next.stage, next.zones.len(), next.gates.len(), next.units.len(), next.max_zones()), (2, 1, 1, 1, MAX_ZONES + 1));
+        assert!(next.civs.len() > 200 && next.next_stage().is_none());
+        assert_eq!(next.cash, g.cash + starting_cash(next.initial_civs));
+        let mut all = next.clone();
+        all.refund_all();
+        assert!(all.cash > next.cash && all.zones.is_empty());
+    }
+
+    #[test]
+    fn real_maps_have_three_nested_stages() {
+        for text in [include_str!("../maps/paris.map"), include_str!("../maps/helsinki.map")] {
+            let mut g = Game::new(Map::parse(text).unwrap(), 2000, 7);
+            assert_eq!(g.stage_count(), 3);
+            loop {
+                assert!(g.civs.len() >= 2000 && g.outbreaks.len() == 3);
+                let Some(next) = g.next_stage() else { break };
+                assert!((0..g.terrain.len()).all(|c| !g.playable(c) || next.playable(c)), "stage {} contains {}", next.stage, g.stage);
+                assert!(next.initial_civs > g.initial_civs);
+                g = next;
+            }
         }
     }
 }

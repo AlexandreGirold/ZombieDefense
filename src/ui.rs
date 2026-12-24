@@ -1,6 +1,6 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
-use crate::map::{p, P};
+use crate::map::{p, point_in, P};
 use crate::sim::{badge, garrison_range, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST, MAX_COVERAGE, MAX_ZONES};
 use crate::view::{self, BOTTOM, TOP};
 use crate::{Action, App, Tool};
@@ -56,6 +56,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                     out.push(button(x, h - BOTTOM + 24.0 + (i % 4) as f32 * 23.0, COLUMN_W, 21.0, label, note, a, on));
                 }
             }
+            out.push(button(w - 372.0, h - BOTTOM + 24.0, 128.0, 22.0, "[C] Classes", "", Action::Classes, app.classes));
             let x = w - 232.0;
             out.push(button(x, h - BOTTOM + 24.0, 220.0, 38.0, "[Spc] READY", "", Action::Ready, true));
             out.push(button(x, h - BOTTOM + 66.0, 220.0, 22.0, "REFUND ALL", "", Action::RefundAll, false));
@@ -73,6 +74,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 out.push(button(12.0, h - 100.0, 170.0, 34.0, "[D] Detonate C4", "", Action::Detonate, false));
             }
             let x = w - 132.0;
+            out.push(button(x, h - 218.0, 120.0, 26.0, "[C] Classes", "", Action::Classes, app.classes));
             for (i, (label, s)) in [("F1 1/2x", 0.5), ("F2 1x", 1.0), ("F3 2x", 2.0), ("F4 4x", 4.0), ("F5 8x", 8.0)].into_iter().enumerate() {
                 out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, label, "", Action::Speed(s), app.speed == s));
             }
@@ -145,6 +147,16 @@ fn aim_at(g: &Game, from: P) -> f32 {
     g.outbreaks.iter().min_by(|a, b| a.dist(from).total_cmp(&b.dist(from))).map_or(0.0, |o| (o.y - from.y).atan2(o.x - from.x))
 }
 
+/// The safe zone being drawn, with the cursor as its next corner.
+fn drawn_zone(app: &App) -> Option<Vec<P>> {
+    if app.tool != Tool::Zone || app.points.len() < 2 {
+        return None;
+    }
+    let mut poly = app.points.clone();
+    poly.push(app.cam.to_world(app.mouse));
+    Some(poly)
+}
+
 /// Ghost of the active tool under the cursor, plus its tooltip.
 fn ghost(app: &App) {
     let (g, cam): (&Game, _) = (&app.game, &app.cam);
@@ -167,6 +179,13 @@ fn ghost(app: &App) {
         }
         Tool::Zone | Tool::Wall => {
             let closed = app.tool == Tool::Zone;
+            if let Some(zone) = drawn_zone(app) {
+                for (i, b) in g.map.buildings.iter().enumerate() {
+                    if point_in(&zone, b.center) {
+                        view::fill_building(cam, g, i, Color::new(0.2, 0.95, 1.0, 0.45));
+                    }
+                }
+            }
             let mut poly = app.points.clone();
             poly.push(at);
             for w in poly.windows(2) {
@@ -265,6 +284,21 @@ fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
         }
         return;
     }
+    let under = g.building_under(at);
+    if let Some(s) = g.specials.iter().find(|s| Some(s.building) == under) {
+        let (r, gr, b) = s.ability.color();
+        tips.push((format!("{} ({})", s.ability.name(), s.ability.class()), Color::from_rgba(r, gr, b, 255)));
+        tips.push(match (s.destroyed, s.active) {
+            (true, _) => ("Destroyed".into(), DIM),
+            (_, true) => ("Active".into(), Color::new(0.45, 1.0, 0.55, 1.0)),
+            _ => ("Needs a safe zone around the whole building".into(), Color::new(1.0, 0.6, 0.4, 1.0)),
+        });
+        if s.radius > 0.0 {
+            view::circle(&app.cam, s.pos, s.radius, 1.5, Color::from_rgba(r, gr, b, 200));
+            tips.push((format!("radius {:.0} m", s.radius), DIM));
+        }
+        return;
+    }
     for (b, &line) in g.bridges.iter().zip(&app.bridge_lines) {
         let l = &g.map.bridges[line];
         if l.pts.windows(2).any(|s| crate::sim::segment_dist(at, s[0], s[1]) <= (l.width * 0.5).max(6.0)) {
@@ -286,8 +320,24 @@ pub fn draw(app: &App) {
     panel(top);
     let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, MAX_COVERAGE * 100.0);
     centered(&cov, w * 0.5, 20.0, 20.0, INK);
-    let safe = format!("CIVILIANS SAFE: {:.1}% - NEED 4% - ZONES {}/{MAX_ZONES}", g.saved_percent(), g.zone_count());
-    centered(&safe, w * 0.5, 40.0, 20.0, INK);
+    let zones = g.zone_count();
+    let (safe, color) = if g.phase != Phase::Planning {
+        (format!("CIVILIANS SAFE: {:.1}% - NEED 4% - ZONES {zones}/{MAX_ZONES}", g.saved_percent()), INK)
+    } else {
+        // Behind walls now, and with the zone being drawn.
+        let drawn = drawn_zone(app);
+        let behind = |q: &P| g.inside[g.cell(*q)] > 0;
+        let percent = |n: usize| 100.0 * n as f32 / g.initial_civs.max(1) as f32;
+        let now = percent(g.civs.iter().filter(|c| behind(&c.pos)).count());
+        match drawn {
+            Some(poly) => {
+                let after = percent(g.civs.iter().filter(|c| behind(&c.pos) || point_in(&poly, c.pos)).count());
+                (format!("CIVILIANS SAFE: {now:.0}% -> {after:.0}%"), Color::new(0.45, 1.0, 0.55, 1.0))
+            }
+            None => (format!("CIVILIANS SAFE: {now:.0}% - NEED 4% - ZONES {zones}/{MAX_ZONES}"), INK),
+        }
+    };
+    centered(&safe, w * 0.5, 40.0, 20.0, color);
 
     let stats = stats_box(w);
     panel(stats);
@@ -322,10 +372,11 @@ pub fn draw(app: &App) {
         for (name, x) in COLUMNS {
             text(name, x, h - BOTTOM + 18.0, 18.0, DIM);
         }
+        text("VIEW", w - 372.0, h - BOTTOM + 18.0, 18.0, DIM);
         text("READY UP", w - 232.0, h - BOTTOM + 18.0, 18.0, DIM);
         let cash_color = if g.cash < 0 { RED } else { Color::new(1.0, 0.95, 0.6, 1.0) };
-        if w > 1350.0 {
-            centered(&format!("${}", g.cash), (950.0 + w - 232.0) * 0.5, h - 40.0, 44.0, cash_color);
+        if w > 1500.0 {
+            centered(&format!("${}", g.cash), (950.0 + w - 372.0) * 0.5, h - 40.0, 44.0, cash_color);
         }
     }
 
@@ -342,7 +393,10 @@ pub fn draw(app: &App) {
     for b in buttons(app) {
         let r = b.rect;
         let ready = b.action == Action::Ready;
-        let fill = if ready {
+        let blocked = ready && (!app.points.is_empty() || g.cash < 0);
+        let fill = if blocked {
+            Color::new(0.11, 0.11, 0.15, 0.96)
+        } else if ready {
             Color::new(0.10, 0.36, 0.20, 1.0)
         } else if b.active {
             Color::new(0.16, 0.36, 0.42, 1.0)
@@ -354,7 +408,7 @@ pub fn draw(app: &App) {
         draw_rectangle(r.x, r.y, r.w, r.h, fill);
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if b.active { INK } else { DIM });
         let y = r.y + r.h * 0.5 + 5.0;
-        text(&b.label, r.x + 8.0, y, 18.0, INK);
+        text(&b.label, r.x + 8.0, y, 18.0, if blocked { DIM } else { INK });
         text(&b.note, r.x + r.w - 8.0 - width(&b.note, 18.0), y, 18.0, GOLD);
     }
 

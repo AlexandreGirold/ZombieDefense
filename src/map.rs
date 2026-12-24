@@ -115,6 +115,8 @@ pub struct Map {
     pub bridges: Vec<Line>,
     /// (index into `buildings`, ability) for every classified building, before the per-cell cap.
     pub specials: Vec<(usize, Ability)>,
+    /// `A` lines: playable polygon of stage 1, 2, ... each containing the previous.
+    pub stages: Vec<Vec<P>>,
 }
 
 pub fn area(poly: &[P]) -> f32 {
@@ -166,6 +168,7 @@ impl Map {
             let lead = if matches!(tag, "B" | "R" | "G") && !v.is_empty() { Some(v.remove(0)) } else { None };
             let pts: Vec<P> = v.chunks_exact(2).map(|c| p(c[0], c[1])).collect();
             match (tag, lead) {
+                ("A", _) if pts.len() >= 3 => m.stages.push(pts),
                 ("W", _) => m.water.push(pts),
                 ("L", _) => m.land.push(pts),
                 ("P", _) => m.parks.push(pts),
