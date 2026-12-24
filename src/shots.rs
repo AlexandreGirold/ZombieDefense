@@ -1,14 +1,24 @@
 //! `--shots DIR`: build a plan through the sim API, play it without input, save screenshots and timings.
 
-use crate::map::{p, Terrain, P};
+use crate::map::{p, point_in, Terrain, P};
 use crate::sim::{Game, Kind, Order, Phase};
 use crate::view::Cam;
 use crate::{Action, App, Tool};
 use macroquad::prelude::*;
 use std::time::Instant;
 
-fn square(c: P, half: f32) -> Vec<P> {
-    vec![p(c.x - half, c.y - half), p(c.x + half, c.y - half), p(c.x + half, c.y + half), p(c.x - half, c.y + half)]
+/// An outline as a player would draw it: twelve corners around `c`, each pulled onto a nearby street
+/// or river bank, so the edges run at angles.
+fn outline(g: &Game, c: P, r: f32) -> Vec<P> {
+    let corners = || g.map.water.iter().flatten().chain(g.map.roads.iter().flat_map(|l| &l.pts));
+    (0..12)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 12.0;
+            let want = p(c.x + r * a.cos(), c.y + r * a.sin());
+            // Within a quarter of the radius the corners cannot swap places.
+            corners().copied().filter(|q| q.dist(want) < r * 0.25).min_by(|a, b| a.dist(want).total_cmp(&b.dist(want))).unwrap_or(want)
+        })
+        .collect()
 }
 
 /// Safe zone on the biggest affordable crowd, then guns, a gate, an evacuation corridor and traps.
@@ -16,26 +26,34 @@ fn plan(g: &mut Game) -> Result<P, String> {
     let mut best: Option<(usize, P, f32)> = None;
     for i in (0..g.civs.len()).step_by(40) {
         let c = g.civs[i].pos;
-        for half in [60.0, 80.0, 100.0] {
-            let (cost, land, _) = g.quote_wall(&square(c, half), true);
-            let far = g.outbreaks.iter().all(|o| o.dist(c) > half + 120.0);
-            let inside = square(c, half).iter().all(|&q| g.playable(g.cell(q)));
-            if !inside || !far || cost > 900 || land / g.walkable_land > 0.28 {
+        for half in [100.0, 140.0, 180.0] {
+            // The cheap checks first: drawing the outline searches every street corner.
+            if !g.outbreaks.iter().all(|o| o.dist(c) > half + 120.0) {
                 continue;
             }
-            let n = g.civs.iter().filter(|v| (v.pos.x - c.x).abs() < half && (v.pos.y - c.y).abs() < half).count();
+            let poly = outline(g, c, half);
+            let (cost, land, _) = g.quote_wall(&poly, true);
+            let inside = poly.iter().all(|&q| g.playable(g.cell(q)));
+            if !inside || cost > 1400 || land / g.walkable_land > 0.28 {
+                continue;
+            }
+            let mut n = g.civs.iter().filter(|v| point_in(&poly, v.pos)).count();
+            // A river bank makes the better picture.
+            if g.map.water.iter().flatten().any(|q| q.dist(c) < half * 1.2) {
+                n *= 3;
+            }
             if best.map_or(true, |b| n > b.0) {
                 best = Some((n, c, half));
             }
         }
     }
     let (_, c, half) = best.ok_or("no affordable safe zone on this map")?;
-    g.add_wall(square(c, half), true)?;
+    let poly = outline(g, c, half);
+    g.add_wall(poly.clone(), true)?;
 
     // Gate: first spot on the outline that takes one.
-    let gate = (0..4).flat_map(|side| (1..10).map(move |i| (side, i))).find_map(|(side, i)| {
-        let s = square(c, half);
-        let (a, b) = (s[side], s[(side + 1) % 4]);
+    let gate = (0..poly.len()).flat_map(|side| (1..10).map(move |i| (side, i))).find_map(|(side, i)| {
+        let (a, b) = (poly[side], poly[(side + 1) % poly.len()]);
         let t = i as f32 / 10.0;
         let q = p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
         (g.terrain[g.cell(q)] == Terrain::Ground && g.add_gate(q).is_ok()).then(|| *g.gates.last().unwrap())

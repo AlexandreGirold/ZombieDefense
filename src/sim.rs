@@ -2651,6 +2651,32 @@ mod tests {
     }
 
     #[test]
+    fn a_slanted_outline_is_watertight() {
+        let mut g = Game::new(test_map(), 500, 1);
+        g.cash = 100_000;
+        let poly = vec![p(40.0, 200.0), p(131.0, 37.0), p(260.0, 111.0), p(233.0, 287.0), p(97.0, 341.0)];
+        g.add_wall(poly, true).unwrap();
+        // Flood from the map corner through everything but wall, stepping in all eight directions.
+        let (w, h) = (g.gw as isize, g.gh as isize);
+        let mut seen = vec![false; (w * h) as usize];
+        let mut todo = vec![0isize];
+        seen[0] = true;
+        while let Some(c) = todo.pop() {
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                let (x, y) = (c % w + dx, c / w + dy);
+                let n = y * w + x;
+                if x >= 0 && y >= 0 && x < w && y < h && !seen[n as usize] && g.wall_hp[n as usize] <= 0.0 {
+                    seen[n as usize] = true;
+                    todo.push(n);
+                }
+            }
+        }
+        let inside = (0..seen.len()).filter(|&c| g.inside[c] > 0 && g.wall_hp[c] <= 0.0);
+        assert!(inside.clone().count() > 1000);
+        assert!(inside.clone().all(|c| !seen[c]), "the outside reaches in");
+    }
+
+    #[test]
     fn safe_zone_is_walled_all_round() {
         let mut g = Game::new(test_map(), 500, 1);
         g.cash = 100_000;

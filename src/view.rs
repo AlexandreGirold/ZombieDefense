@@ -1283,6 +1283,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_slanted_zone_is_filled_exactly() {
+        // A zone with angled edges and a dent: the triangles drawn cover its area, no more.
+        let poly = vec![p(40.0, 200.0), p(131.0, 37.0), p(260.0, 111.0), p(150.0, 190.0), p(233.0, 287.0), p(97.0, 341.0)];
+        let filled: f32 = triangulate(&poly).iter().map(|t| crate::map::area(t)).sum();
+        assert!((filled - crate::map::area(&poly)).abs() < 1.0);
+    }
+
+    #[test]
     fn concave_roof_triangles_cover_the_footprint() {
         // An L shape, both windings.
         let mut poly = vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, 1.0), p(1.0, 1.0), p(1.0, 3.0), p(0.0, 3.0)];

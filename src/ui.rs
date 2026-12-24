@@ -302,10 +302,10 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let (w, h) = (screen_width(), screen_height());
     let mut out = Vec::new();
     let tool = |t: Tool| (Action::Pick(t), app.tool == t);
-    // The view selector, top right.
+    // The view selector, on the left under the loadout hint.
     if matches!(g.phase, Phase::Planning | Phase::Battle) {
         for (i, label) in ["Normal", "[V] Buildings", "Ground"].into_iter().enumerate() {
-            out.push(button(w - 372.0 + i as f32 * 122.0, view::TOP + 6.0, 118.0, 22.0, label, "", Action::View(i as u8), app.view == i as u8));
+            out.push(button(8.0 + i as f32 * 122.0, 108.0, 118.0, 22.0, label, "", Action::View(i as u8), app.view == i as u8));
         }
     }
     match g.phase {
@@ -680,7 +680,7 @@ pub fn draw(app: &App) {
     let heights = &g.map.elev.credit;
     let credit = format!("Map data (c) OpenStreetMap contributors{}{heights}", if heights.is_empty() { "" } else { " | Heights: " });
     let size = measure_text(&credit, None, 14, 1.0);
-    let (x, y) = ((w - size.width) * 0.5, h - BOTTOM - 4.0);
+    let (x, y) = ((w - size.width) * 0.5, view::TOP + 52.0);
     draw_rectangle(x - 4.0, y - 12.0, size.width + 8.0, 16.0, Color::new(0.0, 0.0, 0.0, 0.6));
     text(&credit, x, y, 14.0, DIM);
 
