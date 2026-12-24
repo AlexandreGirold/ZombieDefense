@@ -310,6 +310,11 @@ pub struct Game {
     pub goals: Vec<Goal>,
     pub units: Vec<Unit>,
     pub bridges: Vec<Bridge>,
+    /// Damage taken per building, infinite once it has fallen.
+    building_dmg: Vec<f32>,
+    /// Fallen buildings, and where toppled towers lie.
+    pub ruins: Vec<usize>,
+    pub strips: Vec<[P; 4]>,
     pub civs: Vec<Civ>,
     pub zombies: Vec<Zombie>,
     pub officers: Vec<Officer>,
@@ -326,8 +331,8 @@ pub struct Game {
     /// Skill points this stage granted before the panel's extra.
     pub sp_base: u32,
     /// Card levels bought, and uses spent this battle, by `Card::index`.
-    pub loadout: [u8; 18],
-    used: [u32; 18],
+    pub loadout: [u8; 19],
+    used: [u32; 19],
     /// Paratroopers go after the horde instead of holding where they are.
     pub pursue: bool,
     to_horde: Vec<u32>,
@@ -569,6 +574,9 @@ impl Game {
         let walkable_land = land(&play) as f32 * CELL * CELL;
         let cash = grant(civs, &tune);
         let mut g = Game {
+            building_dmg: vec![0.0; map.buildings.len()],
+            ruins: Vec::new(),
+            strips: Vec::new(),
             map,
             gw,
             gh,
@@ -600,8 +608,8 @@ impl Game {
             phase: Phase::Planning,
             cash,
             sp: 0,
-            loadout: [0; 18],
-            used: [0; 18],
+            loadout: [0; 19],
+            used: [0; 19],
             equipped: loadout::default_slots(),
             sp_base: 0,
             pursue: false,
@@ -1028,7 +1036,7 @@ impl Game {
                 let t = (i as f32 + 0.5) / steps as f32;
                 let q = p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
                 let shared = closed && self.gate_cells(q).iter().any(|&c| self.zones[self.wall_zone[c] as usize].closed);
-                if self.terrain[self.cell(q)] != Terrain::Building && !shared {
+                if !matches!(self.terrain[self.cell(q)], Terrain::Building | Terrain::Rubble) && !shared {
                     length += a.dist(b) / steps as f32;
                 }
             }
@@ -1087,9 +1095,8 @@ impl Game {
         if poly.len() < if closed { 3 } else { 2 } {
             return Err("Need more corners");
         }
-        if poly.iter().any(|&q| !self.play[self.cell(q)]) {
-            return Err("Outside this stage");
-        }
+        // Corners past the edge land on it.
+        let poly: Vec<P> = poly.into_iter().map(|q| self.into_stage(q)).collect();
         let (cost, land, length) = self.quote_wall(&poly, closed);
         if closed {
             if self.zone_count() >= self.max_zones() && !self.touches_zone(&poly) {
@@ -1132,7 +1139,7 @@ impl Game {
             }
             for &c in &cells {
                 // Shared walls keep the strongest upgrade.
-                if self.terrain[c] == Terrain::Building {
+                if matches!(self.terrain[c], Terrain::Building | Terrain::Rubble) {
                     continue;
                 }
                 if z.closed {
@@ -1278,6 +1285,7 @@ impl Game {
                 }
                 match self.terrain[n] {
                     Terrain::Building => return Err("A building is in the way"),
+                    Terrain::Rubble => return Err("Rubble is in the way"),
                     Terrain::Water => return Err("No gates on water"),
                     _ => {}
                 }
@@ -1341,10 +1349,13 @@ impl Game {
     /// Price of placing `kind` at `at`, including the outside-a-safe-zone surcharge.
     pub fn quote_unit(&self, kind: Kind, at: P) -> Result<(i32, i32, P, Option<usize>), &'static str> {
         let c = self.cell(at);
-        if !self.play[c] {
-            return Err("Outside this stage");
-        }
-        let building = if kind.on_roof() { Some(self.building_under(at).ok_or("Place it on a building")?) } else { None };
+        // Over the grey there is simply nothing: an empty reason is never shown.
+        let building = match self.building_under(at).filter(|_| kind.on_roof()) {
+            Some(b) if self.in_stage(b) => Some(b),
+            None if kind.on_roof() && self.play[c] => return Err("Place it on a building"),
+            None if !kind.on_roof() && self.play[c] => None,
+            _ => return Err(""),
+        };
         let pos = building.map_or(self.center(c), |b| self.map.buildings[b].center);
         if building.is_some() && self.units.iter().any(|u| u.building == building) {
             return Err("That roof is taken");
@@ -1405,6 +1416,7 @@ impl Game {
             }
             Order::Corridor => (75.0, (30.0 + 7.0 * from.dist(to) * 150.0 / 10_000.0).round() as i32),
         };
+        let (from, to) = (self.into_stage(from), self.into_stage(to));
         let dest = if order == Order::Hold { from } else { to };
         let d = self.cell(dest);
         if !self.open_terrain(d) {
@@ -2656,6 +2668,7 @@ impl Game {
         if broke {
             self.walls_changed();
         }
+        self.damage_buildings(b);
     }
 
     /// A fallen bridge turns into water and drowns whoever stood on it.
@@ -3677,6 +3690,9 @@ mod bench {
         }
     }
 }
+
+#[path = "reshape.rs"]
+mod reshape;
 
 #[path = "nav.rs"]
 mod nav;
