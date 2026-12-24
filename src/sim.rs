@@ -293,6 +293,9 @@ pub struct Game {
     bucket_items: Vec<u32>,
     queue: VecDeque<u32>,
     stalled: f32,
+    last_infection: f32,
+    /// The last stragglers are dropping dead.
+    pub dying_out: bool,
     pub tune: Tuning,
     /// 1-based, see `stage_count`.
     pub stage: usize,
@@ -538,6 +541,8 @@ impl Game {
             bucket_items: Vec::new(),
             queue: VecDeque::new(),
             stalled: 0.0,
+            last_infection: 0.0,
+            dying_out: false,
             pits: Vec::new(),
             pit_timer: 0.0,
             stage,
@@ -1515,6 +1520,7 @@ impl Game {
         self.fire_officers();
         self.explode();
         self.bite();
+        self.die_out();
         let before = self.zombies.len();
         let mut zombies = std::mem::take(&mut self.zombies);
         zombies.retain(|z| z.damage < self.max_hp(z));
@@ -2254,8 +2260,23 @@ impl Game {
             }
         }
         self.officers = officers;
+        if !turned.is_empty() {
+            self.last_infection = self.time;
+        }
         for q in turned {
             self.spawn_zombie(q);
+        }
+    }
+
+    fn die_out(&mut self) {
+        let quiet = self.time - self.last_infection >= self.tune.die_out_wait;
+        self.dying_out = quiet && !self.zombies.is_empty() && self.zombies.len() <= self.tune.die_out_count as usize;
+        if self.dying_out {
+            // A few per step, so the last of them fall over about three seconds.
+            let dying = (self.tune.die_out_count as usize).div_ceil((3.0 / DT) as usize);
+            let left = self.zombies.len().saturating_sub(dying);
+            self.kills += (self.zombies.len() - left) as u32;
+            self.zombies.truncate(left);
         }
     }
 
@@ -2437,6 +2458,25 @@ mod tests {
             g.wall_hp[c] *= 0.2;
         }
         assert_eq!(g.alerts().len(), 1);
+    }
+
+    #[test]
+    fn stuck_stragglers_die_out_after_a_quiet_spell() {
+        let mut g = Game::new(test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), panic: 0.0 }];
+        g.initial_civs = 1;
+        g.start();
+        for i in 0..50 {
+            g.spawn_zombie(p(100.0 + i as f32, 200.0));
+        }
+        g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
+        let steps = |g: &mut Game, s: f32| (0..(s / DT) as usize).for_each(|_| g.step());
+        steps(&mut g, 59.0);
+        assert_eq!(g.zombies.len(), 50, "not before the wait is over");
+        steps(&mut g, 5.0);
+        assert!(g.zombies.is_empty());
+        assert_eq!(g.phase, Phase::Won);
     }
 
     #[test]
@@ -2852,6 +2892,7 @@ mod review_tests {
         g.collapse(0);
         g.spawn_zombie(p(200.0, 430.0));
         g.zombies[0].kind = Mutant::Swimmer;
+        g.tune.die_out_count = 0;
         for _ in 0..(150.0 / DT) as usize {
             g.step();
         }

@@ -53,6 +53,8 @@ const KNOBS: &[Knob] = &[
     ("Shield blocks damage", 1.0, 0.0, 50.0, |t| Value::Real(&mut t.shield_block)),
     ("Mosh pit every (s, 0 off)", 5.0, 0.0, 300.0, |t| Value::Real(&mut t.mosh_interval)),
     ("Wall warning at health", 0.05, 0.05, 0.9, |t| Value::Real(&mut t.wall_warning)),
+    ("Die out at zombies left", 10.0, 0.0, 500.0, |t| Value::Whole(&mut t.die_out_count)),
+    ("Die out after quiet (s)", 10.0, 10.0, 600.0, |t| Value::Real(&mut t.die_out_wait)),
     ("Mosh pits from stage", 1.0, 1.0, 20.0, |t| Value::Whole(&mut t.mosh_from_stage)),
     ("Cash multiplier", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.cash_multiplier)),
     ("Skill points", 1.0, 0.0, 99.0, |t| Value::Whole(&mut t.skill_points)),
@@ -465,6 +467,10 @@ pub fn draw(app: &App) {
         if w > 1500.0 {
             centered(&format!("${}", g.cash), (950.0 + w - 372.0) * 0.5, h - 40.0, 44.0, cash_color);
         }
+    }
+
+    if g.dying_out && g.phase == Phase::Battle {
+        centered("The last zombies are dying out", w * 0.5, 74.0, 24.0, GREEN);
     }
 
     let end = matches!(g.phase, Phase::Won | Phase::Lost);
