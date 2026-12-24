@@ -19,7 +19,8 @@ fn plan(g: &mut Game) -> Result<P, String> {
         for half in [60.0, 80.0, 100.0] {
             let (cost, land, _) = g.quote_wall(&square(c, half), true);
             let far = g.outbreaks.iter().all(|o| o.dist(c) > half + 120.0);
-            if !far || cost > 900 || land / g.walkable_land > 0.28 {
+            let inside = square(c, half).iter().all(|&q| g.playable(g.cell(q)));
+            if !inside || !far || cost > 900 || land / g.walkable_land > 0.28 {
                 continue;
             }
             let n = g.civs.iter().filter(|v| (v.pos.x - c.x).abs() < half && (v.pos.y - c.y).abs() < half).count();
@@ -102,7 +103,7 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     println!("plan: cash left ${}, {} units, {} gates, {} orders", app.game.cash, app.game.units.len(), app.game.gates.len(), app.game.goals.len());
 
     let home = app.cam;
-    app.cam = Cam::cover(app.game.map.w, app.game.map.h, home.screen, zone);
+    app.cam = Cam::cover(app.game.map.w, app.game.map.h, home.screen, zone, home.zoom);
     // Show a placement ghost on a free roof near the zone.
     app.tool = Tool::Place(Kind::Garrison);
     let g = &app.game;
@@ -112,7 +113,7 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     }
     shot(app, dir, "planning").await?;
     let near = app.cam;
-    let overview = Cam::fit(app.game.map.w, app.game.map.h, home.screen);
+    let overview = Cam::cover(app.game.map.w, app.game.map.h, home.screen, p(app.game.map.w * 0.5, app.game.map.h * 0.5), 0.0);
     app.cam.center = zone;
     app.cam.zoom = 2.5;
     app.classes = true;
@@ -140,6 +141,8 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     app.act(Action::Ready);
     let (mut frames, mut steps_ms, mut steps) = (Vec::new(), 0.0, 0u32);
     let mut peak = 0;
+    // Mosh pits start at stage 2 by default; show them in this run.
+    app.game.tune.mosh_from_stage = 1;
     let mut pending = vec![(20.0, "early"), (60.0, "mid")];
     let mut last = Instant::now();
     while app.game.phase == Phase::Battle && !pending.is_empty() {
@@ -162,6 +165,10 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
             last = Instant::now();
         }
     }
+
+    app.act(Action::Panel);
+    shot(app, dir, "panel").await?;
+    app.act(Action::Panel);
 
     // Close-up on the densest street fight.
     let g = &app.game;
@@ -197,6 +204,21 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     }
     println!("end: {:?} at t={:.0}s, saved {:.1}%, zombies {}, kills {}, peak zombies {peak}", app.game.phase, app.game.time, app.game.saved_percent(), app.game.zombies.len(), app.game.kills);
     shot(app, dir, "end").await?;
+
+    if let Some(next) = app.game.next_stage() {
+        let kept = std::mem::replace(&mut app.game, next);
+        app.game.dirty = true;
+        let cam = app.cam;
+        app.cam = crate::start_cam(&app.game, cam.screen);
+        app.update(0.0);
+        // Stage change needs a fresh city texture.
+        app.redraw_city();
+        shot(app, dir, "stage2").await?;
+        app.cam = cam;
+        app.game = kept;
+        app.game.dirty = true;
+        app.redraw_city();
+    }
 
     // Retry must bring the plan back.
     app.act(Action::Retry);

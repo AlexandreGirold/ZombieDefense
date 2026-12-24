@@ -1,7 +1,8 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, P};
-use crate::sim::{badge, garrison_range, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST, MAX_COVERAGE, MAX_ZONES};
+use crate::sim::{stage_badge, garrison_range, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
 use crate::{Action, App, Tool};
 use macroquad::prelude::*;
@@ -27,7 +28,89 @@ fn button(x: f32, y: f32, w: f32, h: f32, label: impl Into<String>, note: impl I
 const COLUMNS: [(&str, f32); 3] = [("DEPLOY", 12.0), ("CIVILIANS", 396.0), ("BUILD", 580.0)];
 const COLUMN_W: f32 = 176.0;
 
+enum Value<'a> {
+    Real(&'a mut f32),
+    Whole(&'a mut u32),
+}
+type Knob = (&'static str, f32, f32, f32, fn(&mut Tuning) -> Value<'_>);
+
+/// Every `Tuning` field: label, step, min, max.
+const KNOBS: &[Knob] = &[
+    ("Zombie speed min (m/s)", 2.0, 0.0, 60.0, |t| Value::Real(&mut t.zombie_speed_min)),
+    ("Zombie speed max (m/s)", 2.0, 0.0, 80.0, |t| Value::Real(&mut t.zombie_speed_max)),
+    ("Zombie HP grows after (s)", 15.0, 0.0, 600.0, |t| Value::Real(&mut t.zombie_hp_delay)),
+    ("Zombie HP per minute", 0.5, 0.0, 30.0, |t| Value::Real(&mut t.zombie_hp_per_minute)),
+    ("Zombie HP maximum", 5.0, 1.0, 200.0, |t| Value::Real(&mut t.zombie_hp_max)),
+    ("Bite damage to walls /s", 2.0, 0.0, 200.0, |t| Value::Real(&mut t.bite_wall_dps)),
+    ("Show outbreak places (0/1)", 1.0, 0.0, 1.0, |t| Value::Whole(&mut t.show_outbreaks)),
+    ("Zombies per outbreak", 5.0, 1.0, 500.0, |t| Value::Whole(&mut t.outbreak_size)),
+    ("Civilian walk speed", 1.0, 0.0, 30.0, |t| Value::Real(&mut t.civ_calm_speed)),
+    ("Civilian panic speed", 1.0, 0.0, 40.0, |t| Value::Real(&mut t.civ_panic_speed)),
+    ("Civilian panic radius (m)", 5.0, 0.0, 200.0, |t| Value::Real(&mut t.civ_panic_radius)),
+    ("Explosive mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.explosive_share)),
+    ("Shielded mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.shielded_share)),
+    ("Swimmer mutant share", 0.1, 0.0, 1.0, |t| Value::Real(&mut t.swimmer_share)),
+    ("Mutant HP multiplier", 0.5, 0.5, 20.0, |t| Value::Real(&mut t.mutant_hp_multiplier)),
+    ("Shield blocks damage", 1.0, 0.0, 50.0, |t| Value::Real(&mut t.shield_block)),
+    ("Mosh pit every (s, 0 off)", 5.0, 0.0, 300.0, |t| Value::Real(&mut t.mosh_interval)),
+    ("Wall warning at health", 0.05, 0.05, 0.9, |t| Value::Real(&mut t.wall_warning)),
+    ("Die out at zombies left", 10.0, 0.0, 500.0, |t| Value::Whole(&mut t.die_out_count)),
+    ("Die out after quiet (s)", 10.0, 10.0, 600.0, |t| Value::Real(&mut t.die_out_wait)),
+    ("Mosh pits from stage", 1.0, 1.0, 20.0, |t| Value::Whole(&mut t.mosh_from_stage)),
+    ("Cash multiplier", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.cash_multiplier)),
+    ("Skill points", 1.0, 0.0, 99.0, |t| Value::Whole(&mut t.skill_points)),
+];
+
+pub fn turn(t: &mut Tuning, knob: usize, dir: i32) {
+    let (_, step, min, max, get) = KNOBS[knob];
+    match get(t) {
+        // Rounded so repeated 0.1 steps reach a clean 0.
+        Value::Real(v) => *v = (((*v + step * dir as f32) * 100.0).round() / 100.0).clamp(min, max),
+        Value::Whole(v) => *v = (*v as f32 + step * dir as f32).clamp(min, max) as u32,
+    }
+}
+
+fn panel_rect() -> Rect {
+    let h = KNOBS.len() as f32 * 27.0 + 110.0;
+    Rect::new((screen_width() - 520.0) * 0.5, ((screen_height() - h) * 0.5).max(0.0), 520.0, h)
+}
+
+fn panel_buttons() -> Vec<Button> {
+    let r = panel_rect();
+    let mut out = Vec::new();
+    for i in 0..KNOBS.len() {
+        let y = r.y + 56.0 + i as f32 * 27.0;
+        out.push(button(r.x + 372.0, y, 32.0, 24.0, " -", "", Action::Turn(i, -1), false));
+        out.push(button(r.x + 472.0, y, 32.0, 24.0, " +", "", Action::Turn(i, 1), false));
+    }
+    let y = r.y + r.h - 44.0;
+    out.push(button(r.x + 16.0, y, 236.0, 32.0, "Reset to defaults", "", Action::ResetTuning, false));
+    out.push(button(r.x + 268.0, y, 236.0, 32.0, "[P] Close", "", Action::Panel, true));
+    out
+}
+
+fn control_panel(app: &App) {
+    let r = panel_rect();
+    draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.45));
+    panel(r);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, DIM);
+    text("CONTROL PANEL - game is paused", r.x + 16.0, r.y + 32.0, 24.0, INK);
+    let mut t = app.game.tune.clone();
+    for (i, (label, _, _, _, get)) in KNOBS.iter().enumerate() {
+        let y = r.y + 74.0 + i as f32 * 27.0;
+        text(label, r.x + 16.0, y, 18.0, INK);
+        let value = match get(&mut t) {
+            Value::Real(v) => format!("{}", *v),
+            Value::Whole(v) => v.to_string(),
+        };
+        centered(&value, r.x + 438.0, y, 18.0, GOLD);
+    }
+}
+
 pub fn buttons(app: &App) -> Vec<Button> {
+    if app.panel.is_some() {
+        return panel_buttons();
+    }
     let g = &app.game;
     let (w, h) = (screen_width(), screen_height());
     let mut out = Vec::new();
@@ -57,6 +140,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 }
             }
             out.push(button(w - 372.0, h - BOTTOM + 24.0, 128.0, 22.0, "[C] Classes", "", Action::Classes, app.classes));
+            out.push(button(w - 372.0, h - BOTTOM + 47.0, 128.0, 22.0, "[P] Control", "", Action::Panel, false));
             let x = w - 232.0;
             out.push(button(x, h - BOTTOM + 24.0, 220.0, 38.0, "[Spc] READY", "", Action::Ready, true));
             out.push(button(x, h - BOTTOM + 66.0, 220.0, 22.0, "REFUND ALL", "", Action::RefundAll, false));
@@ -71,10 +155,11 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 out.push(button(12.0 + i as f32 * 178.0, h - 60.0, 170.0, 48.0, format!("[{key}] {name}"), cost, a, on));
             }
             if g.units.iter().any(|u| u.kind == Kind::C4 && !u.dead) {
-                out.push(button(12.0, h - 100.0, 170.0, 34.0, "[D] Detonate C4", "", Action::Detonate, false));
+                out.push(button(12.0, h - 100.0, 170.0, 34.0, "[K] Detonate C4", "", Action::Detonate, false));
             }
             let x = w - 132.0;
             out.push(button(x, h - 218.0, 120.0, 26.0, "[C] Classes", "", Action::Classes, app.classes));
+            out.push(button(x, h - 246.0, 120.0, 26.0, "[P] Control", "", Action::Panel, false));
             for (i, (label, s)) in [("F1 1/2x", 0.5), ("F2 1x", 1.0), ("F3 2x", 2.0), ("F4 4x", 4.0), ("F5 8x", 8.0)].into_iter().enumerate() {
                 out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, label, "", Action::Speed(s), app.speed == s));
             }
@@ -84,6 +169,9 @@ pub fn buttons(app: &App) -> Vec<Button> {
         Phase::Won | Phase::Lost => {
             out.push(button(w * 0.5 - 210.0, h * 0.5 + 40.0, 200.0, 44.0, "[R] Retry", "", Action::Retry, true));
             out.push(button(w * 0.5 + 10.0, h * 0.5 + 40.0, 200.0, 44.0, "[N] New plan", "", Action::NewPlan, false));
+            if g.phase == Phase::Won && g.stage < g.stage_count() {
+                out.push(button(w * 0.5 - 210.0, h * 0.5 + 96.0, 420.0, 40.0, "[Enter] Next stage", "", Action::NextStage, true));
+            }
         }
     }
     out
@@ -94,13 +182,14 @@ fn top_center(w: f32) -> Rect {
 }
 
 fn stats_box(w: f32) -> Rect {
-    Rect::new(w - 200.0, 0.0, 200.0, 138.0)
+    Rect::new(w - 200.0, 0.0, 200.0, 154.0)
 }
 
 /// Whether the screen point belongs to the HUD rather than the map.
 pub fn covers(app: &App, s: Vec2) -> bool {
     let (w, h) = (screen_width(), screen_height());
-    top_center(w).contains(s)
+    app.panel.is_some()
+        || top_center(w).contains(s)
         || stats_box(w).contains(s)
         || app.game.phase == Phase::Planning && s.y > h - BOTTOM
         || buttons(app).iter().any(|b| b.rect.contains(s))
@@ -142,9 +231,9 @@ fn price(r: Result<i32, &'static str>) -> (String, Color) {
     }
 }
 
-/// Facing a new cone weapon would get: towards the closest outbreak.
+/// Facing a new cone weapon would get: away from the middle of the map (as in the rules).
 fn aim_at(g: &Game, from: P) -> f32 {
-    g.outbreaks.iter().min_by(|a, b| a.dist(from).total_cmp(&b.dist(from))).map_or(0.0, |o| (o.y - from.y).atan2(o.x - from.x))
+    (from.y - g.map.h * 0.5).atan2(from.x - g.map.w * 0.5)
 }
 
 /// The safe zone being drawn, with the cursor as its next corner.
@@ -207,8 +296,8 @@ fn ghost(app: &App) {
                 }
                 if closed {
                     let cov = (g.coverage() + land / g.walkable_land.max(1.0)) * 100.0;
-                    let col = if cov > MAX_COVERAGE * 100.0 { RED } else { INK };
-                    tips.push((format!("coverage {cov:.1}% of {:.0}%", MAX_COVERAGE * 100.0), col));
+                    let col = if cov > g.max_coverage() * 100.0 { RED } else { INK };
+                    tips.push((format!("coverage {cov:.1}% of {:.0}%", g.max_coverage() * 100.0), col));
                 } else {
                     tips.push((format!("length {length:.0} m"), INK));
                 }
@@ -318,11 +407,11 @@ pub fn draw(app: &App) {
 
     let top = top_center(w);
     panel(top);
-    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, MAX_COVERAGE * 100.0);
+    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, g.max_coverage() * 100.0);
     centered(&cov, w * 0.5, 20.0, 20.0, INK);
     let zones = g.zone_count();
     let (safe, color) = if g.phase != Phase::Planning {
-        (format!("CIVILIANS SAFE: {:.1}% - NEED 4% - ZONES {zones}/{MAX_ZONES}", g.saved_percent()), INK)
+        (format!("CIVILIANS SAFE: {:.1}% - NEED 4% - ZONES {zones}/{}", g.saved_percent(), g.max_zones()), INK)
     } else {
         // Behind walls now, and with the zone being drawn.
         let drawn = drawn_zone(app);
@@ -334,7 +423,7 @@ pub fn draw(app: &App) {
                 let after = percent(g.civs.iter().filter(|c| behind(&c.pos) || point_in(&poly, c.pos)).count());
                 (format!("CIVILIANS SAFE: {now:.0}% -> {after:.0}%"), Color::new(0.45, 1.0, 0.55, 1.0))
             }
-            None => (format!("CIVILIANS SAFE: {now:.0}% - NEED 4% - ZONES {zones}/{MAX_ZONES}"), INK),
+            None => (format!("CIVILIANS SAFE: {now:.0}% - NEED 4% - ZONES {zones}/{}", g.max_zones()), INK),
         }
     };
     centered(&safe, w * 0.5, 40.0, 20.0, color);
@@ -342,6 +431,7 @@ pub fn draw(app: &App) {
     let stats = stats_box(w);
     panel(stats);
     let rows = [
+        ("LEVEL", format!("{}/{}", g.stage, g.stage_count()), INK),
         ("Cash", format!("${}", g.cash), GOLD),
         ("SP", g.sp.to_string(), Color::new(0.75, 0.55, 1.0, 1.0)),
         ("Civilians Left", format!("{:.1}%", g.saved_percent()), INK),
@@ -380,36 +470,31 @@ pub fn draw(app: &App) {
         }
     }
 
+    if g.dying_out && g.phase == Phase::Battle {
+        centered("The last zombies are dying out", w * 0.5, 74.0, 24.0, GREEN);
+    }
+
     let end = matches!(g.phase, Phase::Won | Phase::Lost);
     if end {
         let x = w * 0.5;
-        panel(Rect::new(x - 260.0, h * 0.5 - 170.0, 520.0, 280.0));
+        panel(Rect::new(x - 260.0, h * 0.5 - 170.0, 520.0, 320.0));
         let (title, col) = if g.phase == Phase::Won { ("CITY SAVED", GREEN) } else { ("CITY LOST", RED) };
         centered(title, x, h * 0.5 - 110.0, 64.0, col);
-        centered(&format!("Score {:.1}%   Badge: {}", g.saved_percent(), badge(g.saved_percent())), x, h * 0.5 - 50.0, 32.0, INK);
+        centered(&format!("Score {:.1}%   Badge: {}", g.saved_percent(), stage_badge(g.saved_percent(), g.stage as usize)), x, h * 0.5 - 50.0, 32.0, INK);
         centered(&format!("{} civilians left, {} zombies killed, {}:{:02}", g.civs.len(), g.kills, g.time as u32 / 60, g.time as u32 % 60), x, h * 0.5 - 5.0, 20.0, DIM);
     }
 
-    for b in buttons(app) {
-        let r = b.rect;
-        let ready = b.action == Action::Ready;
-        let blocked = ready && (!app.points.is_empty() || g.cash < 0);
-        let fill = if blocked {
-            Color::new(0.11, 0.11, 0.15, 0.96)
-        } else if ready {
-            Color::new(0.10, 0.36, 0.20, 1.0)
-        } else if b.active {
-            Color::new(0.16, 0.36, 0.42, 1.0)
-        } else if r.contains(app.mouse) {
-            Color::new(0.22, 0.22, 0.30, 1.0)
-        } else {
-            Color::new(0.11, 0.11, 0.15, 0.96)
-        };
-        draw_rectangle(r.x, r.y, r.w, r.h, fill);
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if b.active { INK } else { DIM });
-        let y = r.y + r.h * 0.5 + 5.0;
-        text(&b.label, r.x + 8.0, y, 18.0, if blocked { DIM } else { INK });
-        text(&b.note, r.x + r.w - 8.0 - width(&b.note, 18.0), y, 18.0, GOLD);
+    if app.panel.is_none() {
+        for b in buttons(app) {
+            draw_button(app, &b);
+        }
+    }
+
+    if app.panel.is_some() {
+        control_panel(app);
+        for b in panel_buttons() {
+            draw_button(app, &b);
+        }
     }
 
     if let Some((m, when)) = app.message {
@@ -420,4 +505,27 @@ pub fn draw(app: &App) {
             centered(m, w * 0.5, y + 26.0, 26.0, WHITE);
         }
     }
+}
+
+fn draw_button(app: &App, b: &Button) {
+    let g = &app.game;
+    let r = b.rect;
+    let ready = b.action == Action::Ready;
+    let blocked = ready && (!app.points.is_empty() || g.cash < 0);
+    let fill = if blocked {
+        Color::new(0.11, 0.11, 0.15, 0.96)
+    } else if ready {
+        Color::new(0.10, 0.36, 0.20, 1.0)
+    } else if b.active {
+        Color::new(0.16, 0.36, 0.42, 1.0)
+    } else if r.contains(app.mouse) {
+        Color::new(0.22, 0.22, 0.30, 1.0)
+    } else {
+        Color::new(0.11, 0.11, 0.15, 0.96)
+    };
+    draw_rectangle(r.x, r.y, r.w, r.h, fill);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if b.active { INK } else { DIM });
+    let y = r.y + r.h * 0.5 + 5.0;
+    text(&b.label, r.x + 8.0, y, 18.0, if blocked { DIM } else { INK });
+    text(&b.note, r.x + r.w - 8.0 - width(&b.note, 18.0), y, 18.0, GOLD);
 }

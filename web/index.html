@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zombie Defense</title>
+<title>Last Block</title>
+<meta name="claude:search" content="Last Block is a top-down zombie horde-defense strategy game on real city street maps. Plan safe zones, gates and defenders, then start the outbreak and watch the battle.">
 <link rel="icon" href="data:,">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #14161a; color: #ddd; font: 16px system-ui, sans-serif; }
@@ -11,12 +12,12 @@
   #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; white-space: pre-wrap; pointer-events: none; }
   #status[hidden] { display: none; }
   #status.error { background: #14161aee; color: #ff8a80; pointer-events: auto; }
-  #credit { position: fixed; right: 4px; bottom: 124px; font-size: 11px; opacity: .8; text-shadow: 0 0 3px #000; pointer-events: none; }
+  #credit { position: fixed; left: 50%; bottom: 2px; transform: translateX(-50%); font-size: 11px; color: #aaa; pointer-events: none; }
 </style>
 </head>
 <body>
 <canvas id="glcanvas" tabindex="1"></canvas>
-<div id="status" role="status">Loading Zombie Defense…</div>
+<div id="status" role="status">Loading Last Block…</div>
 <div id="credit">© OpenStreetMap contributors</div>
 <script>
   var failed = false;
@@ -30,9 +31,13 @@
   window.alert = fail; // miniquad reports WebGL problems with alert()
   addEventListener("error", function (e) { fail(e.message); });
   addEventListener("unhandledrejection", function (e) { fail(String(e.reason)); });
-  // miniquad only logs load errors and Rust panics
+  // miniquad logs Rust panics and load errors here, next to harmless GL notices: only the former are fatal
   var log = console.error;
-  console.error = function () { log.apply(console, arguments); fail(Array.prototype.join.call(arguments, " ")); };
+  console.error = function () {
+    log.apply(console, arguments);
+    var msg = Array.prototype.join.call(arguments, " ");
+    if (arguments[0] instanceof Error || /panicked|failed to load|version mismatch/i.test(msg)) fail(msg);
+  };
   addEventListener("contextmenu", function (e) { e.preventDefault(); });
   addEventListener("keydown", function (e) { if (/^F[1-5]$/.test(e.key)) e.preventDefault(); }, true);
   if (!window.WebAssembly) fail("This browser does not support WebAssembly.");

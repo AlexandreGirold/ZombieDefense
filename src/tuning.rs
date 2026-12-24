@@ -11,6 +11,11 @@ pub struct Tuning {
     pub zombie_hp_max: f32,
     pub bite_wall_dps: f32,
     pub outbreak_size: u32,
+    /// Stragglers die out once this few are left and nobody has been bitten for `die_out_wait` seconds. 0 turns it off.
+    pub die_out_count: u32,
+    pub die_out_wait: f32,
+    /// 1 shows where the outbreaks will start while planning, 0 keeps it secret.
+    pub show_outbreaks: u32,
     // Civilians
     pub civ_calm_speed: f32,
     pub civ_panic_speed: f32,
@@ -32,6 +37,8 @@ pub struct Tuning {
     /// Seconds between mosh pits, 0 turns them off; first stage that has them.
     pub mosh_interval: f32,
     pub mosh_from_stage: u32,
+    /// A gate or wall at or below this share of its health is flagged with a red circle.
+    pub wall_warning: f32,
     // Economy
     pub cash_multiplier: f32,
     pub skill_points: u32,
@@ -47,6 +54,9 @@ impl Default for Tuning {
             zombie_hp_max: 30.0,
             bite_wall_dps: 12.0,
             outbreak_size: 25,
+            die_out_count: 100,
+            die_out_wait: 60.0,
+            show_outbreaks: 0,
             civ_calm_speed: 3.0,
             civ_panic_speed: 13.0,
             civ_panic_radius: 40.0,
@@ -62,6 +72,7 @@ impl Default for Tuning {
             shield_block: 3.0,
             mosh_interval: 15.0,
             mosh_from_stage: 2,
+            wall_warning: 0.25,
             cash_multiplier: 1.0,
             skill_points: 2,
         }
