@@ -38,7 +38,7 @@ fn scene(app: &App, fleet: &Fleet, list: &[(Model, Pose)]) {
 /// Every model large, with the size it has in the game next to it.
 fn sheet(fleet: &Fleet, spin: f32) {
     clear_background(Color::from_rgba(38, 41, 58, 255));
-    let (cols, w, h) = (4, screen_width() / 4.0, screen_height() / 3.0);
+    let (cols, w, h) = (5, screen_width() / 5.0, screen_height() / 3.0);
     for (i, model) in Model::ALL.into_iter().enumerate() {
         let (x, y) = ((i % cols) as f32 * w, (i / cols) as f32 * h);
         draw_rectangle_lines(x, y, w, h, 2.0, Color::from_rgba(58, 62, 84, 255));
@@ -98,6 +98,18 @@ fn busy(app: &App, c: P) -> Vec<(Model, Pose)> {
     list
 }
 
+/// Paratroopers coming down behind their plane, the first ones nearly landed.
+fn drop(c: P) -> Vec<(Model, Pose)> {
+    let mut list: Vec<_> = (0..20)
+        .map(|i| {
+            let (along, side) = (i as f32 * 9.0 - 130.0, (i * 7 % 5) as f32 * 5.0 - 10.0);
+            (Model::Parachute, pose(p(c.x + along, c.y - along * 0.35 + side), i as f32, 2.0 + i as f32 * 1.4))
+        })
+        .collect();
+    list.push((Model::Transport, pose(p(c.x + 95.0, c.y - 33.0), -0.337, 34.0)));
+    list
+}
+
 pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
     let t = Instant::now();
@@ -141,30 +153,40 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
         next_frame().await;
     }
 
+    app.cam.center = c;
+    for (zoom, name) in [(4.5, "paratroopers-close"), (1.5, "paratroopers-normal")] {
+        app.cam.zoom = zoom;
+        app.cam.clamp(app.game.map.w, app.game.map.h);
+        scene(app, &fleet, &drop(app.cam.center));
+        save(dir, name)?;
+        next_frame().await;
+    }
+
     // Cost: the same paused battle, frames with and without the fleet taking turns.
     app.cam.center = c;
     app.cam.zoom = 2.0;
-    let list = busy(app, c);
-    let (mut whole, mut cpu, mut sent) = ([Vec::new(), Vec::new()], Vec::new(), 0);
-    let mut last = Instant::now();
-    for i in 0..400 {
-        app.draw();
-        if i % 2 == 1 {
-            let t = Instant::now();
-            sent = fleet.draw(&app.cam, &list);
-            cpu.push(t.elapsed().as_secs_f64() * 1000.0);
+    for (what, list) in [("busy battle", busy(app, c)), ("paratrooper drop", drop(c))] {
+        let (mut whole, mut cpu, mut sent) = ([Vec::new(), Vec::new()], Vec::new(), 0);
+        let mut last = Instant::now();
+        for i in 0..400 {
+            app.draw();
+            if i % 2 == 1 {
+                let t = Instant::now();
+                sent = fleet.draw(&app.cam, &list);
+                cpu.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            next_frame().await;
+            whole[i % 2].push(last.elapsed().as_secs_f64() * 1000.0);
+            last = Instant::now();
         }
-        next_frame().await;
-        whole[i % 2].push(last.elapsed().as_secs_f64() * 1000.0);
-        last = Instant::now();
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let [mut without, mut with] = whole;
+        println!("{what}: {} models, {sent} triangles sent with shadows", list.len());
+        println!("our CPU work: median {:.3} ms a frame", median(&mut cpu));
+        println!("whole frame: median {:.2} ms without, {:.2} ms with", median(&mut without), median(&mut with));
     }
-    let median = |v: &mut Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v[v.len() / 2]
-    };
-    let [mut without, mut with] = whole;
-    println!("{} models, {sent} triangles sent with shadows", list.len());
-    println!("our CPU work: median {:.3} ms a frame", median(&mut cpu));
-    println!("whole frame: median {:.2} ms without, {:.2} ms with", median(&mut without), median(&mut with));
     Ok(())
 }

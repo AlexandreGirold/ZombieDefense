@@ -23,10 +23,14 @@ pub enum Model {
     Mortar,
     Howitzer,
     Mlrs,
+    /// Brings the paratroopers.
+    Transport,
+    /// A paratrooper's canopy; lower `alt` to 0 as it comes down.
+    Parachute,
 }
 
 impl Model {
-    pub const ALL: [Model; 12] = [
+    pub const ALL: [Model; 14] = [
         Model::Helicopter,
         Model::Medivac,
         Model::Gunship,
@@ -39,6 +43,8 @@ impl Model {
         Model::Mortar,
         Model::Howitzer,
         Model::Mlrs,
+        Model::Transport,
+        Model::Parachute,
     ];
 }
 
@@ -421,6 +427,41 @@ impl Shape {
                 s.cuboid((-0.5, 0.1), (-1.7, 1.7), (2.4, 2.7), WHITE_PAINT);
                 s
             }
+            Model::Transport => {
+                // Swept wings, two fat jets and a pale wide body, where the gunship is straight-winged and grey.
+                let mut s = Shape::new(38.0, 84.0);
+                let body = sym(&[(18.0, 1.2), (14.0, 3.0), (-9.0, 3.0), (-18.0, 1.0)]);
+                for side in [-1.0f32, 1.0] {
+                    let flip = |o: [(f32, f32); 4]| o.map(|(x, y)| vec2(x, y * side));
+                    let wing = flip([(6.5, 2.0), (-6.5, 18.0), (-9.5, 18.0), (-3.0, 2.0)]);
+                    s.cuboid((0.5, 6.5), (side * 7.5 - 1.3, side * 7.5 + 1.3), (0.4, 2.4), NAVY);
+                    s.block(&wing, (2.4, 2.9), (1.0, 1.0), 0.0, STEEL, Some(STEEL));
+                    s.paint(&flip([(-4.06, 15.0), (-6.5, 18.0), (-9.5, 18.0), (-8.28, 15.0)]), 2.92, NAVY_LIGHT);
+                    s.shadow(&wing, 2.4, 0.30);
+                }
+                s.block(&body, (0.4, 5.0), (0.95, 0.62), 0.0, WHITE_PAINT, Some(WHITE_PAINT));
+                s.block(&sym(&[(17.2, 1.0), (14.6, 2.3), (12.6, 2.3)]), (3.4, 5.1), (0.7, 0.75), 12.6, GLASS, Some(GLASS));
+                s.paint(&rect(-9.0, 10.0, -0.7, 0.7), 5.02, NAVY_LIGHT);
+                for side in [-1.0f32, 1.0] {
+                    let tail = [(-12.5, 0.4), (-17.0, 7.0), (-19.0, 7.0), (-17.0, 0.4)].map(|(x, y)| vec2(x, y * side));
+                    s.block(&tail, (5.0, 5.3), (1.0, 1.0), 0.0, STEEL, Some(STEEL));
+                    s.shadow(&tail, 5.0, 0.30);
+                }
+                s.block(&rect(-18.5, -12.5, -0.3, 0.3), (5.3, 10.5), (0.6, 1.0), -18.5, NAVY, Some(NAVY));
+                s.shadow(&body, 2.0, 0.40);
+                s
+            }
+            Model::Parachute => {
+                let mut s = Shape::new(7.0, 14.0);
+                // No trooper: from above the canopy always hides them.
+                let rim = ring(6, 3.5);
+                for i in 0..6 {
+                    let (a, b) = (rim[i], rim[(i + 1) % 6]);
+                    s.face(&[a.extend(4.6), b.extend(4.6), vec3(0.0, 0.0, 6.6)], if i % 2 == 0 { WHITE_PAINT } else { ORANGE });
+                }
+                s.shadow(&rim, 4.6, 0.35);
+                s
+            }
         }
     }
 
@@ -570,7 +611,7 @@ mod tests {
                 let pose = Pose { at: p(500.0, 500.0), heading: turn, alt: 30.0, aim: Some(-turn), spin: turn };
                 let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
                 fleet.emit(&mut mesh, &cam, model, &pose, false);
-                assert!(mesh.indices.len() / 3 >= fleet.triangles(model) / 4 && mesh.indices.len() / 3 < fleet.triangles(model));
+                assert!(mesh.indices.len() / 3 >= fleet.triangles(model) / 4 && mesh.indices.len() / 3 <= fleet.triangles(model));
                 assert!(mesh.vertices.iter().all(|v| v.position.is_finite()));
             }
         }
