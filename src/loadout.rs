@@ -32,6 +32,10 @@ pub enum Perk {
     WeakBridges,
     GasBlasts,
     ExplodingOfficers,
+    QuickDeploy,
+    HotterFire,
+    FlammableGas,
+    CollapseGas,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,7 +68,7 @@ impl Item {
                 .chain([Item::Deploy(Deploy::Ship)])
                 .collect(),
             1 => Card::ALL.into_iter().map(Item::Card).collect(),
-            _ => [Perk::ExtraZones, Perk::WeakBridges, Perk::GasBlasts, Perk::ExplodingOfficers].into_iter().map(Item::Perk).collect(),
+            _ => [Perk::ExtraZones, Perk::QuickDeploy, Perk::WeakBridges, Perk::HotterFire, Perk::GasBlasts, Perk::ExplodingOfficers, Perk::FlammableGas, Perk::CollapseGas].into_iter().map(Item::Perk).collect(),
         }
     }
 
@@ -77,6 +81,10 @@ impl Item {
             Item::Perk(Perk::WeakBridges) => "Weak Bridges",
             Item::Perk(Perk::GasBlasts) => "Gas Blasts",
             Item::Perk(Perk::ExplodingOfficers) => "Exploding Officers",
+            Item::Perk(Perk::QuickDeploy) => "Quick Deploy",
+            Item::Perk(Perk::HotterFire) => "Hotter Fire",
+            Item::Perk(Perk::FlammableGas) => "Flammable Gas",
+            Item::Perk(Perk::CollapseGas) => "Collapse Gas",
         }
     }
 
@@ -106,6 +114,10 @@ impl Item {
             Item::Perk(Perk::WeakBridges) => "Bridges start the battle at 28% health.",
             Item::Perk(Perk::GasBlasts) => "Explosions leave a short stun gas. Not the nuke.",
             Item::Perk(Perk::ExplodingOfficers) => "Bitten officers blow up zombies instead of turning.",
+            Item::Perk(Perk::QuickDeploy) => "Cards arrive after a third less waiting.",
+            Item::Perk(Perk::HotterFire) => "Fires burn wider and hurt half as much again.",
+            Item::Perk(Perk::FlammableGas) => "Fire sets stun gas alight.",
+            Item::Perk(Perk::CollapseGas) => "Fallen bridges and blown fuel buildings leave stun gas.",
         }
     }
 }
@@ -184,7 +196,7 @@ impl Card {
 
     pub fn about(self) -> &'static str {
         match self {
-            Card::Paratroopers => "officers, 5 dmg, 120 m. Shift+{stance}: guard or pursue",
+            Card::Paratroopers => "20 officers a drop, 5 dmg, 120 m. Shift+{stance}: guard or pursue",
             Card::Vehicle(VKind::Helicopter) => "flying gun, goes off map to rearm",
             Card::Vehicle(VKind::Apc) => "4 guns, rearms at an intact zone",
             Card::Vehicle(VKind::Tank) => "heavy shells, crushes zombies",
@@ -255,9 +267,7 @@ impl Game {
     }
 
     pub fn uses_left(&self, card: Card) -> u32 {
-        // Paratroopers are one drop, bigger with each level.
-        let levels = if card == Card::Paratroopers { self.level(card).min(1) } else { self.level(card) };
-        (levels as u32 * card.charges()).saturating_sub(self.used[card.index()])
+        (self.level(card) as u32 * card.charges()).saturating_sub(self.used[card.index()])
     }
 
     /// Bought cards with the slot (number key) they sit in.
@@ -268,6 +278,11 @@ impl Game {
                 _ => None,
             })
             .collect()
+    }
+
+    /// How much of a card's waiting time is left with Quick Deploy.
+    pub(super) fn quick(&self) -> f32 {
+        if self.has(Perk::QuickDeploy) { 0.67 } else { 1.0 }
     }
 
     pub fn has(&self, perk: Perk) -> bool {
@@ -357,13 +372,14 @@ impl Game {
         // The table row of a bomb; zeros for the other cards.
         let w = self.tune.weapons[card.row().unwrap_or(tuning::FUEL)];
         let blast = |at, delay| Blast { at, radius: w.radius, damage: w.damage, delay, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: None };
+        let queued = self.blasts.len();
         match card {
             Card::Vehicle(k) => self.deploy(k, at)?,
             Card::Paratroopers => {
                 if !self.walkable(self.cell(at)) {
                     return Err("Drop them on open ground");
                 }
-                let want = self.tune.para_officers * self.level(card) as u32;
+                let want = self.tune.para_officers;
                 let spread = 12.0 * (want as f32 / 20.0).sqrt();
                 let mut dropped = 0;
                 for _ in 0..want * 10 {
@@ -372,7 +388,7 @@ impl Game {
                     }
                     let q = p(at.x + self.rng.range(-spread, spread), at.y + self.rng.range(-spread, spread));
                     if self.walkable(self.cell(q)) {
-                        let cooldown = 3.0 + self.rng.f();
+                        let cooldown = (3.0 + self.rng.f()) * self.quick();
                         self.officers.push(Officer { pos: q, cooldown, dead: false, station: 0, medic_used: false });
                         dropped += 1;
                     }
@@ -409,6 +425,8 @@ impl Game {
                 }
             }
         }
+        let quick = self.quick();
+        self.blasts[queued..].iter_mut().for_each(|b| b.delay *= quick);
         self.used[card.index()] += 1;
         Ok(())
     }
@@ -506,5 +524,113 @@ mod tests {
         let zones = g.max_zones();
         g.choose(2, 0, Item::Perk(Perk::ExtraZones)).unwrap();
         assert_eq!(g.max_zones(), zones + 3);
+    }
+
+    fn with(perk: Perk) -> Game {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 3);
+        g.tune.die_out_count = 0;
+        g.choose(2, 0, Item::Perk(perk)).unwrap();
+        g.outbreaks.clear();
+        g
+    }
+
+    fn blast(effect: Effect) -> Blast {
+        Blast { at: p(100.0, 450.0), radius: 20.0, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect, unit: None, from: None }
+    }
+
+    fn step(g: &mut Game, ticks: usize) {
+        for _ in 0..ticks {
+            g.phase = Phase::Battle;
+            g.step();
+        }
+    }
+
+    #[test]
+    fn weak_bridges_start_damaged() {
+        let mut g = with(Perk::WeakBridges);
+        g.start();
+        assert!(g.bridges.iter().all(|b| b.hp <= b.max_hp * 0.28));
+    }
+
+    #[test]
+    fn gas_blasts_leave_gas() {
+        let mut g = with(Perk::GasBlasts);
+        g.start();
+        g.blasts.push(blast(Effect::Damage));
+        step(&mut g, 1);
+        assert!(g.gassed(p(100.0, 450.0)));
+    }
+
+    #[test]
+    fn a_bitten_officer_explodes() {
+        let mut g = with(Perk::ExplodingOfficers);
+        g.start();
+        g.sp = 10;
+        for x in [100.0, 101.0, 106.0] {
+            g.spawn_zombie(p(x, 450.0));
+        }
+        g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
+        g.zombies[0].stun = 0.0;
+        g.tune.para_damage = 0.0;
+        g.officers.push(super::super::Officer { pos: p(100.0, 450.0), cooldown: 9.0, dead: false, station: 0, medic_used: false });
+        step(&mut g, 20);
+        assert!(g.officers.is_empty() && g.zombies.len() < 3);
+    }
+
+    #[test]
+    fn quick_deploy_shortens_the_wait() {
+        let mut g = with(Perk::QuickDeploy);
+        g.sp = 10;
+        g.buy(Card::Airstrike).unwrap();
+        g.start();
+        g.use_card(Card::Airstrike, p(100.0, 450.0), p(100.0, 450.0)).unwrap();
+        assert!((g.blasts[0].delay - 15.0 * 0.67).abs() < 0.01);
+    }
+
+    #[test]
+    fn hotter_fire_is_wider_and_stronger() {
+        let mut g = with(Perk::HotterFire);
+        g.start();
+        g.blasts.push(blast(Effect::Fire(10.0, 5.0)));
+        step(&mut g, 1);
+        assert!(matches!(g.hazards[0].effect, Effect::Fire(d, _) if d == 15.0));
+        assert_eq!(g.hazards[0].radius, 25.0);
+    }
+
+    #[test]
+    fn flammable_gas_catches_fire() {
+        let mut g = with(Perk::FlammableGas);
+        g.start();
+        g.blasts.push(blast(Effect::Gas(30.0)));
+        g.blasts.push(blast(Effect::Fire(10.0, 1.0)));
+        step(&mut g, 20);
+        assert!(!g.gassed(p(100.0, 450.0)));
+        assert!(g.hazards.iter().any(|h| matches!(h.effect, Effect::Fire(..)) && h.left > 1.0));
+    }
+
+    #[test]
+    fn a_fallen_bridge_leaves_gas() {
+        let mut g = with(Perk::CollapseGas);
+        g.start();
+        g.collapse(0);
+        assert_eq!(g.hazards.len(), 1);
+    }
+
+    #[test]
+    fn each_buy_is_one_more_use() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 3);
+        g.sp = 10;
+        for c in [Card::Paratroopers, Card::Paratroopers, Card::Vehicle(VKind::Helicopter), Card::Vehicle(VKind::Helicopter)] {
+            g.buy(c).unwrap();
+        }
+        g.outbreaks.clear();
+        g.start();
+        let at = p(100.0, 450.0);
+        for left in [1, 0] {
+            g.use_card(Card::Paratroopers, at, at).unwrap();
+            g.use_card(Card::Vehicle(VKind::Helicopter), at, at).unwrap();
+            assert_eq!(g.uses_left(Card::Paratroopers), left);
+        }
+        assert_eq!((g.officers.len(), g.vehicles.len()), (40, 2));
     }
 }

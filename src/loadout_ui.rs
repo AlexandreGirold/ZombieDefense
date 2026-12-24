@@ -134,9 +134,10 @@ fn owned_line(app: &App, item: Item) -> String {
     match item {
         Item::Deploy(Deploy::Unit(k)) => format!("({} on the map)", g.units.iter().filter(|u| u.kind == k && !u.dead).count()),
         Item::Deploy(Deploy::Ship) => format!("({} on the map)", g.vehicles.iter().filter(|v| v.kind == VKind::Battleship).count()),
-        Item::Card(c) if g.level(c) == 0 => "not bought".into(),
-        Item::Card(Card::Paratroopers) => format!("level {}: {} officers", g.level(Card::Paratroopers), g.tune.para_officers * g.level(Card::Paratroopers) as u32),
-        Item::Card(c) => format!("level {}: x{}", g.level(c), g.uses_left(c)),
+        Item::Card(c) if g.level(c) >= MAX_LEVEL => "max".into(),
+        Item::Card(c) if g.card_cost(c) > g.sp => format!("needs {} SP, you have {}", g.card_cost(c), g.sp),
+        Item::Card(c) if g.level(c) == 0 => "click to buy".into(),
+        Item::Card(c) => format!("click: one more, {} SP", g.card_cost(c)),
         Item::Perk(_) => String::new(),
     }
 }
@@ -152,7 +153,17 @@ fn card(app: &App, item: Item, r: Rect, tint: Color, key: &str) {
     let owned = owned_line(app, item);
     let foot = if owned.is_empty() { 6.0 } else { 22.0 };
     wrapped(&item.about().replace("{stance}", &app.keys.label(Act::Corridor)), r.x + 6.0, r.y + 56.0, r.w - 12.0, r.y + r.h - foot, 15.0, DIM);
-    text(&owned, r.x + 6.0, r.y + r.h - 7.0, 15.0, INK);
+    let mut color = INK;
+    if let Item::Card(c) = item {
+        if app.game.level(c) < MAX_LEVEL && app.game.card_cost(c) > app.game.sp {
+            color = TINTS[1];
+        }
+        // How many uses are bought, big enough to see at a glance.
+        if app.game.level(c) > 0 {
+            text(&format!("x{}", app.game.uses_left(c)), r.x + 6.0, r.y + r.h - 28.0, 36.0, GOLD);
+        }
+    }
+    text(&owned, r.x + 6.0, r.y + r.h - 7.0, 15.0, color);
 }
 
 pub fn screen(app: &App) {
@@ -188,7 +199,7 @@ pub fn screen(app: &App) {
     panel(b);
     draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, TINTS[2]);
     text(&format!("[{}] BACK TO PLANNING", app.keys.label(Act::Loadout)), b.x + 14.0, b.y + 22.0, 19.0, INK);
-    text("Click a slot to choose, click a card to buy a level. Drag to swap. Right-click: one level less, or remove.", b.x, b.y + b.h + 24.0, 17.0, DIM);
+    text("Click a slot to choose, click a card again to buy one more use. Drag to swap. Right-click: one less, or remove.", b.x, b.y + b.h + 24.0, 17.0, DIM);
     if let Some((row, _)) = app.picker {
         draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.85));
         for (item, r) in choices(app, row) {

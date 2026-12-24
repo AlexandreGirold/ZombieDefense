@@ -7,15 +7,17 @@ control panel, second page.
 - Three rows: 7 planning slots (units placed with money), 7 battle slots (skill point cards), 3 perk slots.
   The first two rows are the keys 1-6 and T in their phase. Click an empty slot to choose, drag to swap,
   right-click to go down one level or remove. Locked once you press READY.
-- Perks: Extra Safe Zones (3 more), Weak Bridges, Gas Blasts, Exploding Officers. All are available from the
-  start: campaign unlocking is not built.
+- Perks (8, pick 3): Extra Safe Zones (3 more), Quick Deploy (card arrival and landing waits a third shorter),
+  Weak Bridges, Hotter Fire (damage x1.5, 25% wider), Gas Blasts, Exploding Officers, Flammable Gas (fire sets
+  stun gas alight), Collapse Gas (fallen bridges and blown fuel buildings leave gas; other buildings can't fall
+  yet). All are available from the start: campaign unlocking is not built.
 
 ## Skill points
 - Each stage gives a fresh pool from its civilian count: 2 up to about 18,500, then sg's benchmark table,
   and at least 1 more than the stage before. Nothing carries over: not points, not bought cards. The slots
   keep what you chose. The control panel's "Extra skill points" adds to the pool for testing.
 - Each further level of a card costs 10% more than the one before (rounded down). A level is one more use
-  (cruise: 4 strikes). Paratroopers stay one drop, 20 officers bigger per level.
+  (cruise: 4 strikes; paratroopers: one more drop of 20). Vehicles bought twice can both be out at once.
 - sg's mutator multipliers (No Safe Zones and so on) are not built, because those modes don't exist yet.
 
 ## Using

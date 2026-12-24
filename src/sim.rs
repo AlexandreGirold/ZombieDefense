@@ -2373,7 +2373,15 @@ impl Game {
         }
         // Damage twice a second.
         if self.tick % 10 == 0 && !self.hazards.is_empty() {
-            let hazards = std::mem::take(&mut self.hazards);
+            let mut hazards = std::mem::take(&mut self.hazards);
+            if self.has(Perk::FlammableGas) {
+                let fires: Vec<(P, f32, f32)> = hazards.iter().filter_map(|h| if let Effect::Fire(dps, _) = h.effect { Some((h.at, h.radius, dps)) } else { None }).collect();
+                for h in hazards.iter_mut().filter(|h| matches!(h.effect, Effect::Gas(_))) {
+                    if let Some(&(_, _, dps)) = fires.iter().find(|f| f.0.dist(h.at) <= f.1 + h.radius) {
+                        (h.effect, h.left) = (Effect::Fire(dps, 8.0), 8.0);
+                    }
+                }
+            }
             let fire = |at: P, radius: f32| Blast { at, radius, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: None };
             let mut burning = Vec::new();
             for h in &hazards {
@@ -2501,7 +2509,12 @@ impl Game {
                 i += 1;
                 continue;
             }
-            let b = self.blasts.swap_remove(i);
+            let mut b = self.blasts.swap_remove(i);
+            if let Effect::Fire(dps, t) = b.effect {
+                if self.has(Perk::HotterFire) {
+                    (b.effect, b.radius) = (Effect::Fire(dps * 1.5, t), b.radius * 1.25);
+                }
+            }
             self.fx.push(Fx::Boom(b.at, b.radius));
             let cloud = match b.effect {
                 Effect::Damage => None,
@@ -2550,10 +2563,14 @@ impl Game {
     /// Fuel buildings touched by a blast or fire go up half a second later, zone or no zone.
     fn light_fuel(&mut self, b: &Blast) {
         let w = self.tune.weapons[tuning::FUEL];
+        let gas = self.has(Perk::CollapseGas);
         for s in &mut self.specials {
             let poly = &self.map.buildings[s.building].poly;
             if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
                 (s.destroyed, s.active) = (true, false);
+                if gas {
+                    self.hazards.push(Hazard { at: s.pos, radius: s.radius, left: 8.0, effect: Effect::Gas(8.0) });
+                }
                 self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: w.damage, delay: w.reload, hits_safe_zones: false, heavy: true, structure: w.damage, effect: Effect::Damage, unit: None, from: None });
             }
         }
@@ -2590,6 +2607,10 @@ impl Game {
     pub fn collapse(&mut self, i: usize) {
         self.bridges[i].down = true;
         self.bridges[i].hp = 0.0;
+        let cells = &self.bridges[i].cells;
+        if self.has(Perk::CollapseGas) && !cells.is_empty() {
+            self.hazards.push(Hazard { at: self.center(cells[cells.len() / 2]), radius: 60.0, left: 8.0, effect: Effect::Gas(8.0) });
+        }
         for c in self.bridges[i].cells.clone() {
             // Cells shared with a standing bridge stay up.
             if !self.bridges.iter().any(|o| !o.down && o.cells.binary_search(&c).is_ok()) {

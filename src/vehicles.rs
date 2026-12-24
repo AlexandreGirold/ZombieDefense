@@ -129,14 +129,14 @@ impl Game {
         if !self.play[c] {
             return Err("Outside this stage");
         }
-        if kind.carries() && self.time < self.tune.transport_ready {
+        if kind.carries() && self.time < self.tune.transport_ready * self.quick() {
             return Err("Not ready yet");
         }
         let s = self.stats(kind);
         let mut v = Vehicle::new(kind, at, s.ammo);
         v.reloads = if kind == VKind::Helicopter { self.tune.heli_reloads } else { 0 };
         v.clock = if kind == VKind::Gunship { self.tune.gunship_station } else { 0.0 };
-        v.away = if kind.carries() { self.tune.transport_arrival } else { 0.0 };
+        v.away = if kind.carries() { self.tune.transport_arrival * self.quick() } else { 0.0 };
         self.vehicles.push(v);
         Ok(())
     }
@@ -724,8 +724,9 @@ mod tests {
         assert!(g.use_card(Card::Airstrike, at, at).is_err());
         assert!(g.buy(Card::Airstrike).is_err(), "no shopping in battle");
         g.use_card(Card::Paratroopers, at, at).unwrap();
-        assert_eq!(g.officers.len(), 40);
-        assert!(g.use_card(Card::Paratroopers, at, at).is_err());
+        assert_eq!(g.officers.len(), 20);
+        g.use_card(Card::Paratroopers, at, at).unwrap();
+        assert!(g.use_card(Card::Paratroopers, at, at).is_err(), "two levels, two drops");
     }
 
     #[test]

@@ -411,7 +411,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
             for (n, (i, c)) in g.owned().into_iter().enumerate() {
                 let (a, on) = tool(Tool::Card(c));
                 out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, k(crate::loadout_ui::SLOTS[i], c.name()), match c {
-                    Card::Vehicle(k) if g.rearming(k).is_some() => format!("REARM {:.0}s", g.rearming(k).unwrap().ceil()),
+                    Card::Vehicle(k) if g.rearming(k).is_some() => format!("x{} {:.0}s", g.uses_left(c), g.rearming(k).unwrap().ceil()),
                     _ => format!("x{}", g.uses_left(c)),
                 }, a, on));
             }
