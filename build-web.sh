@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 cargo build --release --target wasm32-unknown-unknown --config 'profile.release.strip=true' "$@"
 python3 -I - "$@" <<'PY'
-import base64, json, os, pathlib, shutil, subprocess, sys
+import base64, gzip, json, os, pathlib, shutil, subprocess, sys
 meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version=1"]))
 target = meta["target_directory"]
 args = sys.argv[1:]
@@ -34,9 +34,13 @@ html = pathlib.Path("web/index.html").read_text()
 html = swap(html, '<script src="mq_js_bundle.js"></script>', "<script>\n" + code + "</script>")
 html = swap(html, '<script src="audio.js"></script>', "<script>\n" + audio.read_text() + "</script>")
 # hand miniquad's fetch() the embedded bytes, so nothing is requested at all
-b64 = base64.b64encode(wasm.read_bytes()).decode()
+# gzipped, or the page is past 14 MB; the browser unpacks it as it compiles
+b64 = base64.b64encode(gzip.compress(wasm.read_bytes(), 9, mtime=0)).decode()
 html = swap(html, 'load("zombiedefense.wasm");', '''var bytes = Uint8Array.from(atob("%s"), function (c) { return c.charCodeAt(0); });
-  window.fetch = function () { return Promise.resolve(new Response(bytes, { headers: { "Content-Type": "application/wasm" } })); };
+  window.fetch = function () {
+    var wasm = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return Promise.resolve(new Response(wasm, { headers: { "Content-Type": "application/wasm" } }));
+  };
   load("zombiedefense.wasm");''' % b64)
 (dist / "single.html").write_text(html)
 for f in sorted(dist.iterdir()): print(f"{os.path.getsize(f):>10}  {f}")

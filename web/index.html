@@ -39,7 +39,7 @@
   addEventListener("contextmenu", function (e) { e.preventDefault(); });
   addEventListener("keydown", function (e) { // F keys, and the characters that open Quick Find on Firefox (AZERTY types them on other keys)
     if (/^(F[1-5]|'|\/)$/.test(e.key)) e.preventDefault(); }, true);
-  if (!window.WebAssembly) fail("This browser does not support WebAssembly.");
+  if (!window.WebAssembly || !window.DecompressionStream) fail("This browser does not support WebAssembly with gzip.");
   else if (!document.createElement("canvas").getContext("webgl")) fail("WebGL is not available.");
 </script>
 <script src="mq_js_bundle.js"></script>
