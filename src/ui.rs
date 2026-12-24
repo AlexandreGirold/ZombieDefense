@@ -408,7 +408,9 @@ pub fn buttons(app: &App) -> Vec<Button> {
             // Bought cards, bottom left, each under its slot's key.
             for (n, (i, c)) in g.owned().into_iter().enumerate() {
                 let (a, on) = tool(Tool::Card(c));
-                out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, k(crate::loadout_ui::SLOTS[i], c.name()), match c {
+                // The full name runs into the count.
+                let name = if c == Card::Demolition { "Demolition" } else { c.name() };
+                out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, k(crate::loadout_ui::SLOTS[i], name), match c {
                     Card::Vehicle(k) if g.rearming(k).is_some() => format!("x{} {:.0}s", g.uses_left(c), g.rearming(k).unwrap().ceil()),
                     _ => format!("x{}", g.uses_left(c)),
                 }, a, on));
@@ -601,6 +603,9 @@ fn ghost(app: &App) {
                 view::goal(cam, Order::Corridor, from, at, width * 0.5);
                 tips.push((format!("Evac corridor ${}", Game::corridor_cost(from.dist(at), width)), INK));
                 tips.push((format!("{width:.0} m wide, wheel to change"), DIM));
+                if !app.game.open_terrain(app.game.cell(app.game.into_stage(at))) {
+                    tips.push(("The end point must be on a street".into(), RED));
+                }
             }
             None => tips.push(("Drag from a crowd to a gate".into(), INK)),
         },
