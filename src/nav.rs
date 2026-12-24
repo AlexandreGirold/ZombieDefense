@@ -619,4 +619,31 @@ mod tests {
         let there = g.civs.iter().filter(|c| c.pos.x > 420.0 && g.inside[g.cell(c.pos)] > 0).count();
         assert!(there >= 27, "{there} of 30");
     }
+
+    /// A gate in a slanted wall lets the whole crowd through.
+    #[test]
+    fn a_slanted_gate_lets_everyone_in() {
+        for dy in [15.0, 30.0, 45.0, 60.0, 90.0] {
+            let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+            g.outbreaks.clear();
+            let (a, b) = (p(420.0, 270.0), p(420.0 + dy, 370.0));
+            g.add_wall(vec![a, p(520.0, 270.0), p(520.0, 370.0), b], true).unwrap();
+            if (1..20).all(|k| g.add_gate(p(a.x + dy * k as f32 / 20.0, a.y + 5.0 * k as f32)).is_err()) {
+                continue;
+            }
+            g.civs = (0..20).map(|i| Civ { pos: p(380.0 + (i % 5) as f32, 310.0 + i as f32), off: p((i as f32 / 20.0) - 0.5, ((i * 7 % 20) as f32 / 20.0) - 0.5), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+            g.initial_civs = 20;
+            g.tune.die_out_count = 0;
+            g.add_goal(Order::Corridor, p(385.0, 320.0), p(470.0, 320.0)).unwrap();
+            g.start();
+            g.spawn_zombie(p(20.0, 20.0));
+            g.zombies[0].stun = 1e9;
+            for _ in 0..(40.0 / DT) as usize {
+                g.stalled = 0.0;
+                g.step();
+            }
+            let inside = g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
+            assert_eq!(inside, 20, "slant {dy}");
+        }
+    }
 }

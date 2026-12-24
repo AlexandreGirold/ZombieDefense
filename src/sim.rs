@@ -1995,12 +1995,12 @@ impl Game {
                 continue;
             }
             if self.gate[c] && !self.zones[self.wall_zone[c] as usize].breached {
-                // In the gateway: finish coming in.
-                self.neighbors(c, step, |n| {
-                    if self.inside[n] == self.wall_zone[c] + 1 && !self.gate[n] {
-                        target = Some(n);
-                    }
-                });
+                // In the gateway: step through to the nearest ground inside. On a slanted wall the middle
+                // of a gate has no inside neighbour, so people walking cell by cell stuck there.
+                if let Some(q) = self.just_inside(c) {
+                    civ.pos = q;
+                }
+                continue;
             } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
                 target = self.downhill(c, &self.to_gate, false, step);
                 speed = 23.4;
@@ -2049,6 +2049,26 @@ impl Game {
             }
         }
         self.civs = civs;
+    }
+
+    /// The closest open spot inside the zone whose gate is cell `c`.
+    fn just_inside(&self, c: usize) -> Option<P> {
+        let (x, y) = ((c % self.gw) as isize, (c / self.gw) as isize);
+        let zone = self.wall_zone[c] + 1;
+        let mut best: Option<(isize, usize)> = None;
+        for dy in -4..=4 {
+            for dx in -4..=4 {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx as usize >= self.gw || ny as usize >= self.gh {
+                    continue;
+                }
+                let n = ny as usize * self.gw + nx as usize;
+                if self.inside[n] == zone && !self.gate[n] && self.walkable(n) && best.map_or(true, |b| dx * dx + dy * dy < b.0) {
+                    best = Some((dx * dx + dy * dy, n));
+                }
+            }
+        }
+        best.map(|b| self.center(b.1))
     }
 
     /// The next cell for a calm person under a corridor or hold order. Once in, they stay with it until
