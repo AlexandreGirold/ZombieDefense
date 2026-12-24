@@ -1,6 +1,8 @@
 # Zombie Defense: full brief
 
-> **Owner request (2026-12-24):** police on Pursue leave the safe zone and hunt. Officers, paratroopers and Seek & Destroy use gates both ways (zombies still have to break them), go first for zombies more than 50 m from any zone, and close to about 15 m. Police told to Guard again walk back inside.
+> **Owner request (2026-12-24):** foot soldiers hunt zombies however far away. Police and paratroopers now start on Pursue (Guard is the choice), militia always hunt, and every foot unit fires every 0.35 s instead of 0.5 s (our number; I found none published for the reference game). Hunters now go for the nearest zombie first and stop about 40 m short, because going past the besiegers made Paris much harder for the test bot.
+
+> **Owner request (2026-12-24):** police on Pursue leave the safe zone and hunt. Officers, paratroopers and Seek & Destroy use gates both ways (zombies still have to break them), close to about 40 m. Police told to Guard again walk back inside.
 
 > **Owner request (2026-12-24):** gates are big and easy to see, and each is upgraded on its own, only when the player presses Upgrade (click the gate, or the F tool). Upgrading a zone's walls leaves its gates as they are. Gate health by level 1-4 is the wall's: 1,200 / 3,600 / 7,200 / 14,400 a cell. Upgrades cost $50, $100, $200 (our numbers). The opening is still 9 m wide.
 

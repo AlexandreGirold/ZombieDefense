@@ -142,8 +142,6 @@ impl Item {
 
 /// Highest level of a card.
 pub const MAX_LEVEL: u8 = 9;
-/// Zombies this close to a safe zone are at its walls.
-const BESIEGING: f32 = 50.0;
 const RALLY_RADIUS: f32 = 200.0;
 pub const CLUSTER_RADIUS: f32 = 100.0;
 pub const CALL_RADIUS: f32 = 150.0;
@@ -589,14 +587,7 @@ impl Game {
         if self.tick % 20 == 13 && self.officers.iter().any(|o| self.hunts(o.station)) {
             let mut field = std::mem::take(&mut self.to_horde);
             field.resize(self.gw * self.gh, UNREACHED); // empty until first needed
-            let mut sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.officer_open(c)).collect();
-            // They go out after the ones away from the walls; only with none left do they turn on the besiegers.
-            let mut near = vec![UNREACHED; self.gw * self.gh];
-            let zones = (0..self.inside.len()).filter(|&c| self.inside[c] > 0 && self.walkable(c)).collect::<Vec<_>>();
-            self.flood(&mut near, zones.into_iter(), super::steps(BESIEGING), |g, _, b| g.officer_open(b));
-            if sources.iter().any(|&c| near[c] == UNREACHED) {
-                sources.retain(|&c| near[c] == UNREACHED);
-            }
+            let sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.officer_open(c)).collect();
             self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.officer_open(b));
             self.to_horde = field;
         }
@@ -615,8 +606,7 @@ impl Game {
     pub(super) fn hunts(&self, station: u16) -> bool {
         match station {
             0 => self.pursue,
-            MILITIA => false,
-            SEEK => true,
+            MILITIA | SEEK => true,
             n => self.specials[n as usize - 1].pursue,
         }
     }

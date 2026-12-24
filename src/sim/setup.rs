@@ -300,7 +300,7 @@ impl Game {
             used: [0; 19],
             equipped: loadout::default_slots(),
             sp_base: 0,
-            pursue: false,
+            pursue: true,
             to_horde: Vec::new(),
             to_home: Vec::new(),
             rallies: Vec::new(),

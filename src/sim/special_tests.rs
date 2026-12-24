@@ -158,12 +158,12 @@ fn militia_arms_a_third_when_its_zone_is_breached() {
 }
 
 #[test]
-fn police_can_be_told_to_pursue() {
+fn foot_soldiers_hunt_unless_told_to_guard() {
     let mut g = game(Ability::Police);
     enclose(&mut g);
+    assert!(g.hunts(0) && g.hunts(1) && g.hunts(loadout::MILITIA));
+    g.specials[0].pursue = false;
     assert!(!g.hunts(1));
-    g.specials[0].pursue = true;
-    assert!(g.hunts(1));
 }
 
 #[test]
@@ -230,29 +230,10 @@ fn pursuing_police_leave_by_the_gate_and_kill_far_from_the_zone() {
 }
 
 #[test]
-fn hunters_go_after_the_zombies_away_from_the_walls_first() {
-    let mut g = game(Ability::Police);
-    enclose(&mut g);
-    g.add_gate(p(120.0, 180.0)).unwrap();
-    g.specials[0].pursue = true;
-    g.civs = vec![civ(100.0, 100.0)];
-    g.start();
-    let (besieger, roamer) = (p(120.0, 195.0), p(120.0, 430.0));
-    g.spawn_zombie(besieger);
-    g.spawn_zombie(roamer);
-    g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
-    g.officers.push(Officer { pos: p(150.0, 150.0), cooldown: 1e9, dead: false, station: 1, medic_used: false });
-    for _ in 0..20 {
-        g.run_cards();
-        g.tick += 1;
-    }
-    assert!(g.to_horde[g.cell(roamer)] == 0 && g.to_horde[g.cell(besieger)] > 0);
-}
-
-#[test]
 fn police_send_officers_who_walk_to_the_attacked_wall() {
     let mut g = game(Ability::Police);
     enclose(&mut g);
+    g.specials[0].pursue = false;
     g.civs = vec![civ(500.0, 500.0)];
     run(&mut g, 4.1);
     assert_eq!(g.officers.len(), 2);

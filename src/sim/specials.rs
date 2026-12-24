@@ -18,7 +18,7 @@ impl Game {
             *n += 1;
             let radius = self.special_radius(ability, building);
             let active = ability == Ability::Explosive || ability.roof();
-            self.specials.push(Special { building, ability, pos: b.center, radius, active, destroyed: false, pursue: false, timer: 0.0 });
+            self.specials.push(Special { building, ability, pos: b.center, radius, active, destroyed: false, pursue: true, timer: 0.0 });
         }
     }
 
