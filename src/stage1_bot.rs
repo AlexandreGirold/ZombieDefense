@@ -1,5 +1,5 @@
 //! Single-player balance bot: `cargo test --release stage1 -- --ignored --nocapture`.
-//! Env: MAPS="kotka paris", STAGE, SEEDS, STYLES, BASE (people on stage 1), SP.
+//! Env: MAPS="kotka paris", STAGE, SEEDS, STYLES, BASE (people on stage 1), SP, CARDS=air|none.
 use super::*;
 const SEED_GAME: u64 = crate::SEED;
 use crate::map::{p, P};
@@ -105,8 +105,14 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
     for i in 0..g.units.len() { let at = g.units[i].pos; while g.upgrade(at).is_ok() {} }
     if let Some(n) = std::env::var("SP").ok().and_then(|v| v.parse().ok()) { g.sp = n; }
     let sp = g.sp;
-    let _ = g.buy(Card::Airstrike);
-    let _ = g.buy(Card::Vehicle(VKind::Helicopter));
+    // CARDS=air is a player with no wins yet (no helicopter); CARDS=none never opens the loadout.
+    let cards = std::env::var("CARDS").unwrap_or_default();
+    if cards != "none" {
+        let _ = g.buy(Card::Airstrike);
+    }
+    if cards.is_empty() {
+        let _ = g.buy(Card::Vehicle(VKind::Helicopter));
+    }
     g.start();
     if verbose {
         println!("  people {} cash {cash0} left {} sp {sp} zone half {half} inside {inside} units {} hordes {} zombies {} land {:.0} specials {:?}", g.initial_civs, g.cash, g.units.len(), g.outbreaks.len(), g.zombies.len(), g.walkable_land, g.specials.iter().map(|s| s.ability).collect::<Vec<_>>());
