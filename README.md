@@ -23,6 +23,8 @@ This runs `cargo run --release` from the project folder. Extra arguments are pas
 
 Note: the `--map` option is not parsed by the game yet.
 
+Pictures and drawing cost of the vehicle models (`src/models.rs`): `./run.sh --models DIR`
+
 ## Test
 
     cargo test --release

@@ -1,14 +1,14 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{stage_badge, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
 use crate::{Action, App, Sel, Tool};
 use macroquad::prelude::*;
 
-const INK: Color = Color::new(0.85, 0.86, 0.90, 1.0);
-const DIM: Color = Color::new(0.52, 0.54, 0.62, 1.0);
+pub(crate) const INK: Color = Color::new(0.85, 0.86, 0.90, 1.0);
+pub(crate) const DIM: Color = Color::new(0.52, 0.54, 0.62, 1.0);
 const PANEL: Color = Color::new(0.07, 0.07, 0.10, 0.94);
 
 pub struct Button {
@@ -20,7 +20,7 @@ pub struct Button {
     pub active: bool,
 }
 
-fn button(x: f32, y: f32, w: f32, h: f32, label: impl Into<String>, note: impl Into<String>, action: Action, active: bool) -> Button {
+pub(crate) fn button(x: f32, y: f32, w: f32, h: f32, label: impl Into<String>, note: impl Into<String>, action: Action, active: bool) -> Button {
     Button { rect: Rect::new(x, y, w, h), label: label.into(), note: note.into(), action, active }
 }
 
@@ -28,11 +28,11 @@ fn button(x: f32, y: f32, w: f32, h: f32, label: impl Into<String>, note: impl I
 const COLUMNS: [(&str, f32); 3] = [("DEPLOY", 12.0), ("CIVILIANS", 396.0), ("BUILD", 580.0)];
 const COLUMN_W: f32 = 176.0;
 
-enum Value<'a> {
+pub(crate) enum Value<'a> {
     Real(&'a mut f32),
     Whole(&'a mut u32),
 }
-type Knob = (&'static str, f32, f32, f32, fn(&mut Tuning) -> Value<'_>);
+pub(crate) type Knob = (&'static str, f32, f32, f32, fn(&mut Tuning) -> Value<'_>);
 
 /// Every `Tuning` field: label, step, min, max.
 const KNOBS: &[Knob] = &[
@@ -87,8 +87,14 @@ const KNOBS: &[Knob] = &[
     ("Outside-zone gun delay (s)", 1.0, 0.0, 60.0, |t| Value::Real(&mut t.outside_delay)),
 ];
 
+/// Page 0 is the game, page 1 the vehicles and troops.
+fn knobs() -> [(usize, &'static [Knob]); 2] {
+    [(0, KNOBS), (KNOBS.len(), crate::tuning_vehicles::KNOBS)]
+}
+
 pub fn turn(t: &mut Tuning, knob: usize, dir: i32) {
-    let (_, step, min, max, get) = KNOBS[knob];
+    let [(_, a), (n, b)] = knobs();
+    let (_, step, min, max, get) = if knob < n { a[knob] } else { b[knob - n] };
     match get(t) {
         // Rounded so repeated 0.1 steps reach a clean 0.
         Value::Real(v) => *v = (((*v + step * dir as f32) * 100.0).round() / 100.0).clamp(min, max),
@@ -96,54 +102,56 @@ pub fn turn(t: &mut Tuning, knob: usize, dir: i32) {
     }
 }
 
-/// The knobs sit in two columns of this many rows.
-fn knob_rows() -> usize {
-    KNOBS.len().div_ceil(2)
-}
-
-/// Top left of knob `i`'s column and its row.
-fn knob_at(i: usize) -> (f32, usize) {
-    (panel_rect().x + (i / knob_rows()) as f32 * 520.0, i % knob_rows())
+fn rows(page: bool) -> usize {
+    knobs()[page as usize].1.len().div_ceil(2)
 }
 
 /// Rows close up on small screens so the bottom buttons stay in view.
-fn row_height() -> f32 {
-    ((screen_height() - 110.0) / knob_rows() as f32).clamp(16.0, 27.0)
+fn row_height(page: bool) -> f32 {
+    ((screen_height() - 110.0) / rows(page) as f32).clamp(16.0, 27.0)
 }
 
-fn panel_rect() -> Rect {
-    let h = knob_rows() as f32 * row_height() + 110.0;
-    Rect::new((screen_width() - 1040.0) * 0.5, ((screen_height() - h) * 0.5).max(0.0), 1040.0, h)
+fn panel_rect(page: bool) -> Rect {
+    let (w, h) = (1040.0, rows(page) as f32 * row_height(page) + 110.0);
+    Rect::new((screen_width() - w) * 0.5, ((screen_height() - h) * 0.5).max(0.0), w, h)
 }
 
-fn panel_buttons() -> Vec<Button> {
-    let r = panel_rect();
+/// Where knob `i` of the page sits: column left edge and row top.
+fn slot(page: bool, i: usize) -> (f32, f32) {
+    let r = panel_rect(page);
+    (r.x + 520.0 * (i / rows(page)) as f32, r.y + 56.0 + (i % rows(page)) as f32 * row_height(page))
+}
+
+fn panel_buttons(page: bool) -> Vec<Button> {
+    let r = panel_rect(page);
+    let (first, list) = knobs()[page as usize];
     let mut out = Vec::new();
-    for i in 0..KNOBS.len() {
-        let (x, row) = knob_at(i);
-        let y = r.y + 56.0 + row as f32 * row_height();
-        out.push(button(x + 372.0, y, 32.0, row_height() - 3.0, " -", "", Action::Turn(i, -1), false));
-        out.push(button(x + 472.0, y, 32.0, row_height() - 3.0, " +", "", Action::Turn(i, 1), false));
+    for i in 0..list.len() {
+        let (x, y) = slot(page, i);
+        out.push(button(x + 372.0, y, 32.0, row_height(page) - 3.0, " -", "", Action::Turn(first + i, -1), false));
+        out.push(button(x + 472.0, y, 32.0, row_height(page) - 3.0, " +", "", Action::Turn(first + i, 1), false));
     }
     let y = r.y + r.h - 44.0;
-    out.push(button(r.x + 16.0, y, 236.0, 32.0, "Reset to defaults", "", Action::ResetTuning, false));
-    out.push(button(r.x + 268.0, y, 236.0, 32.0, "[P] Close", "", Action::Panel, true));
+    out.push(button(r.x + 16.0, y, 156.0, 32.0, "Reset to defaults", "", Action::ResetTuning, false));
+    out.push(button(r.x + 182.0, y, 156.0, 32.0, if page { "Game rules" } else { "Vehicles" }, "", Action::Page, false));
+    out.push(button(r.x + 348.0, y, 156.0, 32.0, "[P] Close", "", Action::Panel, true));
     out
 }
 
 fn control_panel(app: &App) {
-    let r = panel_rect();
+    let page = app.vehicle_page;
+    let r = panel_rect(page);
     draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.45));
     panel(r);
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, DIM);
     text("CONTROL PANEL - game is paused", r.x + 16.0, r.y + 32.0, 24.0, INK);
     let mut t = app.game.tune.clone();
-    for (i, (label, _, _, _, get)) in KNOBS.iter().enumerate() {
-        let (x, row) = knob_at(i);
-        let y = r.y + 74.0 + row as f32 * row_height();
+    for (i, (label, _, _, _, get)) in knobs()[page as usize].1.iter().enumerate() {
+        let (x, top) = slot(page, i);
+        let y = top + 18.0;
         text(label, x + 16.0, y, 18.0, INK);
         let value = match get(&mut t) {
-            Value::Real(v) => format!("{}", *v),
+            Value::Real(v) => format!("{}", (*v * 100.0).round() / 100.0),
             Value::Whole(v) => v.to_string(),
         };
         centered(&value, x + 438.0, y, 18.0, GOLD);
@@ -282,7 +290,10 @@ fn selection(app: &App) {
 
 pub fn buttons(app: &App) -> Vec<Button> {
     if app.panel.is_some() {
-        return panel_buttons();
+        return panel_buttons(app.vehicle_page);
+    }
+    if app.loadout {
+        return crate::loadout_ui::buttons(app);
     }
     let g = &app.game;
     let (w, h) = (screen_width(), screen_height());
@@ -317,6 +328,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                     ("[5] Turret", cost(Kind::Turret), Tool::Place(Kind::Turret)),
                     ("[6] Mine Field", cost(Kind::Mine), Tool::Place(Kind::Mine)),
                     ("[7] C4", cost(Kind::C4), Tool::Place(Kind::C4)),
+                    ("[N] Battleship", format!("${}+", g.tune.vehicles[7].cost), Tool::Ship),
                 ],
                 vec![("[Q] Corridor", "$/len".into(), Tool::Corridor), ("[E] Hold", "$/rad".into(), Tool::Hold)],
                 vec![("[B] Safe Zone", "$100+".into(), Tool::Zone), ("[Z] Wall", "$25+".into(), Tool::Wall), ("[G] Gate", gate, Tool::Gate), ("[F] Upgrade", String::new(), Tool::Upgrade), ("[X] Refund", String::new(), Tool::Refund)],
@@ -332,20 +344,26 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(w - 372.0, h - BOTTOM + 24.0, 128.0, 22.0, "[C] Classes", "", Action::Classes, app.classes));
             out.push(button(w - 372.0, h - BOTTOM + 47.0, 128.0, 22.0, "[P] Control", "", Action::Panel, false));
             let x = w - 232.0;
-            out.push(button(x, h - BOTTOM + 24.0, 220.0, 38.0, "[Spc] READY", "", Action::Ready, true));
-            out.push(button(x, h - BOTTOM + 66.0, 220.0, 22.0, "REFUND ALL", "", Action::RefundAll, false));
+            out.push(button(x, h - BOTTOM + 18.0, 220.0, 28.0, "[Spc] READY", "", Action::Ready, true));
+            out.push(button(x, h - BOTTOM + 48.0, 220.0, 28.0, "[Tab] LOADOUT", format!("{} SP", g.sp), Action::Loadout, false));
+            out.push(button(x, h - BOTTOM + 79.0, 220.0, 19.0, "REFUND ALL", "", Action::RefundAll, false));
             if !app.custom_map {
-                out.push(button(x, h - BOTTOM + 92.0, 220.0, 22.0, "[M] Map", g.map.name.clone(), Action::SwitchMap, false));
+                out.push(button(x, h - BOTTOM + 100.0, 220.0, 19.0, "[M] Map", g.map.name.clone(), Action::SwitchMap, false));
             }
         }
         Phase::Battle => {
-            for (i, (key, name, c)) in [("8", "Paratroopers", Card::Paratroopers), ("9", "Airstrike", Card::Airstrike), ("0", "Cruise", Card::Cruise)].into_iter().enumerate() {
+            // Bought cards, bottom left, in rows of six going up.
+            for (i, c) in g.owned().into_iter().enumerate() {
                 let (a, on) = tool(Tool::Card(c));
-                let cost = if c == Card::Cruise && g.cruise_uses > 0 { format!("x{}", g.cruise_uses) } else { format!("{}SP", c.cost()) };
-                out.push(button(12.0 + i as f32 * 178.0, h - 60.0, 170.0, 48.0, format!("[{key}] {name}"), cost, a, on));
+                let key = if i < 10 { format!("[{}] ", (i + 1) % 10) } else { String::new() };
+                let (x, y) = (12.0 + (i % 6) as f32 * 188.0, h - 48.0 - (i / 6) as f32 * 38.0);
+                out.push(button(x, y, 182.0, 34.0, format!("{key}{}", c.name()), match c {
+                    Card::Vehicle(k) if g.rearming(k).is_some() => format!("REARM {:.0}s", g.rearming(k).unwrap().ceil()),
+                    _ => format!("x{}", g.uses_left(c)),
+                }, a, on));
             }
             if g.units.iter().any(|u| matches!(u.kind, Kind::C4 | Kind::Napalm) && !u.dead) {
-                out.push(button(12.0, h - 100.0, 170.0, 34.0, "[K] Detonate", "", Action::Detonate, false));
+                out.push(button(12.0, h - 86.0 - (g.owned().len().saturating_sub(1) / 6) as f32 * 38.0, 170.0, 34.0, "[K] Detonate", "", Action::Detonate, false));
             }
             let x = w - 132.0;
             out.push(button(x, h - 218.0, 120.0, 26.0, "[C] Classes", "", Action::Classes, app.classes));
@@ -392,7 +410,7 @@ pub fn covers(app: &App, s: Vec2) -> bool {
         || buttons(app).iter().any(|b| b.rect.contains(s))
 }
 
-fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
+pub(crate) fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
     draw_text(s, x, y, size, color);
 }
 
@@ -404,7 +422,7 @@ fn centered(s: &str, x: f32, y: f32, size: f32, color: Color) {
     text(s, x - width(s, size) * 0.5, y, size, color);
 }
 
-fn panel(r: Rect) {
+pub(crate) fn panel(r: Rect) {
     draw_rectangle(r.x, r.y, r.w, r.h, PANEL);
 }
 
@@ -545,18 +563,32 @@ fn ghost(app: &App) {
             }
         }
         Tool::Refund => tips.push(("Click to refund".into(), INK)),
+        Tool::Ship => {
+            let q = g.quote_ship(at).map(|q| q.0);
+            view::circle(cam, at, 75.0, 2.0, if q.is_ok() { SKYBLUE } else { RED });
+            tips.push(("Battleship".into(), INK));
+            tips.push(price(q.and_then(|c| if c > g.cash { Err("Not enough cash") } else { Ok(c) })));
+        }
         Tool::Card(card) => {
-            tips.push((format!("{card:?}"), INK));
+            tips.push((card.name().to_string(), INK));
+            let radius = card.row().map_or(0.0, |r| g.tune.weapons[r].radius);
             match card {
                 Card::Paratroopers => view::circle(cam, at, 12.0, 2.0, SKYBLUE),
-                Card::Cruise => view::danger(cam, at, 28.0),
+                Card::Cruise => view::danger(cam, at, radius),
+                Card::Cluster | Card::FireBomb => view::danger(cam, at, CLUSTER_RADIUS),
+                Card::Gas => view::circle(cam, at, radius, 2.0, GREEN),
+                Card::Nuke => view::danger(cam, at, radius),
+                Card::Cure => view::circle(cam, at, radius, 2.0, WHITE),
+                Card::Rally => view::circle(cam, at, 200.0, 2.0, GOLD),
+                Card::CallToArms => view::circle(cam, at, CALL_RADIUS, 2.0, SKYBLUE),
+                Card::Vehicle(_) => view::circle(cam, at, 10.0, 2.0, GOLD),
                 Card::Airstrike => {
                     let from = app.drag.unwrap_or(at);
                     let len = from.dist(at);
                     let (ux, uy) = if len > 5.0 { ((at.x - from.x) / len, (at.y - from.y) / len) } else { (1.0, 0.0) };
                     for i in 0..6 {
                         let d = i as f32 * 35.0;
-                        view::danger(cam, p(from.x + ux * d, from.y + uy * d), 70.0);
+                        view::danger(cam, p(from.x + ux * d, from.y + uy * d), radius);
                     }
                     tips.push(("drag to set direction".into(), DIM));
                 }
@@ -709,15 +741,19 @@ pub fn draw(app: &App) {
         centered(&format!("{} civilians left, {} zombies killed, {}:{:02}", g.civs.len(), g.kills, g.time as u32 / 60, g.time as u32 % 60), x, h * 0.5 - 5.0, 20.0, DIM);
     }
 
+    if app.loadout {
+        crate::loadout_ui::screen(app);
+    } else if g.phase == Phase::Planning {
+        crate::loadout_ui::draw_hint(app);
+    }
     if app.panel.is_none() {
         for b in buttons(app) {
             draw_button(app, &b);
         }
     }
-
     if app.panel.is_some() {
         control_panel(app);
-        for b in panel_buttons() {
+        for b in panel_buttons(app.vehicle_page) {
             draw_button(app, &b);
         }
     }

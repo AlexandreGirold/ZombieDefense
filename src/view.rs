@@ -1086,12 +1086,14 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         let col = match h.effect {
             Cloud::Fire(..) => Color::new(1.0, 0.45, 0.05, 0.3),
             Cloud::Gas(_) => Color::new(0.55, 0.9, 0.3, 0.2),
+            Cloud::Cure(_) => Color::new(0.85, 0.85, 0.8, 0.35),
             Cloud::Damage => continue,
         };
         disc(cam, h.at, h.radius, col);
     }
     for b in &g.blasts {
-        let Some(from) = g.shell_origin(b).filter(|_| b.delay > 0.0) else {
+        let flight = b.from.or_else(|| g.shell_origin(b).map(|o| (o, o.dist(b.at) / g.tune.mortar_shell_speed.max(1.0))));
+        let Some((from, total)) = flight.filter(|_| b.delay > 0.0) else {
             danger(cam, b.at, b.radius);
             continue;
         };
@@ -1099,9 +1101,8 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         circle(cam, b.at, b.radius, 1.0, Color::new(1.0, 0.35, 0.3, 0.45));
         disc(cam, b.at, b.radius, Color::new(1.0, 0.2, 0.15, 0.07));
         let dist = from.dist(b.at);
-        let flight = (dist / g.tune.mortar_shell_speed).max(0.01);
         let at = |t: f32| cam.to_screen(p(from.x + (b.at.x - from.x) * t, from.y + (b.at.y - from.y) * t)) - vec2(0.0, 4.0 * t * (1.0 - t) * (dist * 0.15).min(45.0) * cam.zoom);
-        let t = (1.0 - b.delay / flight).clamp(0.0, 1.0);
+        let t = (1.0 - b.delay / total.max(0.01)).clamp(0.0, 1.0);
         let (head, tail) = (at(t), at((t - 0.05).max(0.0)));
         draw_line(tail.x, tail.y, head.x, head.y, 2.0, Color::new(1.0, 0.8, 0.5, 0.7));
         draw_circle(head.x, head.y, (1.2 * cam.zoom).clamp(2.5, 7.0), WHITE);

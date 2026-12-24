@@ -1,9 +1,15 @@
+mod loadout_ui;
 mod map;
+#[cfg(not(target_arch = "wasm32"))]
+mod model_shots;
+mod models;
 #[cfg(not(target_arch = "wasm32"))]
 mod shots;
 mod sim;
 mod tuning;
+mod tuning_vehicles;
 mod ui;
+mod vehicle_view;
 mod view;
 
 use macroquad::prelude::*;
@@ -30,6 +36,8 @@ pub enum Tool {
     Upgrade,
     Refund,
     Card(Card),
+    /// Moor a battleship (planning).
+    Ship,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -51,6 +59,11 @@ pub enum Action {
     NextStage,
     /// Choose the selected special building's ability.
     Ability(Ability),
+    Loadout,
+    Buy(Card),
+    Sell(Card),
+    /// Control panel: the other page.
+    Page,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,6 +106,14 @@ pub struct App {
     pub classes: bool,
     /// The control panel is open; holds whether the battle was already paused.
     pub panel: Option<bool>,
+    /// The loadout screen is open.
+    pub loadout: bool,
+    pub hint_closed: bool,
+    /// The control panel shows vehicle numbers.
+    pub vehicle_page: bool,
+    /// Vehicle taking orders.
+    pub vehicle: Option<usize>,
+    fleet: models::Fleet,
 }
 
 fn down_count(g: &Game) -> usize {
@@ -156,6 +177,11 @@ impl App {
             custom_map,
             classes: false,
             panel: None,
+            loadout: false,
+            hint_closed: false,
+            vehicle_page: false,
+            vehicle: None,
+            fleet: models::Fleet::new(),
         }
     }
 
@@ -168,12 +194,16 @@ impl App {
     fn pick(&mut self, tool: Tool) {
         let planning = self.game.phase == Phase::Planning;
         let ok = match tool {
-            Tool::Card(_) => self.game.phase == Phase::Battle,
+            Tool::Card(c) => self.game.phase == Phase::Battle && self.game.uses_left(c) > 0,
             Tool::None => true,
             _ => planning,
         };
         if !ok {
-            return self.say(Err(if planning { "Cards are used during battle" } else { "Only during planning" }));
+            return self.say(Err(match tool {
+                Tool::Card(_) if planning => "Cards are used during battle",
+                Tool::Card(_) => "None left",
+                _ => "Only during planning",
+            }));
         }
         self.tool = tool;
         self.points.clear();
@@ -184,6 +214,20 @@ impl App {
     pub fn act(&mut self, a: Action) {
         match a {
             Action::Pick(t) => self.pick(t),
+            Action::Loadout => {
+                if self.game.phase == Phase::Planning {
+                    self.loadout = !self.loadout;
+                }
+            }
+            Action::Buy(c) => {
+                let r = self.game.buy(c);
+                self.say(r);
+            }
+            Action::Sell(c) => {
+                let r = self.game.sell(c);
+                self.say(r);
+            }
+            Action::Page => self.vehicle_page = !self.vehicle_page,
             Action::Ready => {
                 if self.game.phase != Phase::Planning {
                 } else if !self.points.is_empty() {
@@ -285,6 +329,8 @@ impl App {
         self.selected = None;
         self.paused = false;
         self.panel = None;
+        self.loadout = false;
+        self.vehicle = None;
         self.sync();
         if new_stage {
             self.bridge_lines = view::bridge_lines(&self.game);
@@ -362,11 +408,22 @@ impl App {
     fn press(&mut self) {
         let at = self.cam.to_world(self.mouse);
         match self.tool {
+            // A vehicle wins the click; else whatever else is there; else the selected vehicle goes there.
             Tool::None => {
-                self.selected = ui::pick_at(self, self.mouse);
+                let hit = self.game.vehicle_at(at, (12.0f32).max(24.0 / self.cam.zoom));
+                self.selected = if hit.is_some() { None } else { ui::pick_at(self, self.mouse) };
                 if let (Some(Sel::Unit(i)), Phase::Planning) = (self.selected, self.game.phase) {
                     self.aiming = Some((i, self.mouse));
                 }
+                match (hit, self.vehicle) {
+                    (Some(i), _) => self.vehicle = Some(i),
+                    (None, Some(i)) if self.selected.is_none() => self.game.order_vehicle(i, at),
+                    _ => self.vehicle = None,
+                }
+            }
+            Tool::Ship => {
+                let r = self.game.place_ship(at);
+                self.say(r);
             }
             Tool::Place(k) => {
                 let r = self.game.place(k, at);
@@ -409,8 +466,7 @@ impl App {
 
     fn card(&mut self, card: Card, at: P, to: P) {
         let r = self.game.use_card(card, at, to);
-        let again = card == Card::Cruise && self.game.cruise_uses > 0;
-        if r.is_ok() && !again {
+        if r.is_ok() && self.game.uses_left(card) == 0 {
             self.tool = Tool::None;
         }
         self.say(r);
@@ -487,6 +543,20 @@ impl App {
         }
 
         use KeyCode as K;
+        if is_key_pressed(K::Tab) && self.panel.is_none() {
+            self.act(Action::Loadout);
+        }
+        if self.loadout {
+            if is_key_pressed(K::Escape) {
+                self.loadout = false;
+            }
+            if is_mouse_button_pressed(MouseButton::Left) {
+                if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+                    self.act(b.action);
+                }
+            }
+            return;
+        }
         if is_key_pressed(K::P) || self.panel.is_some() && is_key_pressed(K::Escape) {
             self.act(Action::Panel);
         }
@@ -521,12 +591,26 @@ impl App {
             (K::E, Tool::Hold),
             (K::F, Tool::Upgrade),
             (K::X, Tool::Refund),
-            (K::Key8, Tool::Card(Card::Paratroopers)),
-            (K::Key9, Tool::Card(Card::Airstrike)),
-            (K::Key0, Tool::Card(Card::Cruise)),
+            (K::N, Tool::Ship),
         ];
+        let battle = self.game.phase == Phase::Battle;
+        let digits = [K::Key1, K::Key2, K::Key3, K::Key4, K::Key5, K::Key6, K::Key7, K::Key8, K::Key9, K::Key0];
+        if battle {
+            for (k, c) in digits.into_iter().zip(self.game.owned()) {
+                if is_key_pressed(k) {
+                    self.pick(Tool::Card(c));
+                }
+            }
+        }
+        if shift && is_key_pressed(K::Q) {
+            self.game.cycle_stance(self.vehicle);
+            if self.vehicle.is_none() {
+                self.game.pursue = !self.game.pursue;
+                self.message = Some((if self.game.pursue { "Paratroopers: PURSUE" } else { "Paratroopers: GUARD" }, get_time()));
+            }
+        }
         for (k, t) in keys {
-            if is_key_pressed(k) {
+            if is_key_pressed(k) && !(shift && k == K::Q) && !(battle && digits.contains(&k)) {
                 self.pick(t);
             }
         }
@@ -554,6 +638,8 @@ impl App {
             self.act(Action::SwitchMap);
         }
         if is_key_pressed(K::Escape) {
+            self.selected = None;
+            self.vehicle = None;
             self.pick(Tool::None);
         }
         if is_key_pressed(K::Backspace) {
@@ -568,7 +654,9 @@ impl App {
         }
 
         if is_mouse_button_pressed(MouseButton::Left) {
-            if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+            if loadout_ui::hint(self).is_some_and(|h| h.1.contains(self.mouse)) {
+                self.hint_closed = true;
+            } else if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
                 self.act(b.action);
             } else if !ui::covers(self, self.mouse) {
                 self.press();
@@ -618,6 +706,8 @@ impl App {
         if self.classes {
             view::classes(&self.cam, &self.game);
         }
+        let time = self.game.time + if self.game.phase == Phase::Planning { get_time() as f32 } else { 0.0 };
+        vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.vehicle, time);
         ui::draw(self);
     }
 }
@@ -636,17 +726,18 @@ fn load_map(arg: &str) -> Result<(Map, bool), String> {
     Map::parse(&text).map(|m| (m, custom)).map_err(|e| format!("cannot load map '{arg}': {e}"))
 }
 
-fn parse_args() -> Result<((Map, bool), Option<String>), String> {
+fn parse_args() -> Result<((Map, bool), Option<String>, Option<String>), String> {
     let mut args = std::env::args().skip(1);
-    let (mut map, mut shots) = ("paris".to_string(), None);
+    let (mut map, mut shots, mut models) = ("paris".to_string(), None, None);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--map" => map = args.next().ok_or("--map needs a name or a path")?,
             "--shots" => shots = Some(args.next().ok_or("--shots needs a directory")?),
-            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|FILE, --shots DIR)")),
+            "--models" => models = Some(args.next().ok_or("--models needs a directory")?),
+            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|FILE, --shots DIR, --models DIR)")),
         }
     }
-    Ok((load_map(&map)?, shots))
+    Ok((load_map(&map)?, shots, models))
 }
 
 fn fail() {
@@ -655,7 +746,7 @@ fn fail() {
 }
 
 fn main() {
-    let ((map, custom), shots) = match parse_args() {
+    let ((map, custom), shots, models) = match parse_args() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("zombiedefense: {e}");
@@ -663,7 +754,7 @@ fn main() {
         }
     };
     let mut window = macroquad::miniquad::conf::Conf { window_title: "Last Block".into(), window_width: 1600, window_height: 900, ..Default::default() };
-    if shots.is_some() {
+    if shots.is_some() || models.is_some() {
         window.platform.swap_interval = Some(0);
     }
     // Bigger batches: thousands of dots in a handful of draw calls.
@@ -678,8 +769,16 @@ fn main() {
             }
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = models {
+            if let Err(e) = model_shots::run(&mut app, &dir).await {
+                eprintln!("zombiedefense: {e}");
+                fail();
+            }
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
-        let _ = shots;
+        let _ = (shots, models);
         loop {
             let dt = get_frame_time().min(0.1);
             app.input(dt);
