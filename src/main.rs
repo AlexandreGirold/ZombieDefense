@@ -2,6 +2,7 @@ mod map;
 #[cfg(not(target_arch = "wasm32"))]
 mod shots;
 mod sim;
+mod tuning;
 mod ui;
 mod view;
 
