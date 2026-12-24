@@ -13,6 +13,9 @@ use crate::{Action, App, Tool};
 use macroquad::prelude::*;
 use std::collections::VecDeque;
 
+/// Whether this build offers two players at all.
+pub const ON: bool = cfg!(feature = "coop");
+
 /// Longest planning log accepted from the other side.
 const PLAN_LINES: usize = 20_000;
 
@@ -39,6 +42,8 @@ pub enum Cmd {
     Swap(usize, usize, usize),
     Buy(usize),
     Sell(usize),
+    LevelGate(usize),
+    SellGate(usize),
     Aim(usize, f32),
     Card(usize, P, P),
     Vehicle(usize, P),
@@ -94,6 +99,8 @@ impl Cmd {
             Cmd::Swap(r, a, b) => format!("swap {r} {a} {b}"),
             Cmd::Buy(c) => format!("buy {c}"),
             Cmd::Sell(c) => format!("sell {c}"),
+            Cmd::LevelGate(i) => format!("levelgate {i}"),
+            Cmd::SellGate(i) => format!("sellgate {i}"),
             Cmd::Aim(i, a) => format!("aim {i} {a}"),
             Cmd::Card(c, a, b) => format!("card {c} {} {}", xy(*a), xy(*b)),
             Cmd::Vehicle(i, q) => format!("vehicle {i} {}", xy(*q)),
@@ -128,6 +135,8 @@ impl Cmd {
             "place" => Cmd::Place(*KINDS.get(w.n()?)?, w.p()?),
             "paint" => Cmd::PaintPlace(*KINDS.get(w.n()?)?, w.p()?),
             "up" => Cmd::Upgrade(w.p()?),
+            "levelgate" => Cmd::LevelGate(w.n()?),
+            "sellgate" => Cmd::SellGate(w.n()?),
             "refund" => Cmd::Refund(w.p()?),
             "unpaint" => Cmd::PaintRefund(w.p()?),
             "refundall" => Cmd::RefundAll,
@@ -162,6 +171,9 @@ impl Cmd {
             Cmd::Upgrade(q) => g.upgrade(q),
             Cmd::Refund(q) => g.refund(q),
             Cmd::PaintRefund(q) => g.paint_refund(q),
+            Cmd::LevelGate(i) if i < g.gates.len() => g.upgrade_gate(i),
+            Cmd::SellGate(i) if i < g.gates.len() => g.sell_gate(i),
+            Cmd::LevelGate(_) | Cmd::SellGate(_) => Ok(()),
             Cmd::RefundAll => {
                 g.refund_all();
                 Ok(())
@@ -325,7 +337,7 @@ fn fingerprint(g: &Game) -> u64 {
     h
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "coop"))]
 mod link {
     #[link(wasm_import_module = "env")]
     extern "C" {
@@ -351,7 +363,7 @@ mod link {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", feature = "coop")))]
 mod link {
     pub fn open() -> bool {
         false

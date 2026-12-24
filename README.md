@@ -29,10 +29,10 @@ Pictures and drawing cost of the vehicle models (`src/models.rs`): `./run.sh --m
 
 One player defends, the other runs the zombies, each on their own computer on the same network.
 
-    ./build-web.sh
-    python3 tools/host.py          # or: python3 tools/host.py path/to/last-block.html
+    ./build-web.sh --features coop
+    python3 web/dist-coop/last-block-two-players.py
 
-Open the address it prints on the host computer, give the second address (with its code) to the other player, and both press TWO PLAYERS. This needs the host program: the published browser page cannot connect two computers. Rules and numbers: `docs/TWO_PLAYER.md`.
+That one file holds the host program and the game, so it can be copied anywhere. It opens the game on the host computer and prints a second address for the other player; both press TWO PLAYERS. The normal build (without `--features coop`) has no two-player menu or network code. Rules and numbers: `docs/TWO_PLAYER.md`.
 
 ## Test
 

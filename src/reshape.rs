@@ -69,7 +69,7 @@ impl Game {
 
     /// Heavy ordnance wears buildings down; our own guns spare the roofs we hold.
     pub(super) fn damage_buildings(&mut self, b: &Blast) {
-        let held: std::collections::HashSet<usize> = if b.unit.is_some() { self.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect() } else { Default::default() };
+        let held: std::collections::HashSet<usize> = if b.unit.is_some() && !self.ultra() { self.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect() } else { Default::default() };
         let mut down = Vec::new();
         for (i, house) in self.map.buildings.iter().enumerate() {
             if self.fallen(i) || held.contains(&i) || house.center.dist(b.at) > b.radius && !point_in(&house.poly, b.at) {
@@ -100,7 +100,17 @@ impl Game {
     }
 
     fn dust(&mut self, at: P, radius: f32) {
-        self.hazards.push(Hazard { at, radius, left: DUST.1, effect: Effect::Gas(DUST.1) });
+        self.hazards.push(Hazard { wild: false, at, radius, left: DUST.1, effect: Effect::Gas(DUST.1) });
+    }
+
+    /// `damage` to one building; true if it came down.
+    pub(super) fn wear(&mut self, i: usize, damage: f32) -> bool {
+        self.building_dmg[i] += damage;
+        let down = self.building_dmg[i] >= self.building_hp(i);
+        if down {
+            self.fell(i);
+        }
+        down
     }
 
     /// The footprint turns to rubble; whatever stood on the roof is gone. Streets are as before.
@@ -196,6 +206,9 @@ impl Game {
     /// costs exactly nothing. A gate that no longer fits its wall is refunded.
     pub fn move_corner(&mut self, z: usize, i: usize, to: P) -> Result<(), &'static str> {
         self.planning()?;
+        if z < self.locked.zones {
+            return Err(LOCKED);
+        }
         let zone = self.zones.get(z).filter(|zone| i < zone.poly.len()).ok_or("No corner there")?;
         let to = self.into_stage(to);
         let (n, closed, from) = (zone.poly.len(), zone.closed, zone.poly[i]);
@@ -210,7 +223,7 @@ impl Game {
             }
             g
         };
-        let moved: Vec<P> = self.gates.iter().map(|&g| ride(g)).collect();
+        let moved: Vec<Gate> = self.gates.iter().map(|&g| Gate { at: ride(g.at), ..g }).collect();
         let (zones, gates, cash) = (self.zones.clone(), self.gates.clone(), self.cash);
         let (slots, coverage) = (self.slots, self.coverage());
         let before = self.wall_prices();
@@ -227,19 +240,22 @@ impl Game {
         self.gates.clear();
         self.rebuild_walls();
         for g in moved {
-            match self.gate_spot(g) {
+            match self.gate_spot(g.at) {
                 Ok(c) => {
-                    self.gates.push(self.center(c));
+                    self.gates.push(Gate { at: self.center(c), ..g });
                     for c in self.gate_cells(self.center(c)) {
                         self.gate[c] = true;
                     }
                 }
-                Err(_) => self.cash += GATE_COST,
+                Err(_) => self.cash += g.paid,
             }
         }
         self.rebuild_walls();
         let open: f32 = self.zones.iter().filter(|z| !z.closed).map(|z| self.quote_wall(&z.poly, false).2).sum();
-        let why = if closed && sides_cross(&self.zones[z].poly) {
+        let locked = self.locked.gates.min(gates.len());
+        let why = if self.gates.len() < locked || self.gates[..locked].iter().zip(&gates).any(|(a, b)| a.at.dist(b.at) > 0.1) {
+            Some("That would move a locked gate")
+        } else if closed && sides_cross(&self.zones[z].poly) {
             Some("The sides cross")
         } else if closed && area(&self.zones[z].poly) < 50.0 {
             Some("Zone too small")

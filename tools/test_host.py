@@ -5,7 +5,7 @@ import pathlib, sys, threading, urllib.error, urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import host
 
-server = host.make_server(pathlib.Path(__file__), "123456", 0, "127.0.0.1")
+server = host.make_server(b"page", "123456", 0, "127.0.0.1")
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_port}"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

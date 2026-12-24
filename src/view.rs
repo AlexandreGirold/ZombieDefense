@@ -548,6 +548,78 @@ fn dot(cam: &Cam, q: P, metres: f32, min_px: f32, color: Color) {
     }
 }
 
+/// Half the width a gate is drawn, in metres: wider than its opening, and never tiny on screen.
+pub fn gate_half(cam: &Cam) -> f32 {
+    7.0f32.max(21.0 / cam.zoom)
+}
+
+/// Two posts and a pair of doors. Higher levels are iron-bound, then steel, then dark steel and gold.
+fn gate(cam: &Cam, g: &Game, i: usize) {
+    let at = g.gates[i].at;
+    if !cam.sees(cam.to_screen(at), 4.0 * gate_half(cam) * cam.zoom) {
+        return;
+    }
+    let (level, open) = (g.gates[i].level, g.gate_hp(i).0 <= 0.0);
+    let (dir, half) = (g.gate_dir(at), gate_half(cam));
+    let along = |k: f32| p(at.x + dir.x * k * half, at.y + dir.y * k * half);
+    let tall = (8.0 * cam.zoom).max(11.0);
+    // A box standing on the line `a` to `b`: its four sides, then its top. Returns the top corners.
+    let block = |a: P, b: P, thick: f32, height: f32, color: Color| {
+        let d = vec2(-dir.y, dir.x) * (thick * cam.zoom).max(thick * 2.0) * 0.5;
+        let (a, b) = (cam.to_screen(a), cam.to_screen(b));
+        let ground = [a + d, b + d, b - d, a - d];
+        let top = ground.map(|q| lift(cam, q, 6.0 * height) - vec2(0.0, if cam.zoom < cam.close() { tall * height } else { 0.0 }));
+        let side = Color::new(color.r * 0.55, color.g * 0.55, color.b * 0.55, 1.0);
+        for k in 0..4 {
+            let n = (k + 1) % 4;
+            draw_triangle(ground[k], ground[n], top[n], side);
+            draw_triangle(ground[k], top[n], top[k], side);
+        }
+        draw_triangle(top[0], top[1], top[2], color);
+        draw_triangle(top[0], top[2], top[3], color);
+        top
+    };
+    if !open {
+        let (wood, steel) = (Color::new(0.66, 0.42, 0.17, 1.0), Color::new(0.62, 0.68, 0.78, 1.0));
+        let (door, metal) = match level {
+            0 => (wood, Color::new(0.30, 0.17, 0.07, 1.0)),
+            1 => (wood, Color::new(0.75, 0.78, 0.82, 1.0)),
+            2 => (steel, Color::new(0.20, 0.22, 0.28, 1.0)),
+            _ => (Color::new(0.24, 0.25, 0.32, 1.0), Color::new(1.0, 0.82, 0.25, 1.0)),
+        };
+        let top = block(along(-0.75), along(0.75), 3.6, 0.7, door);
+        let lerp = |a: Vec2, b: Vec2, t: f32| a + (b - a) * t;
+        let thick = (0.5 * cam.zoom).max(1.5);
+        // Plank seams on wood; bars across and along once it is iron-bound.
+        let bars = if level == 0 { 2 } else { 6 };
+        for k in 1..bars {
+            let t = k as f32 / bars as f32;
+            let (a, b) = (lerp(top[0], top[1], t), lerp(top[3], top[2], t));
+            draw_line(a.x, a.y, b.x, b.y, thick, metal);
+        }
+        if level > 0 {
+            for t in [0.15, 0.85] {
+                let (a, b) = (lerp(top[0], top[3], t), lerp(top[1], top[2], t));
+                draw_line(a.x, a.y, b.x, b.y, thick, metal);
+            }
+        }
+        // Where the two doors meet.
+        let (a, b) = (lerp(top[0], top[1], 0.5), lerp(top[3], top[2], 0.5));
+        draw_line(a.x, a.y, b.x, b.y, thick * 1.8, BLACK);
+    }
+    let post = match (open, level) {
+        (true, _) => Color::new(0.55, 0.20, 0.10, 1.0),
+        (_, 3) => Color::new(1.0, 0.82, 0.25, 1.0),
+        _ => Color::new(1.0, 0.86, 0.45, 1.0),
+    };
+    for k in [-1.0, 0.75] {
+        let top = block(along(k), along(k + 0.25), 4.8, 1.0, post);
+        for n in 0..4 {
+            draw_line(top[n].x, top[n].y, top[(n + 1) % 4].x, top[(n + 1) % 4].y, 1.0, BLACK);
+        }
+    }
+}
+
 pub fn line(cam: &Cam, a: P, b: P, thick: f32, color: Color) {
     let (a, b) = (cam.to_screen(a), cam.to_screen(b));
     draw_line(a.x, a.y, b.x, b.y, thick, color);
@@ -867,6 +939,44 @@ pub fn held_block(cam: &Cam, g: &Game, building: usize, alpha: f32) {
         let (a, c) = (ends(u).1, ends(v).1);
         draw_line(a.x, a.y, c.x, c.y, 1.5, Color::new(0.35, 0.95, 0.9, alpha));
     }
+}
+
+/// How far the zones (and the one being drawn) get each building that needs one: enclosed buildings light up,
+/// partly enclosed ones keep their colour and show what sticks out in red. Returns those, with a place for a label.
+pub fn enclosure(cam: &Cam, g: &Game, zones: &[&[P]]) -> Vec<(usize, P, usize)> {
+    let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
+    let mut partly = Vec::new();
+    for (i, s) in g.specials.iter().enumerate() {
+        if s.destroyed || s.ability.roof() || s.ability == Ability::Explosive || g.fallen(s.building) {
+            continue;
+        }
+        let building = &g.map.buildings[s.building];
+        let pts = Game::outline(&building.poly);
+        let inside = Game::covered(&pts, zones.iter().copied());
+        let count = inside.iter().filter(|&&x| x).count();
+        if count == 0 {
+            continue;
+        }
+        let at = |k: usize| lift(cam, cam.to_screen(pts[k % pts.len()]), building.height);
+        let all = count == pts.len();
+        if all {
+            // A roof with a gun on it keeps the gun's colour and only gets the edge.
+            if !held.contains(&s.building) {
+                let (r, gr, b) = s.ability.color();
+                fill_building(cam, g, s.building, Color::from_rgba(r, gr, b, 255));
+            }
+        } else {
+            partly.push((i, s.pos, Game::percent_out(count, pts.len())));
+        }
+        for k in 0..pts.len() {
+            let out = !inside[k] || !inside[(k + 1) % pts.len()];
+            if all || out {
+                let (a, b) = (at(k), at(k + 1));
+                draw_line(a.x, a.y, b.x, b.y, if all { 2.5 } else { 4.0 }, if all { WHITE } else { Color::new(1.0, 0.2, 0.15, 1.0) });
+            }
+        }
+    }
+    partly
 }
 
 /// The classes view: special buildings in their class colour, brighter once enclosed.
@@ -1370,10 +1480,8 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
             None => bars.push((q, left)),
         }
     }
-    for &gate in &g.gates {
-        if g.gate[g.cell(gate)] {
-            dot(cam, gate, CELL * 2.6, 7.0, Color::new(1.0, 0.8, 0.2, 1.0));
-        }
+    for i in 0..g.gates.len() {
+        gate(cam, g, i);
     }
 
     let mut dots = Batch::new(Some(dot_tex));

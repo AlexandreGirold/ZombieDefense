@@ -6,6 +6,10 @@ edition = "2021"
 [dependencies]
 macroquad = { version = "0.4", features = ["audio"] }
 
+[features]
+# The two-player mode: its menu buttons and network code. Off in the normal game.
+coop = []
+
 [profile.release]
 lto = true
 codegen-units = 1

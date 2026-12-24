@@ -226,6 +226,14 @@ pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
     if let Some((i, _)) = icon {
         return Some(Sel::Unit(i));
     }
+    let reach = (view::gate_half(&app.cam) * app.cam.zoom).max(18.0);
+    let gate = (0..g.gates.len())
+        .map(|i| (i, app.cam.to_screen(g.gates[i].at).distance(s)))
+        .filter(|&(_, d)| d <= reach)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((i, _)) = gate {
+        return Some(Sel::Gate(i));
+    }
     let special = g.specials.iter().position(|x| {
         let b = &g.map.buildings[x.building];
         let roof: Vec<P> = b.poly.iter().map(|&q| view::lift(&app.cam, app.cam.to_screen(q), b.height)).map(|v| p(v.x, v.y)).collect();
@@ -342,21 +350,40 @@ fn top_units(g: &Game) -> Vec<usize> {
     list
 }
 
+fn gate_rect(app: &App) -> Rect {
+    let buttons = if app.game.phase == Phase::Planning { 58.0 } else { 0.0 };
+    Rect::new(screen_width() - 312.0, 162.0, 300.0, 99.0 + buttons)
+}
+
 fn list_shown(app: &App) -> bool {
     app.game.phase == Phase::Battle && app.selected.is_none() && !top_units(&app.game).is_empty()
 }
 
 fn selection(app: &App) {
     let g = &app.game;
-    // A working Broadcast shows its reach; one that is partly walled in says why it is off.
-    for (i, s) in g.specials.iter().enumerate().filter(|(_, s)| s.ability == Ability::Broadcast) {
-        if s.active {
-            let (r, gr, b) = s.ability.color();
-            view::circle(&app.cam, s.pos, s.radius, 2.0, Color::from_rgba(r, gr, b, 150));
-        } else if let Some(why) = g.special_off(i).filter(|w| w.starts_with("Off")) {
-            let at = app.cam.to_screen(s.pos);
-            text(&format!("Broadcast {why}"), at.x - 120.0, at.y, 18.0, Color::new(1.0, 0.6, 0.4, 1.0));
+    // Special buildings that need a zone, live while one is drawn or a corner dragged.
+    let drawn = drawn_zone(app);
+    let mut zones: Vec<Vec<P>> = Vec::new();
+    for (z, zone) in g.zones.iter().enumerate().filter(|(_, z)| z.closed && !z.breached) {
+        let mut poly = zone.poly.clone();
+        if let Some((_, i)) = app.corner.filter(|c| c.0 == z) {
+            poly[i] = g.into_stage(app.cam.to_world(app.mouse));
         }
+        zones.push(poly);
+    }
+    zones.extend(drawn);
+    let zones: Vec<&[P]> = zones.iter().map(|z| &z[..]).collect();
+    for (i, at, out) in view::enclosure(&app.cam, g, &zones) {
+        let at = app.cam.to_screen(at);
+        let line = format!("{}: {out}% is outside the zone", g.specials[i].ability.name());
+        let wide = measure_text(&line, None, 18, 1.0).width;
+        panel(Rect::new(at.x - wide * 0.5 - 8.0, at.y - 18.0, wide + 16.0, 26.0));
+        text(&line, at.x - wide * 0.5, at.y, 18.0, Color::new(1.0, 0.6, 0.4, 1.0));
+    }
+    // A working Broadcast shows its reach.
+    for s in g.specials.iter().filter(|s| s.ability == Ability::Broadcast && s.active) {
+        let (r, gr, b) = s.ability.color();
+        view::circle(&app.cam, s.pos, s.radius, 2.0, Color::from_rgba(r, gr, b, 150));
     }
     match app.selected {
         Some(Sel::Unit(i)) => {
@@ -379,6 +406,22 @@ fn selection(app: &App) {
                 }
             }
         }
+        Some(Sel::Gate(i)) if i < g.gates.len() => {
+            view::circle(&app.cam, g.gates[i].at, view::gate_half(&app.cam) * 1.3, 2.0, SKYBLUE);
+            let q = gate_rect(app);
+            panel(q);
+            draw_rectangle_lines(q.x, q.y, q.w, q.h, 2.0, SKYBLUE);
+            let level = g.gates[i].level;
+            text(&format!("Gate  level {}", level + 1), q.x + 10.0, q.y + 24.0, 22.0, INK);
+            let (left, full) = g.gate_hp(i);
+            let next = g.gate_upgrade_cost(i).map_or("top level".into(), |_| format!("{:.0} health", Game::level_hp(level + 1)));
+            for (k, (label, value)) in [("Health", format!("{left:.0} / {full:.0}")), ("Next level", next), ("Value", format!("${}", g.gates[i].paid))].into_iter().enumerate() {
+                let y = q.y + 50.0 + k as f32 * 19.0;
+                text(label, q.x + 10.0, y, 17.0, DIM);
+                text(&value, q.x + 110.0, y, 17.0, INK);
+            }
+        }
+        Some(Sel::Gate(_)) => {}
         Some(Sel::Special(i)) => {
             let Some(s) = g.specials.get(i) else { return };
             let (r, gr, b) = s.ability.color();
@@ -425,7 +468,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let k = |a: Act, what: &str| format!("[{}] {what}", app.keys.label(a));
     if app.versus.is_none() {
         out.push(button(8.0, 134.0, 118.0, 22.0, "Keys...", "", Action::Keys, false));
-        if g.phase == Phase::Planning {
+        if g.phase == Phase::Planning && crate::versus::ON {
             out.push(button(8.0, 160.0, 170.0, 22.0, "TWO PLAYERS", "", Action::Versus(crate::versus::VAct::Open), true));
         }
     }
@@ -486,7 +529,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 let name = if c == Card::Demolition { "Demolition" } else { c.name() };
                 out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, k(crate::loadout_ui::SLOTS[i], name), match c {
                     Card::Vehicle(k) if g.rearming(k).is_some() => format!("x{} {:.0}s", g.uses_left(c), g.rearming(k).unwrap().ceil()),
-                    _ => format!("x{}", g.uses_left(c)),
+                    _ => format!("x{}{}", g.uses_left(c), g.recharge_in(c).map_or(String::new(), |t| format!(" +{t:.0}s"))),
                 }, a, on));
             }
             if g.units.iter().any(|u| matches!(u.kind, Kind::C4 | Kind::Napalm) && !u.dead) {
@@ -500,12 +543,16 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, format!("{} {what}", app.keys.label(a)), "", Action::Speed(s), app.speed == s));
             }
             out.push(button(x, h - 46.0, 120.0, 34.0, k(Act::Ready, if app.paused { "Resume" } else { "Pause" }), "", Action::Pause, app.paused));
-            out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, "Retry"), "", Action::Retry, false));
+            out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, if g.rules.mode.wipes() { "Restart" } else { "Retry" }), "", Action::Retry, false));
         }
         Phase::Won | Phase::Lost => {
             let y = end_rect().y + 440.0;
-            out.push(button(w * 0.5 - 210.0, y, 200.0, 40.0, k(Act::Retry, "Retry"), "", Action::Retry, true));
-            out.push(button(w * 0.5 + 10.0, y, 200.0, 40.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
+            if g.rules.mode.wipes() {
+                out.push(button(w * 0.5 - 210.0, y, 420.0, 40.0, k(Act::Retry, "Restart run at stage 1"), "", Action::Retry, true));
+            } else {
+                out.push(button(w * 0.5 - 210.0, y, 200.0, 40.0, k(Act::Retry, "Retry"), "", Action::Retry, true));
+                out.push(button(w * 0.5 + 10.0, y, 200.0, 40.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
+            }
             if g.phase == Phase::Won && g.stage < g.stage_count() {
                 out.push(button(w * 0.5 - 210.0, y + 48.0, 420.0, 40.0, k(Act::Confirm, "Next stage"), "", Action::NextStage, true));
             }
@@ -520,6 +567,14 @@ pub fn buttons(app: &App) -> Vec<Button> {
             let up = Game::upgrade_cost(u).map_or("top level".into(), |c| format!("${c}"));
             out.push(button(q.x + 10.0, q.y + q.h - 56.0, q.w - 20.0, 23.0, "Level up", up, Action::LevelUp(i), false));
             out.push(button(q.x + 10.0, q.y + q.h - 30.0, q.w - 20.0, 23.0, "Refund", format!("${}", u.paid), Action::SellUnit(i), false));
+        }
+    }
+    if let Some(Sel::Gate(i)) = app.selected {
+        if i < g.gates.len() && g.phase == Phase::Planning {
+            let q = gate_rect(app);
+            let up = g.gate_upgrade_cost(i).map_or("top level".into(), |c| format!("${c}"));
+            out.push(button(q.x + 10.0, q.y + q.h - 56.0, q.w - 20.0, 23.0, "Upgrade", up, Action::LevelGate(i), false));
+            out.push(button(q.x + 10.0, q.y + q.h - 30.0, q.w - 20.0, 23.0, "Refund", format!("${}", g.gates[i].paid), Action::SellGate(i), false));
         }
     }
     if list_shown(app) {
@@ -644,6 +699,7 @@ pub fn covers(app: &App, s: Vec2) -> bool {
         || app.game.phase == Phase::Planning && s.y > h - BOTTOM
         || matches!(app.selected, Some(Sel::Special(i)) if info_rect(app, i).contains(s))
         || matches!(app.selected, Some(Sel::Unit(i)) if unit_rect(app, i).contains(s))
+        || matches!(app.selected, Some(Sel::Gate(_)) if gate_rect(app).contains(s))
         || ticks_shown(app) && ticks_rect().contains(s)
         || buttons(app).iter().chain(&crate::versus::buttons(app)).any(|b| b.rect.contains(s))
 }
@@ -996,6 +1052,11 @@ pub fn draw(app: &App) {
     };
     let pan = [Act::Up, Act::Left, Act::Down, Act::Right].map(|a| app.keys.label(a)).join("");
     let help = format!("wheel zoom, {pan} pan, {}", app.keys.label(Act::Cancel));
+    let rules = g.rules.label();
+    if !rules.is_empty() {
+        panel(Rect::new(0.0, 46.0, width(&rules, 16.0) + 20.0, 22.0));
+        text(&rules, 10.0, 62.0, 16.0, GOLD);
+    }
     panel(Rect::new(0.0, 0.0, width(&status, 18.0).max(width(&help, 16.0)) + 20.0, 44.0));
     text(&status, 10.0, 18.0, 18.0, INK);
     text(&help, 10.0, 36.0, 16.0, DIM);

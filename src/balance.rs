@@ -53,7 +53,7 @@ fn attack(g: &mut Game, turn: u64) {
     let z = g.zombies[(turn as usize * 37) % g.zombies.len()].pos;
     let near = g.civs.iter().map(|c| c.pos).min_by(|a, b| a.dist(z).total_cmp(&b.dist(z))).unwrap();
     let _ = g.horde_rally(z, near);
-    let gate = g.gates.first().copied().unwrap_or(near);
+    let gate = g.gates.first().map_or(near, |g| g.at);
     let front = g.zombies.iter().map(|z| z.pos).min_by(|a, b| a.dist(gate).total_cmp(&b.dist(gate))).unwrap();
     let _ = g.horde_mutate((turn % 6) as usize, front);
     if front.dist(gate) < 80.0 {

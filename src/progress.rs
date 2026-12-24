@@ -17,13 +17,17 @@ pub const UNLOCKS: [(Perk, &str, bool); 8] = [
     (Perk::CollapseGas, "paris-north", true),
 ];
 const FILE: &str = "progress";
+/// How a win was earned: "" is Normal, "free" is under mutators and does not count.
+pub const TAGS: [&str; 5] = ["", "adaptive", "hardcore", "ultra", "free"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Progress {
     /// All perks and stages open whatever has been won.
     pub unlock_all: bool,
-    /// (city, stage, best score in percent); a stage is cleared when it is here.
-    best: Vec<(String, usize, f32)>,
+    /// (city, stage, tag, best score in percent); a stage is cleared when it is here.
+    best: Vec<(String, usize, &'static str, f32)>,
+    /// (city, Adaptive wins in a row, or losses when negative).
+    streaks: Vec<(String, i32)>,
     other: Vec<String>,
     /// The save could not be read, or this run must not save.
     pub locked: bool,
@@ -31,7 +35,7 @@ pub struct Progress {
 
 impl Default for Progress {
     fn default() -> Progress {
-        Progress { unlock_all: true, best: Vec::new(), other: Vec::new(), locked: false }
+        Progress { unlock_all: true, best: Vec::new(), streaks: Vec::new(), other: Vec::new(), locked: false }
     }
 }
 
@@ -39,14 +43,20 @@ impl Progress {
     pub fn from_text(s: &str) -> Progress {
         let mut p = Progress::default();
         for line in s.lines() {
+            if let Some((city, n)) = line.strip_prefix("streak.").and_then(|l| l.split_once('=')).and_then(|(c, v)| Some((c, v.parse().ok()?))) {
+                p.streaks.push((city.into(), n));
+                continue;
+            }
             let score = line.split_once('=').and_then(|(k, v)| {
                 let (city, stage) = k.split_once('.')?;
+                let (stage, tag) = stage.split_once('.').unwrap_or((stage, ""));
+                let tag = *TAGS.iter().find(|&&t| t == tag)?;
                 let v: f32 = v.parse().ok().filter(|v| (0.0..=100.0).contains(v))?;
-                Some((city, stage.parse().ok().filter(|&n| n > 0)?, v))
+                Some((city, stage.parse().ok().filter(|&n| n > 0)?, tag, v))
             });
             match score {
-                Some((city, stage, v)) => {
-                    p.record(city, stage, v);
+                Some((city, stage, tag, v)) => {
+                    p.record_as(city, stage, tag, v);
                 }
                 None if line == "unlock_all=1" => p.unlock_all = true,
                 None if line == "unlock_all=0" => p.unlock_all = false,
@@ -58,8 +68,12 @@ impl Progress {
 
     pub fn to_text(&self) -> String {
         let mut s = format!("unlock_all={}\n", self.unlock_all as u8);
-        for (city, stage, score) in &self.best {
-            s += &format!("{city}.{stage}={score}\n");
+        for (city, stage, tag, score) in &self.best {
+            let dot = if tag.is_empty() { "" } else { "." };
+            s += &format!("{city}.{stage}{dot}{tag}={score}\n");
+        }
+        for (city, n) in &self.streaks {
+            s += &format!("streak.{city}={n}\n");
         }
         for line in &self.other {
             s += line;
@@ -68,23 +82,45 @@ impl Progress {
         s
     }
 
-    /// Note a win; true when that changed anything.
+    /// Note a Normal win; true when that changed anything.
+    #[cfg(test)]
     pub fn record(&mut self, city: &str, stage: usize, score: f32) -> bool {
-        match self.best.iter_mut().find(|b| b.0 == city && b.1 == stage) {
-            Some(b) if b.2 >= score => false,
+        self.record_as(city, stage, "", score)
+    }
+
+    pub fn record_as(&mut self, city: &str, stage: usize, tag: &'static str, score: f32) -> bool {
+        match self.best.iter_mut().find(|b| b.0 == city && b.1 == stage && b.2 == tag) {
+            Some(b) if b.3 >= score => false,
             Some(b) => {
-                b.2 = score;
+                b.3 = score;
                 true
             }
             None => {
-                self.best.push((city.into(), stage, score));
+                self.best.push((city.into(), stage, tag, score));
                 true
             }
         }
     }
 
+    /// Best ranked score.
     pub fn best(&self, city: &str, stage: usize) -> Option<f32> {
-        self.best.iter().find(|b| b.0 == city && b.1 == stage).map(|b| b.2)
+        self.best.iter().filter(|b| b.0 == city && b.1 == stage && b.2 != "free").map(|b| b.3).reduce(f32::max)
+    }
+
+    pub fn won_as(&self, city: &str, stage: usize, tag: &str) -> bool {
+        self.best.iter().any(|b| b.0 == city && b.1 == stage && b.2 == tag)
+    }
+
+    pub fn streak(&self, city: &str) -> i32 {
+        self.streaks.iter().find(|s| s.0 == city).map_or(0, |s| s.1)
+    }
+
+    /// An Adaptive battle ended.
+    pub fn settle(&mut self, city: &str, won: bool) {
+        let n = self.streak(city);
+        let n = if won { n.max(0) + 1 } else { n.min(0) - 1 }.clamp(-4, 5);
+        self.streaks.retain(|s| s.0 != city);
+        self.streaks.push((city.into(), n));
     }
 
     /// The first stage not yet won; the last one when all are.
@@ -137,6 +173,21 @@ mod tests {
         assert!(p.to_text().contains("paris.2=oops\nfuture=thing"));
         p.reset();
         assert_eq!((p.best("paris", 1), p.unlock_all), (None, false));
+    }
+
+    #[test]
+    fn modes_and_streaks_persist() {
+        let mut p = Progress { unlock_all: false, ..Default::default() };
+        p.record_as("kotka", 1, "ultra", 20.0);
+        p.record_as("kotka", 2, "free", 50.0);
+        p.settle("kotka", false);
+        p.settle("kotka", false);
+        let q = Progress::from_text(&p.to_text());
+        assert_eq!(q, p);
+        assert_eq!((q.best("kotka", 1), q.best("kotka", 2), q.streak("kotka")), (Some(20.0), None, -2));
+        assert!(q.won_as("kotka", 1, "ultra") && q.won_as("kotka", 2, "free") && !q.won_as("kotka", 1, ""));
+        p.settle("kotka", true);
+        assert_eq!(p.streak("kotka"), 1);
     }
 
     #[test]

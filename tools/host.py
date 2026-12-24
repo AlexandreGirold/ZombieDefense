@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Host a two-player game of Last Block on your own network. Standard library only.
 
-    python3 tools/host.py                 # serves web/dist/single.html (./build-web.sh)
-    python3 host.py last-block.html       # or a downloaded copy of the game
+    python3 last-block-two-players.py     # the download: the game is inside this file
+
+(./build-web.sh --features coop makes that file from this one.)
 
 It serves the game and passes lines between the two players. It only answers machines on
 a private network, and only to those who have the code in the address it prints.
 """
-import http.server, ipaddress, pathlib, queue, secrets, socket, sys, threading
+import base64, gzip, http.server, ipaddress, pathlib, queue, secrets, socket, sys, threading, webbrowser
 from urllib.parse import parse_qs, urlsplit
 
+PAGE = None  # the game, put here by build-web.sh
 MAX_BODY = 2_000_000
 MAX_WRONG = 20
 RESERVED = ("seat ", "peer ", "full", "gone")  # only the host says these
@@ -81,7 +83,7 @@ def make_server(page, code, port, address="0.0.0.0"):
             if not self.local():
                 return self.reply(403)
             if url.path == "/":
-                return self.reply(200, page.read_bytes(), "text/html; charset=utf-8")
+                return self.reply(200, page, "text/html; charset=utf-8")
             if url.path != "/events":
                 return self.reply(404)
             who = self.client_address[0]
@@ -142,18 +144,28 @@ def lan_address():
 
 
 def main():
-    here = pathlib.Path(__file__).resolve().parent
-    tries = [pathlib.Path(sys.argv[1])] if len(sys.argv) > 1 else [here.parent / "web/dist/single.html", here / "last-block.html"]
-    page = next((p for p in tries if p.is_file()), None)
-    if page is None:
-        sys.exit(f"Game page not found ({', '.join(map(str, tries))}). Run ./build-web.sh, or pass the path of last-block.html.")
-    code, port = f"{secrets.randbelow(10**6):06d}", 8000
-    server = make_server(page, code, port)
-    print(f"Last Block is being hosted. Keep this window open.\n\n  On this computer:   http://localhost:{port}/#{code}")
+    if PAGE:
+        page = gzip.decompress(base64.b64decode(PAGE))
+    elif len(sys.argv) > 1:
+        page = pathlib.Path(sys.argv[1]).read_bytes()
+    else:
+        sys.exit("No game inside. Build it: ./build-web.sh --features coop, then run web/dist-coop/last-block-two-players.py")
+    code = f"{secrets.randbelow(10**6):06d}"
+    for port in range(8000, 8010):
+        try:
+            server = make_server(page, code, port)
+            break
+        except OSError:
+            continue
+    else:
+        sys.exit("Ports 8000 to 8009 are all in use. Is the game already being hosted?")
+    local = f"http://localhost:{port}/#{code}"
+    print(f"Last Block is being hosted. Keep this window open.\n\n  On this computer:   {local}")
     ip = lan_address()
     if ip:
         print(f"  Second player:      http://{ip}:{port}/#{code}")
     print("\nBoth press TWO PLAYERS in the game. Ctrl+C stops hosting.")
+    webbrowser.open(local)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

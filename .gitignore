@@ -3,3 +3,4 @@ __pycache__/
 /shots
 target/
 web/dist/
+web/dist-coop/
