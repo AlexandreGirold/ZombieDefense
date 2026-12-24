@@ -1,7 +1,7 @@
 //! World drawing. The city is rasterised once on the CPU; everything that moves is cheap quads and lines.
 
-use crate::map::{fill_line, fill_poly, p, Map, Terrain, CELL, P};
-use crate::sim::{Effect as Cloud, Fx, Game, Kind, Mutant, Order, Phase, Unit, PIT_RADIUS, PIT_TIME};
+use crate::map::{fill_line, fill_poly, p, Ability, Map, Terrain, CELL, P};
+use crate::sim::{Effect as Cloud, Fx, Game, Kind, Mutant, Order, Phase, Unit, VKind, PIT_RADIUS, PIT_TIME};
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
@@ -889,7 +889,7 @@ pub fn seen(g: &Game, u: &Unit, lo: f32, hi: f32) -> Seen {
             let q = p((x as f32 + 0.5) * size, (y as f32 + 0.5) * size);
             let d = q.dist(u.pos);
             let turned = ((q.y - u.pos.y).atan2(q.x - u.pos.x) - aim + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-            if d < lo || d > hi || u.kind.cone().is_some_and(|c| turned.abs() > c) || !sight.sees(q) {
+            if d < lo || d > hi || u.kind.cone().is_some_and(|c| turned.abs() > c) || !sight.sees(q) || u.kind == Kind::Railgun && !g.bolt_clear(u.pos, q, u.building) {
                 continue;
             }
             let (x0, y0) = (x as f32 * size, y as f32 * size);
@@ -923,6 +923,13 @@ pub fn draw_seen(cam: &Cam, g: &Game, u: &Unit, lo: f32, hi: f32, color: Color) 
 pub fn supplied(g: &Game, u: &Unit) -> bool {
     let zone = g.inside[g.cell(u.pos)] as usize;
     zone > 0 && !g.zones[zone - 1].breached && g.zones[zone - 1].people > 0
+}
+
+/// A battleship's blind spot (orange) and reach, Radio Towers included.
+pub fn ship_range(cam: &Cam, g: &Game, at: P) {
+    let s = g.tune.vehicles[VKind::Battleship as usize];
+    circle(cam, at, s.min_range, 1.0, Color::new(1.0, 0.5, 0.3, 0.7));
+    circle(cam, at, s.range * g.bonus(Ability::RadioTower, at, 0.5, 0.25), 1.5, Color::new(0.8, 0.9, 1.0, 0.85));
 }
 
 /// Range indicator of a unit (or of the ghost about to be placed).

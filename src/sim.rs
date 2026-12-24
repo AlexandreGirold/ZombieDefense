@@ -23,6 +23,8 @@ pub const MIN_GATE_WALL: f32 = 20.0;
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
 const UNREACHED: u32 = u32::MAX;
 const BUCKET: f32 = 30.0;
+/// Seconds a sniper is blind after being turned in battle.
+const REAIM_BLACKOUT: f32 = 7.0;
 const SPECIAL_CELL: f32 = 1000.0;
 
 #[derive(Clone)]
@@ -1519,6 +1521,7 @@ impl Game {
             u.cooldown = if u.kind.on_roof() && !self.supplied(u.pos) { self.tune.outside_delay } else { 0.0 };
         }
         self.units = units;
+        self.delay_ships();
         for o in self.outbreaks.clone() {
             let mut made = 0;
             // The search widens, so walling in a ring only pushes the outbreak outwards.
@@ -2126,6 +2129,29 @@ impl Game {
         self.sights.0.lock().unwrap().entry(key).or_insert_with(|| Arc::new(Sight::new(&self.map, at, own))).clone()
     }
 
+    /// Is the flat line from a roof gun to `b` free of buildings? Only the rail bolt cares.
+    pub fn bolt_clear(&self, a: P, b: P, own: Option<usize>) -> bool {
+        const STEP: f32 = CELL * 0.5;
+        let own = own.map_or(0, |b| b as u32 + 1);
+        let n = (a.dist(b) / STEP) as usize;
+        (1..=n).all(|i| {
+            let t = i as f32 * STEP / a.dist(b);
+            let c = self.cell(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+            self.terrain[c] != Terrain::Building || self.building_at[c] == own
+        })
+    }
+
+    /// Turn a cone weapon. A sniper turned in battle holds fire while its cone swings round.
+    pub fn aim(&mut self, i: usize, angle: f32) {
+        let battle = self.phase == Phase::Battle;
+        if let Some(u) = self.units.get_mut(i).filter(|u| u.aim != angle) {
+            u.aim = angle;
+            if battle && u.kind == Kind::Sniper {
+                u.cooldown = u.cooldown.max(REAIM_BLACKOUT);
+            }
+        }
+    }
+
     /// Nearest zombie in the ring [min, max] (and cone) that can be seen.
     fn find_target(&self, u: &Unit, min: f32, max: f32, cone: Option<f32>, need_sight: bool) -> Option<usize> {
         // Guns on roofs never move, so their view is kept; vehicles look as they go.
@@ -2136,7 +2162,10 @@ impl Game {
             let mut found: [(f32, usize); 8] = [(f32::MAX, usize::MAX); 8];
             self.zombies_near(u.pos, r, |i, d| {
                 let z = self.zombies[i].pos;
-                if d >= min && d < found[7].0 && cone.map_or(true, |half| angle_between((z.y - u.pos.y).atan2(z.x - u.pos.x), u.aim) <= half) {
+                if d >= min && d < found[7].0 && cone.map_or(true, |half| angle_between((z.y - u.pos.y).atan2(z.x - u.pos.x), u.aim) <= half)
+                    // Checked here, or eight zombies behind a house would hide the one in the street.
+                    && (u.kind != Kind::Railgun || self.bolt_clear(u.pos, z, u.building))
+                {
                     found[7] = (d, i);
                     found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
                 }
@@ -2286,7 +2315,8 @@ impl Game {
             }
             let c = self.cell(q);
             let zone = self.wall_zone[c] as usize;
-            if self.wall_hp[c] > 0.0 && self.zones[zone].closed && own != Some(zone) || !sight.sees(q) {
+            let house = self.terrain[c] == Terrain::Building && self.building_at[c] != u.building.map_or(0, |b| b as u32 + 1);
+            if self.wall_hp[c] > 0.0 && self.zones[zone].closed && own != Some(zone) || house || !sight.sees(q) {
                 break;
             }
             len += STEP;
@@ -3786,6 +3816,88 @@ mod stage_and_tuning_tests {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    /// docs/BLIND_SPOTS.md: minimum ranges, the re-aim blackout, the start delay, bolts and buildings.
+    #[test]
+    fn blind_spots_and_blackouts() {
+        let t = Tuning::default();
+        for (kind, min) in [(Kind::Howitzer, 500.0), (Kind::Mlrs, 200.0), (Kind::Mortar, 160.0), (Kind::FireMortar, 160.0), (Kind::GasMortar, 160.0), (Kind::Sniper, 50.0), (Kind::Turret, 0.0), (Kind::Garrison, 0.0)] {
+            assert_eq!(t.weapons[kind as usize].min_range, min, "{}", kind.name());
+        }
+        assert_eq!((t.vehicles[VKind::Battleship as usize].min_range, t.vehicles[VKind::Battleship as usize].range), (200.0, 1400.0));
+
+        // A 20 m roof with the gun, and a house across the line east of it.
+        let map = Map::parse("zmap 1\nname T\nsize 600 600\nB 20 100 100 130 100 130 130 100 130\nB 9 180 90 200 90 200 140 180 140\n").unwrap();
+        let setup = |kind| {
+            let mut g = Game::new(map.clone(), 0, 1);
+            g.outbreaks.clear();
+            (g.initial_civs, g.cash) = (1, 10_000);
+            g.civs = vec![civ(500.0, 500.0)];
+            g.place(kind, p(115.0, 115.0)).unwrap();
+            g.units[0].aim = 0.0;
+            g
+        };
+        let target = |g: &mut Game, at: P| {
+            g.spawn_zombie(at);
+            let z = g.zombies.last_mut().unwrap();
+            (z.stun, z.damage) = (1e9, -1e9);
+        };
+        let used = |g: &mut Game, seconds: f32| {
+            let before = g.units[0].ammo;
+            for _ in 0..(seconds / DT).round() as usize {
+                g.step();
+            }
+            before - g.units[0].ammo
+        };
+
+        // The sniper's blind spot is 50 m plus the roof height.
+        for (distance, shoots) in [(65.0, false), (75.0, true)] {
+            let mut g = setup(Kind::Sniper);
+            g.tune.outside_delay = 0.0;
+            g.start();
+            target(&mut g, p(115.0 - distance, 115.0));
+            g.units[0].aim = std::f32::consts::PI;
+            assert_eq!(used(&mut g, 3.0) > 0, shoots, "{distance}");
+        }
+
+        // 12 s before the first shot outside a safe zone, then 7 s more after turning.
+        let mut g = setup(Kind::Sniper);
+        g.start();
+        target(&mut g, p(115.0, 300.0));
+        g.aim(0, std::f32::consts::FRAC_PI_2);
+        assert_eq!(used(&mut g, 11.8), 0);
+        assert!(used(&mut g, 1.0) > 0);
+        g.aim(0, std::f32::consts::FRAC_PI_2 + 0.01);
+        assert_eq!(used(&mut g, 6.8), 0);
+        assert!(used(&mut g, 1.0) > 0);
+
+        // The house stops a rail bolt but not a sniper.
+        for (kind, shoots) in [(Kind::Sniper, true), (Kind::Railgun, false)] {
+            let mut g = setup(kind);
+            g.tune.outside_delay = 0.0;
+            g.start();
+            target(&mut g, p(300.0, 115.0));
+            // The rail gun's one bolt is back as soon as it starts reloading: look early.
+            assert_eq!(used(&mut g, 0.5) > 0, shoots, "{}", kind.name());
+        }
+        // It still picks a zombie in the clear past a crowd it cannot reach.
+        let mut g = setup(Kind::Railgun);
+        g.tune.outside_delay = 0.0;
+        g.start();
+        (0..20).for_each(|_| target(&mut g, p(210.0, 115.0)));
+        target(&mut g, p(160.0, 115.0));
+        assert!(used(&mut g, 0.5) > 0);
+    }
+
+    /// `cargo test --release bolt_cost -- --ignored --nocapture`: every candidate blocked, far down the street.
+    #[test]
+    #[ignore]
+    fn bolt_cost() {
+        let g = Game::new(Map::parse(include_str!("../maps/paris.map")).unwrap(), 0, 7);
+        let t = std::time::Instant::now();
+        let clear = (0..10_000).filter(|i| g.bolt_clear(p(1400.0, 800.0), p(1800.0, 700.0 + (*i % 200) as f32), None)).count();
+        println!("10000 rail checks of 420 m: {:?}, {clear} clear", t.elapsed());
+    }
 
     fn sq(x: f32, y: f32, s: f32) -> Vec<P> {
         vec![p(x, y), p(x + s, y), p(x + s, y + s), p(x, y + s)]

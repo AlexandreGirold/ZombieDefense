@@ -630,6 +630,7 @@ fn ghost(app: &App) {
                 let (l, w) = (i * HULL.0 * 0.5, j * HULL.1 * 0.5);
                 cam.to_screen(p(at.x + cos * l - sin * w, at.y + sin * l + cos * w))
             });
+            view::ship_range(cam, g, at);
             let colour = if q.is_ok() { GREEN } else { RED };
             let fill = Color::new(colour.r, colour.g, colour.b, 0.35);
             draw_triangle(a, b, c, fill);

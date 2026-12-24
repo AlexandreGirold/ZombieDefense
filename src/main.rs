@@ -690,8 +690,9 @@ impl App {
         let at = self.cam.to_world(self.mouse);
         if let Some((i, from)) = self.aiming {
             // A plain click (mouse not moved) keeps the direction.
-            if let Some(u) = self.game.units.get_mut(i).filter(|u| self.mouse.distance(from) > 6.0 && u.pos.dist(at) > 1.0) {
-                u.aim = (at.y - u.pos.y).atan2(at.x - u.pos.x);
+            if let Some(u) = self.game.units.get(i).filter(|u| self.mouse.distance(from) > 6.0 && u.pos.dist(at) > 1.0) {
+                let angle = (at.y - u.pos.y).atan2(at.x - u.pos.x);
+                self.game.aim(i, angle);
                 // Once dragging, coming back over the press point still aims.
                 self.aiming = Some((i, vec2(f32::MAX, f32::MAX)));
             }

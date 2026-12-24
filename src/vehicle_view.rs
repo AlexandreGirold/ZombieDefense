@@ -40,6 +40,9 @@ pub fn draw(fleet: &Fleet, cam: &Cam, g: &Game, selected: Option<usize>, time: f
                 view::line(cam, v.pos, v.post, 1.0, Color::new(1.0, 0.8, 0.0, 0.5));
             }
         }
+        if selected == Some(i) && v.kind == VKind::Battleship {
+            view::ship_range(cam, g, v.pos);
+        }
         let mut label = String::new();
         if v.kind.carries() {
             label = format!("{}", v.passengers);

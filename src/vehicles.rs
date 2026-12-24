@@ -216,6 +216,12 @@ impl Game {
         }
     }
 
+    /// Ships lie outside every safe zone, so they wait like any gun out there.
+    pub(super) fn delay_ships(&mut self) {
+        let wait = self.tune.outside_delay;
+        self.vehicles.iter_mut().filter(|v| v.kind == VKind::Battleship).for_each(|v| v.cooldown = wait);
+    }
+
     pub fn place_ship(&mut self, at: P) -> Result<(), &'static str> {
         self.planning()?;
         let (cost, heading) = self.quote_ship(at)?;
