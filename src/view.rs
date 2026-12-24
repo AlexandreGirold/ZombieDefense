@@ -1,7 +1,7 @@
 //! World drawing. The city is rasterised once on the CPU; everything that moves is cheap quads and lines.
 
 use crate::map::{fill_line, fill_poly, p, Map, Terrain, CELL, P};
-use crate::sim::{garrison_range, Fx, Game, Kind, Order, Phase, Unit};
+use crate::sim::{garrison_range, Fx, Game, Kind, Mutant, Order, Phase, Unit, PIT_RADIUS, PIT_TIME};
 use macroquad::prelude::*;
 
 /// Height of the top info panel and of the bottom build bar.
@@ -20,19 +20,21 @@ impl Cam {
     fn mid(&self) -> (f32, f32) {
         (self.screen.0 * 0.5, (TOP + self.screen.1 - BOTTOM) * 0.5)
     }
-    pub fn fit(map_w: f32, map_h: f32, screen: (f32, f32)) -> Cam {
-        let zoom = (screen.0 / map_w).min((screen.1 - BOTTOM - TOP) / map_h) * 0.94;
-        Cam { center: p(map_w * 0.5, map_h * 0.5), zoom, screen }
+    /// `min_zoom` zooms further in (to the current stage's width).
+    pub fn cover(map_w: f32, map_h: f32, screen: (f32, f32), center: P, min_zoom: f32) -> Cam {
+        let mut cam = Cam { center, zoom: min_zoom, screen };
+        cam.clamp(map_w, map_h);
+        cam
     }
-    /// Fill the map area (no black margins) around `center`, staying on the map.
-    pub fn cover(map_w: f32, map_h: f32, screen: (f32, f32), center: P) -> Cam {
-        let zoom = (screen.0 / map_w).max(screen.1 / map_h);
+    /// Never show anything beside the map: zoom at least to cover the window, centre kept inside.
+    pub fn clamp(&mut self, map_w: f32, map_h: f32) {
+        let (w, h) = self.screen;
+        let cover = (w / map_w).max(h / map_h);
+        self.zoom = self.zoom.min(14.0).max(cover);
         // `before`/`after`: metres visible either side of the centre (the battle view is the whole window).
         let keep = |v: f32, before: f32, after: f32, len: f32| if before + after >= len { (len + before - after) * 0.5 } else { v.clamp(before, len - after) };
-        let (mid_x, mid_y) = (screen.0 * 0.5, (TOP + screen.1 - BOTTOM) * 0.5);
-        let x = keep(center.x, mid_x / zoom, (screen.0 - mid_x) / zoom, map_w);
-        let y = keep(center.y, mid_y / zoom, (screen.1 - mid_y) / zoom, map_h);
-        Cam { center: p(x, y), zoom, screen }
+        let (mid_x, mid_y) = self.mid();
+        self.center = p(keep(self.center.x, mid_x / self.zoom, (w - mid_x) / self.zoom, map_w), keep(self.center.y, mid_y / self.zoom, (h - mid_y) / self.zoom, map_h));
     }
     pub fn to_screen(&self, q: P) -> Vec2 {
         let m = self.mid();
@@ -45,7 +47,7 @@ impl Cam {
     /// Zoom keeping the world point under `s` fixed.
     pub fn zoom_at(&mut self, s: Vec2, factor: f32) {
         let before = self.to_world(s);
-        self.zoom = (self.zoom * factor).clamp(0.05, 14.0);
+        self.zoom = (self.zoom * factor).min(14.0);
         let after = self.to_world(s);
         self.center = p(self.center.x + before.x - after.x, self.center.y + before.y - after.y);
     }
@@ -130,6 +132,16 @@ pub fn raster(g: &Game) -> Texture2D {
         for x in 0..w {
             if terrain(x, y) == Terrain::Water {
                 img.bytes[(y * w + x) * 4..][..4].copy_from_slice(&WATER);
+            }
+        }
+    }
+    // Outside the current stage: dark grey, no colour.
+    for y in 0..h {
+        for x in 0..w {
+            if !g.playable(g.cell(p((x as f32 + 0.5) / s, (y as f32 + 0.5) / s))) {
+                let px = &mut img.bytes[(y * w + x) * 4..][..3];
+                let v = ((px[0] as u32 + px[1] as u32 + px[2] as u32) / 8) as u8 + 8;
+                px.fill(v);
             }
         }
     }
@@ -318,16 +330,43 @@ pub fn tint_runs(g: &Game) -> Vec<(usize, usize)> {
     out
 }
 
+/// Positions before the last sim step, to draw moving dots between steps.
+#[derive(Default)]
+pub struct Trail {
+    pub civs: Vec<P>,
+    pub zombies: Vec<P>,
+    pub officers: Vec<P>,
+    /// 0..1 of the way from the previous step to the current one.
+    pub alpha: f32,
+}
+
+impl Trail {
+    /// Dots have no id and the lists shift when one dies, so a jump longer than a step is not blended.
+    fn at(&self, prev: &[P], i: usize, now: P) -> P {
+        match prev.get(i) {
+            Some(q) if q.dist(now) < 4.5 => p(q.x + (now.x - q.x) * self.alpha, q.y + (now.y - q.y) * self.alpha),
+            _ => now,
+        }
+    }
+}
+
 pub struct Effect {
     pub fx: Fx,
     pub ttl: f32,
 }
 
-pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)], tint: &[(usize, usize)], effects: &[Effect], time: f32) {
+pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)], tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
     let o = cam.to_screen(p(0.0, 0.0));
     let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
     draw_texture_ex(city, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
 
+    // Soft edge around the stage.
+    if let Some(poly) = g.stage_poly() {
+        for (a, b) in Game::edges(poly, true) {
+            line(cam, a, b, (10.0 * cam.zoom).max(14.0), Color::new(0.5, 0.55, 0.65, 0.12));
+            line(cam, a, b, 2.0, Color::new(0.6, 0.65, 0.75, 0.55));
+        }
+    }
     for &(c, len) in tint {
         let q = g.center(c);
         let a = cam.to_screen(p(q.x - CELL * 0.5, q.y - CELL * 0.5));
@@ -369,20 +408,26 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
             circle(cam, u.pos, 6.0, 2.0, RED);
         }
     }
-    for c in &g.civs {
-        dot(cam, c.pos, 1.2, 2.5, WHITE);
+    for (i, c) in g.civs.iter().enumerate() {
+        dot(cam, trail.at(&trail.civs, i, c.pos), 1.2, 2.5, WHITE);
     }
     // Glow under the horde; skipped for huge hordes to spare the fill rate.
     if g.zombies.len() < 8000 {
-        for z in &g.zombies {
-            dot(cam, z.pos, 4.5, 7.0, Color::new(0.3, 1.0, 0.6, 0.10));
+        for (i, z) in g.zombies.iter().enumerate() {
+            dot(cam, trail.at(&trail.zombies, i, z.pos), 4.5, 7.0, Color::new(0.3, 1.0, 0.6, 0.10));
         }
     }
-    for z in &g.zombies {
-        dot(cam, z.pos, 2.2, 3.5, Color::from_rgba(112, 255, 168, 255));
+    for (i, z) in g.zombies.iter().enumerate() {
+        let (color, size) = match z.kind {
+            Mutant::Plain => (Color::from_rgba(112, 255, 168, 255), 1.0),
+            Mutant::Explosive => (Color::from_rgba(180, 80, 255, 255), 1.3),
+            Mutant::Shielded => (Color::from_rgba(255, 220, 40, 255), 1.3),
+            Mutant::Swimmer => (Color::from_rgba(255, 50, 160, 255), 1.3),
+        };
+        dot(cam, trail.at(&trail.zombies, i, z.pos), 2.2 * size, 3.5 * size, color);
     }
-    for of in &g.officers {
-        dot(cam, of.pos, 2.4, 3.5, Color::new(0.3, 0.55, 1.0, 1.0));
+    for (i, of) in g.officers.iter().enumerate() {
+        dot(cam, trail.at(&trail.officers, i, of.pos), 2.4, 3.5, Color::new(0.3, 0.55, 1.0, 1.0));
     }
     for e in effects {
         match e.fx {
@@ -393,6 +438,18 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
                 circle(cam, at, r, 2.0, Color::new(1.0, 0.9, 0.4, k));
             }
         }
+    }
+    // Mosh pits: a glowing ring that fills as the mutation nears.
+    for pit in &g.pits {
+        let k = (1.0 - pit.left / PIT_TIME).clamp(0.0, 1.0);
+        disc(cam, pit.pos, PIT_RADIUS * k, Color::new(1.0, 0.1, 0.15, 0.20));
+        for (width, alpha) in [(12.0, 0.15), (5.0, 0.35), (2.0, 0.95)] {
+            circle(cam, pit.pos, PIT_RADIUS, width, Color::new(1.0, 0.2, 0.2, alpha));
+        }
+        let s = cam.to_screen(pit.pos);
+        let label = format!("{:.0}", pit.left.max(0.0).ceil());
+        let m = measure_text(&label, None, 32, 1.0);
+        draw_text(&label, s.x - m.width * 0.5, s.y + 10.0, 32.0, WHITE);
     }
     for b in &g.blasts {
         danger(cam, b.at, b.radius);

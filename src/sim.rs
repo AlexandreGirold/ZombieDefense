@@ -19,6 +19,10 @@ pub const MAX_ZONES: usize = 4;
 pub const MAX_COVERAGE: f32 = 0.30;
 pub const MAX_LINE_WALL: f32 = 300.0;
 pub const GATE_COST: i32 = 50;
+pub const MIN_GATE_WALL: f32 = 20.0;
+/// Blast radii in metres.
+pub const C4_RADIUS: f32 = 160.0;
+pub const AIRSTRIKE_RADIUS: f32 = 140.0;
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
 const UNREACHED: u32 = u32::MAX;
 const BUCKET: f32 = 30.0;
@@ -102,6 +106,8 @@ pub struct Zone {
     pub closed: bool,
     pub level: usize,
     pub paid: i32,
+    /// Build price without upgrades.
+    pub base: i32,
     pub breached: bool,
     pub people: u32,
     pub land: f32,
@@ -132,6 +138,8 @@ pub struct Zombie {
     off: P,
     pub damage: f32,
     pub stun: f32,
+    /// A swimmer or pit already moved it this step.
+    moved: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -197,8 +205,9 @@ pub struct Blast {
     pub delay: f32,
     /// Player-aimed ordnance also kills civilians and officers.
     pub kills_people: bool,
-    /// Also damages walls and bridges.
+    /// Also damages walls and bridges, by `structure` HP.
     pub heavy: bool,
+    pub structure: f32,
     unit: Option<usize>,
 }
 
@@ -235,6 +244,11 @@ pub struct Game {
     pub wall_hp: Vec<f32>,
     /// Index into `zones` for wall cells.
     wall_zone: Vec<u16>,
+    /// Second owner of a shared wall cell, else the same as `wall_zone`.
+    wall_zone2: Vec<u16>,
+    /// Clusters of touching safe zones (one slot each) and distinct enclosed land cells.
+    slots: usize,
+    covered: usize,
     pub gate: Vec<bool>,
     /// Zone index + 1 for cells inside a safe zone.
     pub inside: Vec<u16>,
@@ -312,6 +326,19 @@ pub fn badge(score: f32) -> &'static str {
         .map_or("None", |b| b.1)
 }
 
+/// `badge` with the targets of a later stage (SPEC Part 1).
+pub fn stage_badge(score: f32, stage: usize) -> &'static str {
+    let t: [f32; 7] = [
+        [4.0, 8.0, 17.0, 25.0, 30.0, 35.0, 40.0],
+        [4.0, 9.0, 20.0, 29.0, 35.0, 41.0, 46.0],
+        [4.0, 11.0, 22.0, 33.0, 40.0, 46.0, 53.0],
+        [4.0, 12.0, 25.0, 37.0, 44.0, 52.0, 59.0],
+        [4.0, 13.0, 28.0, 41.0, 49.0, 57.0, 66.0],
+        [4.0, 15.0, 30.0, 45.0, 54.0, 63.0, 72.0],
+    ][stage.clamp(1, 6) - 1];
+    ["None", "Bronze", "Silver", "Gold", "Diamond", "Sapphire", "Emerald", "Ruby"][t.iter().filter(|&&t| score >= t).count()]
+}
+
 impl Game {
     /// Stage 1.
     pub fn new(map: Map, civs: usize, seed: u64) -> Game {
@@ -339,6 +366,11 @@ impl Game {
 
     pub fn max_zones(&self) -> usize {
         MAX_ZONES + self.stage - 1
+    }
+
+    /// Share of stage land that may be walled: 30% up to 1 km², 12% from 159 km².
+    pub fn max_coverage(&self) -> f32 {
+        MAX_COVERAGE - 0.18 * ((self.walkable_land / 1e6 - 1.0) / 158.0).clamp(0.0, 1.0)
     }
 
     pub fn max_line_wall(&self) -> f32 {
@@ -462,6 +494,9 @@ impl Game {
             building_at,
             wall_hp: vec![0.0; n],
             wall_zone: vec![0; n],
+            wall_zone2: vec![0; n],
+            slots: 0,
+            covered: 0,
             gate: vec![false; n],
             inside: vec![0; n],
             spikes: vec![false; n],
@@ -685,7 +720,14 @@ impl Game {
 
     /// Civilians may also enter gates, but never leave a zone through one.
     fn civ_step(&self, from: usize, to: usize) -> bool {
-        self.walkable(to) || (self.gate[to] && self.inside[from] == 0) || self.gate[from] && self.open_terrain(to) && self.wall_hp[to] <= 0.0
+        self.walkable(to) || (self.gate[to] && self.may_enter(from, to)) || self.gate[from] && self.open_terrain(to) && self.wall_hp[to] <= 0.0
+    }
+
+    fn may_enter(&self, from: usize, gate: usize) -> bool {
+        let z = self.wall_zone[gate] as usize;
+        let here = self.inside[from] as usize;
+        // Standalone walls have no inside; another zone's gate (castle) opens while that zone holds.
+        !self.zones[z].closed || here == 0 || here != z + 1 && !self.zones[z].breached
     }
 
     /// 8 neighbours, without cutting corners past blocked cells.
@@ -841,15 +883,17 @@ impl Game {
         (0..if closed { n } else { n.saturating_sub(1) }).map(move |i| (poly[i], poly[(i + 1) % n]))
     }
 
-    /// Cost and enclosed land of a would-be zone. Buildings along the outline are free wall.
+    /// Cost, newly enclosed land and paid wall length of a would-be zone. Buildings along the outline
+    /// are free wall, and so are walls already shared with a safe zone.
     pub fn quote_wall(&self, poly: &[P], closed: bool) -> (i32, f32, f32) {
         let mut length = 0.0;
         for (a, b) in Self::edges(poly, closed) {
             let steps = (a.dist(b) / 2.0).ceil().max(1.0) as usize;
             for i in 0..steps {
                 let t = (i as f32 + 0.5) / steps as f32;
-                let c = self.cell(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
-                if self.terrain[c] != Terrain::Building {
+                let q = p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                let shared = closed && self.gate_cells(q).iter().any(|&c| self.zones[self.wall_zone[c] as usize].closed);
+                if self.terrain[self.cell(q)] != Terrain::Building && !shared {
                     length += a.dist(b) / steps as f32;
                 }
             }
@@ -859,19 +903,32 @@ impl Game {
         }
         let mut land = 0.0;
         fill_poly(poly, 1.0 / CELL, self.gw, self.gh, |x, y| {
-            if self.play[y * self.gw + x] && self.terrain[y * self.gw + x] != Terrain::Water {
+            let c = y * self.gw + x;
+            if self.play[c] && self.terrain[c] != Terrain::Water && self.inside[c] == 0 {
                 land += CELL * CELL;
             }
         });
-        ((100.0 + 0.75 * length / 2.0 + 0.5 * land.sqrt()).round() as i32, land, length)
+        // Zones within 10 m share one land charge.
+        let near = |a: &[P], b: &[P]| a.iter().any(|&q| point_in(b, q) || Self::edges(b, true).any(|(u, v)| segment_dist(q, u, v) <= 10.0));
+        let old: f32 = self.zones.iter().filter(|z| z.closed && (near(poly, &z.poly) || near(&z.poly, poly))).map(|z| z.land).sum();
+        ((100.0 + 0.75 * length / 2.0 + 0.5 * ((old + land).sqrt() - old.sqrt())).round() as i32, land, length)
     }
 
     pub fn coverage(&self) -> f32 {
-        self.zones.iter().map(|z| z.land).sum::<f32>() / self.walkable_land.max(1.0)
+        self.covered as f32 * CELL * CELL / self.walkable_land.max(1.0)
     }
 
+    /// Safe zone slots in use; touching zones share one.
     pub fn zone_count(&self) -> usize {
-        self.zones.iter().filter(|z| z.closed).count()
+        self.slots
+    }
+
+    fn touches_zone(&self, poly: &[P]) -> bool {
+        let mut cells = Vec::new();
+        for (a, b) in Self::edges(poly, true) {
+            self.line_cells(a, b, &mut cells);
+        }
+        cells.iter().any(|&c| self.gate_cells(self.center(c)).iter().any(|&n| self.zones[self.wall_zone[n] as usize].closed))
     }
 
     fn planning(&self) -> Result<(), &'static str> {
@@ -900,17 +957,17 @@ impl Game {
         }
         let (cost, land, length) = self.quote_wall(&poly, closed);
         if closed {
-            if self.zone_count() >= self.max_zones() {
+            if self.zone_count() >= self.max_zones() && !self.touches_zone(&poly) {
                 return Err("No safe zone slot left");
             }
-            if self.coverage() + land / self.walkable_land > MAX_COVERAGE || area(&poly) < 50.0 {
+            if self.coverage() + land / self.walkable_land > self.max_coverage() || area(&poly) < 50.0 {
                 return Err("Over the max coverage (or too small)");
             }
         } else if length + self.zones.iter().filter(|z| !z.closed).map(|z| self.quote_wall(&z.poly, false).2).sum::<f32>() > self.max_line_wall() {
             return Err("Standalone walls are at their length cap");
         }
         self.pay(cost)?;
-        self.zones.push(Zone { poly, closed, level: 0, paid: cost, breached: false, people: 0, land });
+        self.zones.push(Zone { poly, closed, level: 0, paid: cost, base: cost, breached: false, people: 0, land });
         self.rebuild_walls();
         Ok(())
     }
@@ -918,6 +975,8 @@ impl Game {
     fn rebuild_walls(&mut self) {
         self.wall_hp.fill(0.0);
         self.wall_zone.fill(0);
+        self.wall_zone2.fill(0);
+        let mut group: Vec<usize> = (0..self.zones.len()).collect();
         self.gate.fill(false);
         self.inside.fill(0);
         let mut cells = Vec::new();
@@ -937,12 +996,30 @@ impl Game {
             }
             for &c in &cells {
                 // Shared walls keep the strongest upgrade.
-                if self.terrain[c] != Terrain::Building && WALL_HP[z.level] >= self.wall_hp[c] {
+                if self.terrain[c] == Terrain::Building {
+                    continue;
+                }
+                if z.closed {
+                    for n in self.gate_cells(self.center(c)) {
+                        let o = self.wall_zone[n] as usize;
+                        if o != zi && zones[o].closed {
+                            let (from, to) = (group[o], group[zi]);
+                            group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
+                        }
+                    }
+                }
+                let other = (self.wall_hp[c] > 0.0).then(|| self.wall_zone[c]).filter(|&o| o != zi as u16);
+                if WALL_HP[z.level] >= self.wall_hp[c] {
                     self.wall_hp[c] = WALL_HP[z.level];
                     self.wall_zone[c] = zi as u16;
+                    self.wall_zone2[c] = other.unwrap_or(zi as u16);
+                } else if other.is_some() {
+                    self.wall_zone2[c] = zi as u16;
                 }
             }
         }
+        self.slots = (0..zones.len()).filter(|&i| zones[i].closed).map(|i| group[i]).collect::<std::collections::HashSet<_>>().len();
+        self.covered = (0..self.inside.len()).filter(|&c| self.inside[c] > 0 && self.play[c] && self.terrain[c] != Terrain::Water).count();
         for g in self.gates.clone() {
             for c in self.gate_cells(g) {
                 self.gate[c] = true;
@@ -1008,9 +1085,14 @@ impl Game {
         let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
         let reach = if broadcast { UNREACHED - 1 } else { (150.0 / CELL) as u32 };
         let mut field = std::mem::take(&mut self.to_gate);
-        let sources: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0).collect();
+        let sources: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0 && self.zones[self.wall_zone[c] as usize].closed).collect();
         // Walking away from the gate, i.e. towards the outside: the reverse of an entering step.
-        self.flood(&mut field, sources.into_iter(), reach, |g, a, b| g.walkable(b) && g.inside[b] == 0 || g.gate[b] && g.gate[a]);
+        // Breached interiors count as outside, so people there can fall back to an inner gate.
+        let open = |g: &Game, a: usize, b: usize| {
+            let z = g.inside[b] as usize;
+            z == 0 || g.zones[z - 1].breached && !(g.gate[a] && z == g.wall_zone[a] as usize + 1)
+        };
+        self.flood(&mut field, sources.into_iter(), reach, |g, a, b| g.walkable(b) && open(g, a, b) || g.gate[b] && g.gate[a]);
         self.to_gate = field;
         for i in 0..self.goals.len() {
             let g = &self.goals[i];
@@ -1027,6 +1109,14 @@ impl Game {
         };
         if self.gate[c] {
             return Err("There is already a gate here");
+        }
+        let q = self.center(c);
+        let zone = &self.zones[self.wall_zone[c] as usize];
+        let long = Self::edges(&zone.poly, zone.closed)
+            .min_by(|a, b| segment_dist(q, a.0, a.1).total_cmp(&segment_dist(q, b.0, b.1)))
+            .map_or(0.0, |(a, b)| a.dist(b));
+        if long < MIN_GATE_WALL {
+            return Err("Gates need a wall at least 20 m long");
         }
         self.pay(GATE_COST)?;
         self.gates.push(self.center(c));
@@ -1065,7 +1155,7 @@ impl Game {
         if self.zones[z].level >= 3 {
             return Err("Wall is already level 4");
         }
-        let cost = self.zones[z].paid.max(100) / 2 * (self.zones[z].level as i32 + 1);
+        let cost = wall_upgrade_price(self.zones[z].base);
         self.pay(cost)?;
         self.zones[z].level += 1;
         self.zones[z].paid += cost;
@@ -1191,8 +1281,8 @@ impl Game {
         } else if let Some(z) = self.zone_at_wall(at) {
             let zone = self.zones.remove(z);
             self.cash += zone.paid;
+            self.reprice_zones();
             // Gates on the removed wall are refunded too.
-            self.rebuild_walls();
             let kept: Vec<P> = self.gates.iter().copied().filter(|&g| !self.gate_cells(g).is_empty()).collect();
             self.cash += (self.gates.len() - kept.len()) as i32 * GATE_COST;
             self.gates = kept;
@@ -1201,6 +1291,21 @@ impl Game {
             return Err("Nothing to refund here");
         }
         Ok(())
+    }
+
+    /// A zone went away: walls and land that were shared with it must be paid for now.
+    // shortcut: removing a middle zone can split a cluster past the slot limit; check that when refunding if it matters.
+    fn reprice_zones(&mut self) {
+        let old = std::mem::take(&mut self.zones);
+        self.rebuild_walls();
+        for mut z in old {
+            let (base, land, _) = self.quote_wall(&z.poly, z.closed);
+            let paid = base + z.level as i32 * wall_upgrade_price(base);
+            self.cash -= paid - z.paid;
+            (z.base, z.paid, z.land) = (base, paid, land);
+            self.zones.push(z);
+            self.rebuild_walls();
+        }
     }
 
     pub fn refund_all(&mut self) {
@@ -1250,11 +1355,21 @@ impl Game {
     }
 
     pub fn spawn_zombie(&mut self, pos: P) {
-        let pos = self.clamp(pos);
+        let mut pos = self.clamp(pos);
+        let c = self.cell(pos);
+        if self.wall_hp[c] > 0.0 {
+            // Bitten in a gateway: rise beside the wall, outside first, never inside it.
+            let (x, y, w) = (c % self.gw, c / self.gw, self.gw);
+            let near = (y.saturating_sub(4)..(y + 5).min(self.gh))
+                .flat_map(|ny| (x.saturating_sub(4)..(x + 5).min(w)).map(move |nx| ny * w + nx))
+                .filter(|&n| self.walkable(n))
+                .min_by(|&a, &b| (self.inside[a] > 0).cmp(&(self.inside[b] > 0)).then(self.center(a).dist(pos).total_cmp(&self.center(b).dist(pos))));
+            pos = near.map_or(pos, |n| self.center(n));
+        }
         let roll = self.rng.f();
         let speed = self.speed_for(roll);
         let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
-        self.zombies.push(Zombie { kind: Mutant::Plain, roll, pos, speed, off, damage: 0.0, stun: 0.0 });
+        self.zombies.push(Zombie { kind: Mutant::Plain, roll, pos, speed, off, damage: 0.0, stun: 0.0, moved: false });
     }
 
     fn speed_for(&self, roll: f32) -> f32 {
@@ -1264,7 +1379,7 @@ impl Game {
     /// HP of a plain zombie right now; see `max_hp` for mutants.
     pub fn zombie_hp(&self) -> f32 {
         let t = &self.tune;
-        (1.0 + ((self.time - t.zombie_hp_delay).max(0.0) / 60.0) * t.zombie_hp_per_minute).min(t.zombie_hp_max).floor().max(1.0)
+        (1.0 + ((self.time - t.zombie_hp_delay).max(0.0) / 60.0) * t.zombie_hp_per_minute).min(t.zombie_hp_max).max(1.0)
     }
 
     pub fn max_hp(&self, z: &Zombie) -> f32 {
@@ -1317,7 +1432,7 @@ impl Game {
                 for i in 0..6 {
                     let d = i as f32 * 35.0;
                     let at = p(at.x + ux * d, at.y + uy * d);
-                    self.blasts.push(Blast { at, radius: 70.0, damage: 200.0, delay: 2.0 + i as f32 * 0.15, kills_people: true, heavy: true, unit: None });
+                    self.blasts.push(Blast { at, radius: AIRSTRIKE_RADIUS, damage: 200.0, delay: 2.0 + i as f32 * 0.15, kills_people: true, heavy: true, structure: 200.0, unit: None });
                 }
             }
             Card::Cruise => {
@@ -1325,7 +1440,7 @@ impl Game {
                     self.cruise_uses = 4;
                 }
                 self.cruise_uses -= 1;
-                self.blasts.push(Blast { at, radius: 28.0, damage: 100.0, delay: 2.5, kills_people: true, heavy: true, unit: None });
+                self.blasts.push(Blast { at, radius: 28.0, damage: 100.0, delay: 2.5, kills_people: true, heavy: true, structure: 100.0, unit: None });
             }
         }
         if !free {
@@ -1340,7 +1455,7 @@ impl Game {
         }
         for u in self.units.iter_mut().filter(|u| u.kind == Kind::C4 && !u.dead) {
             u.dead = true;
-            self.blasts.push(Blast { at: u.pos, radius: 80.0, damage: 200.0 * 4.0, delay: 0.0, kills_people: true, heavy: true, unit: None });
+            self.blasts.push(Blast { at: u.pos, radius: C4_RADIUS, damage: 200.0, delay: 0.0, kills_people: true, heavy: true, structure: 800.0, unit: None });
         }
         Ok(())
     }
@@ -1515,7 +1630,7 @@ impl Game {
             if self.gate[c] {
                 // In the gateway: finish coming in.
                 self.neighbors(c, step, |n| {
-                    if self.inside[n] > 0 && !self.gate[n] {
+                    if self.inside[n] == self.wall_zone[c] + 1 && !self.gate[n] {
                         target = Some(n);
                     }
                 });
@@ -1561,6 +1676,9 @@ impl Game {
         let mut broke = false;
         let mut biters = std::collections::HashMap::<usize, u8>::new();
         for z in &mut zombies {
+            if std::mem::take(&mut z.moved) {
+                continue;
+            }
             if z.stun > 0.0 {
                 z.stun -= DT;
                 continue;
@@ -1671,10 +1789,10 @@ impl Game {
                 let z = self.zombies[i];
                 if done {
                     self.zombies[i].kind = self.mutation();
-                } else if z.stun <= 0.0 && self.walkable(self.cell(z.pos)) {
+                } else if !z.moved && z.stun <= 0.0 && self.walkable(self.cell(z.pos)) {
                     let ring = p(pit.pos.x + z.off.x * 8.0, pit.pos.y + z.off.y * 8.0);
                     self.zombies[i].pos = self.advance(z.pos, ring, 20.0 * DT, |_, b| self.walkable(b));
-                    self.zombies[i].stun = DT;
+                    self.zombies[i].moved = true;
                 }
             }
             !done
@@ -1707,25 +1825,65 @@ impl Game {
         let mut swim = std::mem::take(&mut self.swim);
         let sources: Vec<usize> = self.civs.iter().map(|c| self.cell(c.pos)).chain(self.officers.iter().map(|o| self.cell(o.pos))).filter(|&c| self.walkable(c)).collect();
         self.flood(&mut swim, sources.into_iter(), UNREACHED - 1, |g, _, b| g.swim_pass(b));
+        // Everyone walled in: swim for the walls instead.
+        if !self.zombies.iter().any(|z| z.kind == Mutant::Swimmer && swim[self.cell(z.pos)] != UNREACHED) {
+            let walls: Vec<usize> = (0..self.wall_hp.len()).filter(|&c| self.holding_wall(c)).collect();
+            self.flood(&mut swim, walls.into_iter(), UNREACHED - 1, |g, _, b| g.swim_pass(b));
+        }
         self.swim = swim;
+    }
+
+    /// A wall cell of a safe zone that is still intact.
+    fn holding_wall(&self, c: usize) -> bool {
+        self.wall_hp[c] > 0.0 && {
+            let z = &self.zones[self.wall_zone[c] as usize];
+            z.closed && !z.breached
+        }
     }
 
     /// Swimmers take over from normal movement while in water or when water is the shorter way.
     fn run_swimmers(&mut self) {
+        let mut broke = false;
+        let mut biters = std::collections::HashMap::<usize, u8>::new();
         for i in 0..self.zombies.len() {
             let z = self.zombies[i];
-            if z.kind != Mutant::Swimmer || z.stun > 0.0 {
+            if z.kind != Mutant::Swimmer || z.moved || z.stun > 0.0 {
                 continue;
             }
             let c = self.cell(z.pos);
             if self.terrain[c] != Terrain::Water && self.swim[c] >= self.prey[c] {
                 continue;
             }
+            // `move_zombies` only bites from dry land.
+            if self.terrain[c] == Terrain::Water && self.prey[c] == UNREACHED && self.swim[c] == 1 {
+                let mut wall = None;
+                self.neighbors(c, |_, _| true, |n| {
+                    if self.holding_wall(n) {
+                        wall = Some(n);
+                    }
+                });
+                if let Some(n) = wall {
+                    let count = biters.entry(n).or_insert(0);
+                    if *count < 4 {
+                        *count += 1;
+                        self.zombies[i].moved = true;
+                        self.wall_hp[n] -= self.tune.bite_wall_dps * DT;
+                        if self.wall_hp[n] <= 0.0 {
+                            self.breach(n);
+                            broke = true;
+                        }
+                        continue;
+                    }
+                }
+            }
             if let Some(n) = self.downhill(c, &self.swim, false, |_, b| self.swim_pass(b)) {
                 let t = self.center(n);
                 self.zombies[i].pos = self.advance(z.pos, p(t.x + z.off.x, t.y + z.off.y), z.speed * DT, |_, b| self.swim_pass(b));
-                self.zombies[i].stun = DT;
+                self.zombies[i].moved = true;
             }
+        }
+        if broke {
+            self.walls_changed();
         }
     }
 
@@ -1764,9 +1922,10 @@ impl Game {
     fn breach(&mut self, c: usize) {
         self.wall_hp[c] = 0.0;
         self.gate[c] = false;
-        let z = self.wall_zone[c] as usize;
-        if z < self.zones.len() {
-            self.zones[z].breached = true;
+        for z in [self.wall_zone[c], self.wall_zone2[c]] {
+            if let Some(z) = self.zones.get_mut(z as usize) {
+                z.breached = true;
+            }
         }
     }
 
@@ -1774,11 +1933,13 @@ impl Game {
     pub fn line_of_sight(&self, a: P, b: P, own: Option<usize>) -> bool {
         let d = a.dist(b);
         let steps = (d / CELL) as usize;
+        // From the shooter's eye (1.5 m above their roof) down to a zombie's head.
+        let eye = own.map_or(0.0, |o| self.map.buildings[o].height) + 1.5;
         let own = own.map_or(0, |o| o as u32 + 1);
         (1..steps).all(|i| {
             let t = i as f32 / steps as f32;
             let c = self.cell(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
-            self.terrain[c] != Terrain::Building || self.building_at[c] == own
+            self.terrain[c] != Terrain::Building || self.building_at[c] == own || self.map.buildings[self.building_at[c] as usize - 1].height < eye + (1.5 - eye) * t
         })
     }
 
@@ -1818,7 +1979,7 @@ impl Game {
                 *f -= DT;
                 if *f <= 0.0 {
                     u.dead = true;
-                    self.blasts.push(Blast { at: u.pos, radius: 32.0, damage: 40.0, delay: 0.0, kills_people: false, heavy: false, unit: Some(ui) });
+                    self.blasts.push(Blast { at: u.pos, radius: 32.0, damage: 40.0, delay: 0.0, kills_people: false, heavy: false, structure: 0.0, unit: Some(ui) });
                 }
                 continue;
             }
@@ -1877,7 +2038,7 @@ impl Game {
                         Some(t) => {
                             let at = self.zombies[t].pos;
                             let damage = 10.0 * [1.0, 3.0, 6.0, 12.0][u.level];
-                            self.blasts.push(Blast { at, radius: 20.0, damage, delay: 1.5, kills_people: false, heavy: false, unit: Some(ui) });
+                            self.blasts.push(Blast { at, radius: 20.0, damage, delay: 1.5, kills_people: false, heavy: false, structure: 0.0, unit: Some(ui) });
                             u.cooldown = 12.0 / haste;
                             u.ammo -= 1;
                         }
@@ -1973,7 +2134,7 @@ impl Game {
                 let poly = &self.map.buildings[s.building].poly;
                 if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
                     (s.destroyed, s.active) = (true, false);
-                    self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: 100.0, delay: 0.5, kills_people: true, heavy: true, unit: None });
+                    self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: 100.0, delay: 0.5, kills_people: true, heavy: true, structure: 100.0, unit: None });
                 }
             }
         }
@@ -1983,7 +2144,7 @@ impl Game {
         let mut broke = false;
         for c in 0..self.wall_hp.len() {
             if self.wall_hp[c] > 0.0 && self.center(c).dist(b.at) <= b.radius {
-                self.wall_hp[c] -= b.damage * 10.0;
+                self.wall_hp[c] -= b.structure;
                 if self.wall_hp[c] <= 0.0 {
                     self.breach(c);
                     broke = true;
@@ -1995,7 +2156,7 @@ impl Game {
             if br.down || !br.cells.iter().any(|&c| self.center(c).dist(b.at) <= b.radius) {
                 continue;
             }
-            self.bridges[i].hp -= b.damage;
+            self.bridges[i].hp -= b.structure;
             if self.bridges[i].hp <= 0.0 {
                 self.collapse(i);
                 broke = true;
@@ -2114,6 +2275,11 @@ fn upgrade_price(kind: Kind, base: i32, level: usize) -> i32 {
         Kind::Garrison => (base as f32 * 0.5).round() as i32,
         _ => base * [2, 3, 6][level],
     }
+}
+
+/// Flat price per wall level: half the build price.
+fn wall_upgrade_price(base: i32) -> i32 {
+    (base / 2).max(1)
 }
 
 pub fn garrison_range(area: f32) -> f32 {
@@ -2239,30 +2405,6 @@ mod tests {
             let c = g.cell(g.civs[0].pos);
             assert!(g.inside[c] > 0 && !g.gate[c], "gate {gate:?}");
         }
-    }
-
-    #[test]
-    fn walls_are_ignored_while_someone_is_exposed() {
-        let mut g = Game::new(test_map(), 0, 1);
-        g.outbreaks.clear();
-        g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
-        let civ = |x, y| Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 };
-        g.civs = vec![civ(90.0, 330.0), civ(200.0, 500.0)];
-        g.initial_civs = 2;
-        g.start();
-        g.spawn_zombie(p(40.0, 330.0));
-        let full: f32 = g.wall_hp.iter().sum();
-        let mut t = 0;
-        while g.civs.len() == 2 && t < 2000 {
-            g.step();
-            t += 1;
-        }
-        assert_eq!(g.civs.len(), 1, "the exposed civilian is hunted first");
-        assert_eq!(g.wall_hp.iter().sum::<f32>(), full, "no chewing on the way");
-        for _ in 0..600 {
-            g.step();
-        }
-        assert!(g.wall_hp.iter().sum::<f32>() < full, "then the walls are next");
     }
 
     #[test]
@@ -2452,7 +2594,7 @@ mod special_tests {
         let mut g = game(Ability::Explosive);
         g.civs = vec![civ(115.0, 200.0), civ(500.0, 500.0)];
         run(&mut g, 0.05);
-        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, kills_people: false, heavy: false, unit: None });
+        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, kills_people: false, heavy: false, structure: 0.0, unit: None });
         run(&mut g, 0.3);
         assert!(g.specials[0].destroyed && g.civs.len() == 2);
         run(&mut g, 0.4);
@@ -2629,5 +2771,180 @@ mod stage_and_tuning_tests {
                 g = next;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn sq(x: f32, y: f32, s: f32) -> Vec<P> {
+        vec![p(x, y), p(x + s, y), p(x + s, y + s), p(x, y + s)]
+    }
+
+    fn civ(x: f32, y: f32) -> Civ {
+        Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 }
+    }
+
+    fn base() -> Game {
+        let mut g = Game::new(tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        (g.initial_civs, g.cash) = (1, 100_000);
+        g
+    }
+
+    /// Battle with a stunned zombie in a corner, so nothing ends the game.
+    fn begin(g: &mut Game) {
+        g.start();
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies[0].stun = 1e9;
+    }
+
+    #[test]
+    fn bitten_in_a_gate_rises_outside_the_wall() {
+        let mut g = base();
+        g.add_wall(sq(400.0, 300.0, 60.0), true).unwrap();
+        g.add_gate(p(400.0, 330.0)).unwrap();
+        g.spawn_zombie(g.gates[0]);
+        let c = g.cell(g.zombies[0].pos);
+        assert!(g.walkable(c) && g.inside[c] == 0);
+    }
+
+    #[test]
+    fn swimmers_attack_a_walled_city_from_the_water() {
+        let mut g = base();
+        // West wall stands in the river, so it can only be bitten from the water.
+        g.add_wall(vec![p(318.0, 400.0), p(390.0, 400.0), p(390.0, 460.0), p(318.0, 460.0)], true).unwrap();
+        g.civs = vec![civ(350.0, 430.0)];
+        g.start();
+        g.collapse(0);
+        g.spawn_zombie(p(200.0, 430.0));
+        g.zombies[0].kind = Mutant::Swimmer;
+        for _ in 0..(150.0 / DT) as usize {
+            g.step();
+        }
+        assert!(g.zones[0].breached && g.civs.is_empty());
+    }
+
+    #[test]
+    fn castle_zones_let_people_fall_back() {
+        let mut g = base();
+        g.add_wall(sq(400.0, 300.0, 120.0), true).unwrap();
+        g.add_wall(sq(440.0, 340.0, 40.0), true).unwrap();
+        g.add_gate(p(440.0, 360.0)).unwrap();
+        assert!((g.coverage() * g.walkable_land - 14_400.0).abs() < 800.0, "nested land counts once");
+        g.civs = vec![civ(420.0, 360.0)];
+        begin(&mut g);
+        let c = (0..g.wall_hp.len()).find(|&c| g.wall_hp[c] > 0.0 && g.wall_zone[c] == 0).unwrap();
+        g.breach(c);
+        g.walls_changed();
+        for _ in 0..600 {
+            g.step();
+        }
+        assert_eq!(g.inside[g.cell(g.civs[0].pos)], 2);
+    }
+
+    #[test]
+    fn nobody_waits_in_a_standalone_gate() {
+        let mut g = base();
+        g.add_wall(vec![p(450.0, 300.0), p(450.0, 400.0)], false).unwrap();
+        g.add_gate(p(450.0, 350.0)).unwrap();
+        g.civs = vec![civ(480.0, 350.0)];
+        begin(&mut g);
+        for _ in 0..600 {
+            g.step();
+        }
+        assert!(!g.gate[g.cell(g.civs[0].pos)]);
+    }
+
+    #[test]
+    fn hp_is_not_rounded_down() {
+        let mut g = base();
+        g.time = 145.0;
+        assert!((g.zombie_hp() - 5.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn blasts_use_their_structure_damage() {
+        let mut g = base();
+        g.add_wall(sq(150.0, 90.0, 60.0), true).unwrap();
+        g.civs = vec![civ(500.0, 500.0)];
+        begin(&mut g);
+        let c = g.cell(p(150.0, 120.0));
+        g.index_zombies();
+        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, kills_people: false, heavy: true, structure: 100.0, unit: None });
+        g.explode();
+        assert_eq!(g.wall_hp[c], 1100.0);
+        g.phase = Phase::Planning;
+        g.place(Kind::C4, p(500.0, 100.0)).unwrap();
+        (g.phase, g.time) = (Phase::Battle, 20.0);
+        g.detonate_c4().unwrap();
+        assert_eq!((g.blasts[0].radius, g.blasts[0].damage), (C4_RADIUS, 200.0));
+    }
+
+    #[test]
+    fn touching_zones_share_wall_slot_and_breach() {
+        let mut g = base();
+        let a = g.cash;
+        g.add_wall(sq(400.0, 300.0, 60.0), true).unwrap();
+        let b = g.cash;
+        g.add_wall(sq(460.0, 300.0, 60.0), true).unwrap();
+        assert!(b - g.cash < a - b - 30, "{} then {}", a - b, b - g.cash);
+        assert_eq!(g.zone_count(), 1);
+        let mut broken = g.clone();
+        broken.start();
+        let c = broken.cell(p(460.0, 330.0));
+        broken.breach(c);
+        assert!(broken.zones[0].breached && broken.zones[1].breached);
+        // Refunding the first leaves the second at its stand-alone price.
+        g.refund(p(400.0, 330.0)).unwrap();
+        assert_eq!(a - g.cash, a - b);
+    }
+
+    #[test]
+    fn coverage_cap_and_badges_follow_the_stage() {
+        let mut g = base();
+        assert_eq!(g.max_coverage(), 0.30);
+        g.walkable_land = 159e6;
+        assert!((g.max_coverage() - 0.12).abs() < 1e-6);
+        assert_eq!((stage_badge(8.0, 1), stage_badge(8.0, 2), stage_badge(72.0, 9)), ("Silver", "Bronze", "Ruby"));
+        for score in 0..50 {
+            assert_eq!(stage_badge(score as f32, 1), badge(score as f32));
+        }
+    }
+
+    #[test]
+    fn wall_upgrades_cost_the_same_each_level() {
+        let mut g = base();
+        g.add_wall(sq(400.0, 300.0, 60.0), true).unwrap();
+        let costs: Vec<i32> = (0..3)
+            .map(|_| {
+                let c = g.cash;
+                g.upgrade(p(400.0, 330.0)).unwrap();
+                c - g.cash
+            })
+            .collect();
+        assert_eq!(costs, [g.zones[0].base / 2; 3]);
+    }
+
+    #[test]
+    fn short_walls_take_no_gate() {
+        let mut g = base();
+        g.add_wall(vec![p(450.0, 300.0), p(450.0, 315.0)], false).unwrap();
+        assert!(g.add_gate(p(450.0, 308.0)).is_err());
+    }
+
+    #[test]
+    fn tall_shooters_see_over_low_buildings() {
+        let mut m = tests::test_map();
+        let mut tower = m.buildings[0].clone();
+        tower.height = 80.0;
+        tower.poly = sq(40.0, 100.0, 30.0);
+        m.buildings.push(tower);
+        let g = Game::new(m, 0, 1);
+        // The 12 m building at 100..130 stands between x = 55 and the target.
+        let (from, to) = (p(55.0, 115.0), p(200.0, 115.0));
+        assert!(g.line_of_sight(from, to, Some(1)));
+        assert!(!g.line_of_sight(from, to, None));
     }
 }

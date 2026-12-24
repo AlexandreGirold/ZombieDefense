@@ -9,7 +9,7 @@ mod view;
 use macroquad::prelude::*;
 use map::{p, Map, P};
 use sim::{Card, Game, Kind, Order, Phase, DT, GATE_COST};
-use view::{Cam, Effect};
+use view::{Cam, Effect, Trail};
 
 const PARIS: &str = include_str!("../maps/paris.map");
 const HELSINKI: &str = include_str!("../maps/helsinki.map");
@@ -44,6 +44,11 @@ pub enum Action {
     NewPlan,
     SwitchMap,
     Classes,
+    Panel,
+    /// Control panel: knob index and direction.
+    Turn(usize, i32),
+    ResetTuning,
+    NextStage,
 }
 
 pub struct App {
@@ -58,6 +63,7 @@ pub struct App {
     walls: Vec<(usize, f32, bool)>,
     tint: Vec<(usize, usize)>,
     effects: Vec<Effect>,
+    trail: Trail,
     pub tool: Tool,
     /// Corners of the zone or wall being drawn.
     pub points: Vec<P>,
@@ -72,6 +78,8 @@ pub struct App {
     pub custom_map: bool,
     /// [C]: colour the special buildings by class.
     pub classes: bool,
+    /// The control panel is open; holds whether the battle was already paused.
+    pub panel: Option<bool>,
 }
 
 fn down_count(g: &Game) -> usize {
@@ -96,11 +104,17 @@ fn main_crowd(g: &Game) -> P {
     g.civs.iter().step_by(40).map(|c| c.pos).max_by_key(|&q| near(q)).unwrap_or(p(g.map.w * 0.5, g.map.h * 0.5))
 }
 
+/// Fill the window with the current stage, centred on the main crowd.
+pub fn start_cam(g: &Game, screen: (f32, f32)) -> Cam {
+    let stage_width = g.stage_poly().map(|poly| poly.iter().map(|q| q.x).fold(f32::MIN, f32::max) - poly.iter().map(|q| q.x).fold(f32::MAX, f32::min));
+    Cam::cover(g.map.w, g.map.h, screen, main_crowd(g), stage_width.map_or(0.0, |w| screen.0 / w))
+}
+
 impl App {
     fn new(map: Map, custom_map: bool) -> App {
         let game = Game::new(map.clone(), CIVILIANS, SEED);
         App {
-            cam: Cam::cover(map.w, map.h, (screen_width(), screen_height()), main_crowd(&game)),
+            cam: start_cam(&game, (screen_width(), screen_height())),
             city: view::raster(&game),
             bridge_lines: view::bridge_lines(&game),
             game,
@@ -110,6 +124,7 @@ impl App {
             walls: Vec::new(),
             tint: Vec::new(),
             effects: Vec::new(),
+            trail: Trail::default(),
             tool: Tool::None,
             points: Vec::new(),
             drag: None,
@@ -121,6 +136,7 @@ impl App {
             message: None,
             custom_map,
             classes: false,
+            panel: None,
         }
     }
 
@@ -180,37 +196,71 @@ impl App {
             }
             Action::NewPlan => {
                 self.snapshot = None;
-                self.restore(Game::new(self.map.clone(), CIVILIANS, SEED));
+                self.restore(Game::new_stage(self.map.clone(), CIVILIANS, SEED, self.game.stage));
+            }
+            Action::NextStage => {
+                if let (Phase::Won, Some(g)) = (self.game.phase, self.game.next_stage()) {
+                    self.snapshot = None;
+                    self.restore(g);
+                }
+            }
+            Action::Panel => match self.panel.take() {
+                Some(was_paused) => self.paused = was_paused,
+                None => {
+                    self.panel = Some(self.paused);
+                    self.paused = true;
+                    self.drag = None;
+                }
+            },
+            Action::Turn(i, dir) => {
+                ui::turn(&mut self.game.tune, i, dir);
+                self.game.apply_tuning();
+            }
+            Action::ResetTuning => {
+                self.game.tune = Default::default();
+                self.game.apply_tuning();
             }
             Action::SwitchMap => {
                 if self.game.phase == Phase::Planning {
                     let now = MAPS.iter().position(|m| Map::parse(m.1).is_ok_and(|x| x.name == self.map.name)).unwrap_or(0);
                     let text = MAPS[(now + 1) % MAPS.len()].1;
                     let map = Map::parse(text).expect("embedded map");
-                    let mouse = self.mouse;
-                    *self = App::new(map, false);
+                    let (mouse, tune, stage) = (self.mouse, self.game.tune.clone(), self.game.stage);
+                    *self = App::new(map.clone(), false);
                     self.mouse = mouse;
+                    self.game.tune = tune;
+                    self.restore(Game::new_stage(map, CIVILIANS, SEED, stage));
                 }
             }
         }
     }
 
     fn restore(&mut self, mut g: Game) {
+        // The control panel's values survive retry, new plan and the next stage.
+        g.tune = self.game.tune.clone();
+        g.apply_tuning();
+        let new_stage = g.stage != self.game.stage;
         g.dirty = true;
         g.fx.clear();
         // Fallen bridges stand again: redraw the city from the restored terrain.
-        let redraw = down_count(&g) != self.bridges_down;
+        let redraw = new_stage || down_count(&g) != self.bridges_down;
         self.game = g;
         if redraw {
             self.bridges_down = usize::MAX;
         }
         self.effects.clear();
+        self.trail = Trail::default();
         self.tool = Tool::None;
         self.points.clear();
         self.drag = None;
         self.aiming = None;
         self.paused = false;
+        self.panel = None;
         self.sync();
+        if new_stage {
+            self.bridge_lines = view::bridge_lines(&self.game);
+            self.cam = start_cam(&self.game, self.cam.screen);
+        }
     }
 
     /// Refresh cached drawing data after the game changed.
@@ -229,14 +279,26 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn redraw_city(&mut self) {
+        self.city = view::raster(&self.game);
+    }
+
     /// Advance the battle and effects by `dt` real seconds; returns the sim steps taken.
     pub fn update(&mut self, dt: f32) -> u32 {
         let mut steps = 0;
         if self.game.phase == Phase::Battle && !self.paused {
             steps = take_steps(&mut self.accum, dt.min(0.1) * self.speed);
-            for _ in 0..steps {
+            for i in 0..steps {
+                if i + 1 == steps {
+                    let g = &self.game;
+                    self.trail.civs = g.civs.iter().map(|c| c.pos).collect();
+                    self.trail.zombies = g.zombies.iter().map(|z| z.pos).collect();
+                    self.trail.officers = g.officers.iter().map(|o| o.pos).collect();
+                }
                 self.game.step();
             }
+            self.trail.alpha = self.accum / DT;
         }
         if !self.paused {
             self.effects.retain_mut(|e| {
@@ -342,13 +404,9 @@ impl App {
         }
         self.cam.screen = screen;
         let planning = self.game.phase == Phase::Planning;
-        let battle = self.game.phase == Phase::Battle;
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-        // D is both "pan right" and "detonate": it detonates only while there is C4 to set off.
-        let live_c4 = battle && self.game.units.iter().any(|u| u.kind == Kind::C4 && !u.dead);
-
         let down = |k: KeyCode| is_key_down(k) as i32 as f32;
-        let right = down(KeyCode::Right).max(if live_c4 { 0.0 } else { down(KeyCode::D) });
+        let right = down(KeyCode::Right).max(down(KeyCode::D));
         let left = down(KeyCode::Left).max(down(KeyCode::A));
         let pan = 700.0 * dt / self.cam.zoom;
         self.cam.center.x += (right - left) * pan;
@@ -363,6 +421,8 @@ impl App {
         if wheel != 0.0 {
             self.cam.zoom_at(self.mouse, if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 });
         }
+        // Pan, zoom and resize all end here.
+        self.cam.clamp(self.game.map.w, self.game.map.h);
 
         // Shift + right mouse: aim the sniper nearest to where the press started.
         if shift && is_mouse_button_pressed(MouseButton::Right) {
@@ -383,6 +443,17 @@ impl App {
         }
 
         use KeyCode as K;
+        if is_key_pressed(K::P) || self.panel.is_some() && is_key_pressed(K::Escape) {
+            self.act(Action::Panel);
+        }
+        if self.panel.is_some() {
+            if is_mouse_button_pressed(MouseButton::Left) {
+                if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+                    self.act(b.action);
+                }
+            }
+            return;
+        }
         let keys = [
             (K::Key1, Tool::Place(Kind::Garrison)),
             (K::Key2, Tool::Place(Kind::Mortar)),
@@ -418,13 +489,13 @@ impl App {
         if is_key_pressed(K::Space) {
             self.act(if planning { Action::Ready } else { Action::Pause });
         }
-        if is_key_pressed(K::D) && live_c4 {
+        if is_key_pressed(K::K) && self.game.phase == Phase::Battle {
             self.act(Action::Detonate);
         }
         if is_key_pressed(K::R) && !planning {
             self.act(Action::Retry);
         }
-        if is_key_pressed(K::N) && !planning {
+        if is_key_pressed(K::N) && matches!(self.game.phase, Phase::Won | Phase::Lost) {
             self.act(Action::NewPlan);
         }
         if is_key_pressed(K::M) && planning && !self.custom_map {
@@ -436,8 +507,12 @@ impl App {
         if is_key_pressed(K::Backspace) {
             self.points.pop();
         }
-        if (is_key_pressed(K::Enter) || is_key_pressed(K::KpEnter)) && !self.points.is_empty() {
-            self.finish_shape(false);
+        if is_key_pressed(K::Enter) || is_key_pressed(K::KpEnter) {
+            if self.game.phase == Phase::Won {
+                self.act(Action::NextStage);
+            } else if !self.points.is_empty() {
+                self.finish_shape(false);
+            }
         }
 
         if is_mouse_button_pressed(MouseButton::Left) {
@@ -487,7 +562,7 @@ impl App {
 
     pub fn draw(&self) {
         clear_background(Color::from_rgba(12, 12, 18, 255));
-        view::world(&self.cam, &self.game, &self.city, &self.walls, &self.tint, &self.effects, get_time() as f32);
+        view::world(&self.cam, &self.game, &self.city, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
         if self.classes {
             view::classes(&self.cam, &self.game);
         }
@@ -579,7 +654,7 @@ mod app_tests {
     #[test]
     fn start_view_leaves_no_margins() {
         for center in [p(0.0, 0.0), p(2900.0, 1600.0)] {
-            let cam = Cam::cover(2930.0, 1648.0, (1600.0, 900.0), center);
+            let cam = Cam::cover(2930.0, 1648.0, (1600.0, 900.0), center, 0.0);
             let (a, b) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(1600.0, 900.0)));
             assert!(a.x > -1.0 && a.y > -1.0 && b.x < 2931.0 && b.y < 1649.0);
         }
@@ -587,7 +662,7 @@ mod app_tests {
 
     #[test]
     fn zoom_keeps_the_cursor_point() {
-        let mut cam = Cam::fit(1000.0, 1600.0, (1600.0, 900.0));
+        let mut cam = Cam::cover(1000.0, 1600.0, (1600.0, 900.0), p(500.0, 800.0), 0.0);
         let s = vec2(900.0, 300.0);
         let before = cam.to_world(s);
         cam.zoom_at(s, 3.0);

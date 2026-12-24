@@ -30,9 +30,13 @@
   window.alert = fail; // miniquad reports WebGL problems with alert()
   addEventListener("error", function (e) { fail(e.message); });
   addEventListener("unhandledrejection", function (e) { fail(String(e.reason)); });
-  // miniquad only logs load errors and Rust panics
+  // miniquad logs Rust panics and load errors here, next to harmless GL notices: only the former are fatal
   var log = console.error;
-  console.error = function () { log.apply(console, arguments); fail(Array.prototype.join.call(arguments, " ")); };
+  console.error = function () {
+    log.apply(console, arguments);
+    var msg = Array.prototype.join.call(arguments, " ");
+    if (arguments[0] instanceof Error || /panicked|failed to load|version mismatch/i.test(msg)) fail(msg);
+  };
   addEventListener("contextmenu", function (e) { e.preventDefault(); });
   addEventListener("keydown", function (e) { if (/^F[1-5]$/.test(e.key)) e.preventDefault(); }, true);
   if (!window.WebAssembly) fail("This browser does not support WebAssembly.");

@@ -173,8 +173,7 @@ impl Map {
                 ("L", _) => m.land.push(pts),
                 ("P", _) => m.parks.push(pts),
                 ("B", Some(height)) if pts.len() >= 3 => {
-                    let n = pts.len() as f32;
-                    let center = p(pts.iter().map(|q| q.x).sum::<f32>() / n, pts.iter().map(|q| q.y).sum::<f32>() / n);
+                    let center = roof_point(&pts);
                     let area = area(&pts);
                     m.buildings.push(Building { height, poly: pts, center, area });
                 }
@@ -191,6 +190,35 @@ impl Map {
         }
         Ok(m)
     }
+}
+
+/// The area centroid, or the building cell nearest to it when the centroid's cell is off the roof.
+fn roof_point(poly: &[P]) -> P {
+    // Coordinates relative to the first corner keep f32 precision.
+    let o = poly[0];
+    let (mut a, mut x, mut y) = (0.0, 0.0, 0.0);
+    for i in 0..poly.len() {
+        let (u, v) = (poly[i], poly[(i + 1) % poly.len()]);
+        let k = (u.x - o.x) * (v.y - o.y) - (v.x - o.x) * (u.y - o.y);
+        a += k;
+        x += (u.x + v.x - 2.0 * o.x) * k;
+        y += (u.y + v.y - 2.0 * o.y) * k;
+    }
+    let c = if a.abs() > 1e-3 { p(o.x + x / (3.0 * a), o.y + y / (3.0 * a)) } else { o };
+    let mid = |v: f32| ((v / CELL).floor() + 0.5) * CELL;
+    if point_in(poly, p(mid(c.x), mid(c.y))) {
+        return c;
+    }
+    let (w, h) = poly.iter().fold((0.0f32, 0.0f32), |m, q| (m.0.max(q.x), m.1.max(q.y)));
+    let mut best = c;
+    let mut best_d = f32::MAX;
+    fill_poly(poly, 1.0 / CELL, (w / CELL) as usize + 1, (h / CELL) as usize + 1, |x, y| {
+        let q = p((x as f32 + 0.5) * CELL, (y as f32 + 0.5) * CELL);
+        if q.dist(c) < best_d {
+            (best, best_d) = (q, q.dist(c));
+        }
+    });
+    best
 }
 
 /// Calls `f(x, y)` for every pixel of a `w`×`h` raster whose centre is inside the polygon.
@@ -239,5 +267,17 @@ pub fn fill_line(pts: &[P], width: f32, scale: f32, w: usize, h: usize, mut f: i
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roof_point_is_on_the_roof() {
+        // L shape whose centroid is in the notch.
+        let l = [p(0.0, 0.0), p(60.0, 0.0), p(60.0, 9.0), p(9.0, 9.0), p(9.0, 60.0), p(0.0, 60.0)];
+        assert!(point_in(&l, roof_point(&l)));
     }
 }
