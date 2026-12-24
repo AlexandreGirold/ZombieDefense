@@ -50,11 +50,17 @@ pub fn input(app: &mut App) {
     let at = app.mouse;
     let left = is_mouse_button_pressed(MouseButton::Left);
     let right = is_mouse_button_pressed(MouseButton::Right);
+    if left {
+        app.sound.click();
+    }
     if let Some((row, i)) = app.picker {
         if left || right || app.hit(Act::Cancel) {
             let hit = choices(app, row).into_iter().find(|c| c.1.contains(at));
             app.picker = None;
             if let Some((item, _)) = hit.filter(|_| left) {
+                if matches!(item, Item::Perk(p) if !app.perk_open(p)) {
+                    return app.say(Err("Locked: see the city screen"));
+                }
                 let r = match Item::all(row).iter().position(|&x| x == item) {
                     Some(n) => app.run(Cmd::Choose(row, i, n)),
                     None => Ok(()),
@@ -139,6 +145,7 @@ fn price(app: &App, item: Item) -> String {
         Item::Deploy(Deploy::Ship) => format!("${}+", t.vehicles[VKind::Battleship as usize].cost),
         Item::Card(c) if app.game.level(c) >= MAX_LEVEL => "max".into(),
         Item::Card(c) => format!("{} SP", app.game.card_cost(c)),
+        Item::Perk(p) if !app.perk_open(p) => "LOCKED".into(),
         Item::Perk(_) => "MAP".into(),
     }
 }

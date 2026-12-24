@@ -393,6 +393,7 @@ impl App {
         let new_city = map.name != self.map.name || game.stage != self.game.stage;
         self.map = map;
         self.round_seed = seed;
+        self.cities = None;
         self.snapshot = None;
         self.tool = Tool::None;
         self.points.clear();

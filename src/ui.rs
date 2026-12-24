@@ -426,9 +426,13 @@ pub fn buttons(app: &App) -> Vec<Button> {
     if app.versus.is_none() {
         out.push(button(8.0, 134.0, 118.0, 22.0, "Keys...", "", Action::Keys, false));
         if g.phase == Phase::Planning {
-            out.push(button(130.0, 134.0, 170.0, 22.0, "TWO PLAYERS", "", Action::Versus(crate::versus::VAct::Open), true));
+            out.push(button(8.0, 160.0, 170.0, 22.0, "TWO PLAYERS", "", Action::Versus(crate::versus::VAct::Open), true));
         }
     }
+    let volume = if app.sound.muted { "Sound off".into() } else { format!("Sound {}%", app.sound.volume) };
+    out.push(button(130.0, 134.0, 34.0, 22.0, "-", "", Action::Volume(-1), false));
+    out.push(button(168.0, 134.0, 110.0, 22.0, volume, "", Action::Mute, app.sound.muted));
+    out.push(button(282.0, 134.0, 34.0, 22.0, "+", "", Action::Volume(1), false));
     // The view selector, on the left under the loadout hint.
     if matches!(g.phase, Phase::Planning | Phase::Battle) {
         for (i, label) in ["Normal".into(), k(Act::View, "Buildings"), "Ground".into()].into_iter().enumerate() {
@@ -471,7 +475,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(x, h - BOTTOM + 48.0, 220.0, 28.0, k(Act::Loadout, "LOADOUT"), format!("{} SP", g.sp), Action::Loadout, false));
             out.push(button(x, h - BOTTOM + 79.0, 220.0, 19.0, "REFUND ALL", "", Action::RefundAll, false));
             if !app.custom_map {
-                out.push(button(x, h - BOTTOM + 100.0, 220.0, 19.0, k(Act::SwitchMap, "Map"), g.map.name.clone(), Action::SwitchMap, false));
+                out.push(button(x, h - BOTTOM + 100.0, 220.0, 19.0, k(Act::SwitchMap, "City"), g.map.name.clone(), Action::SwitchMap, false));
             }
         }
         Phase::Battle => {
@@ -505,6 +509,9 @@ pub fn buttons(app: &App) -> Vec<Button> {
             if g.phase == Phase::Won && g.stage < g.stage_count() {
                 out.push(button(w * 0.5 - 210.0, y + 48.0, 420.0, 40.0, k(Act::Confirm, "Next stage"), "", Action::NextStage, true));
             }
+            if !app.custom_map {
+                out.push(button(w * 0.5 - 210.0, y + 96.0, 420.0, 30.0, k(Act::SwitchMap, "City select"), "", Action::SwitchMap, false));
+            }
         }
     }
     if let Some(Sel::Unit(i)) = app.selected {
@@ -518,7 +525,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
     if list_shown(app) {
         for (n, i) in top_units(g).into_iter().enumerate() {
             let u = &g.units[i];
-            out.push(button(w - 200.0, 176.0 + n as f32 * 23.0, 200.0, 21.0, format!("{} {}", u.kind.name(), u.level + 1), u.kills.to_string(), Action::Look(i), false));
+            out.push(button(w - 200.0, 176.0 + n as f32 * 23.0, 200.0, 21.0, format!("{}  lvl {}", u.kind.name(), u.level + 1), u.kills.to_string(), Action::Look(i), false));
         }
     }
     if let Some(Sel::Special(i)) = app.selected {
@@ -566,7 +573,7 @@ fn ticks(app: &App) {
 }
 
 fn end_rect() -> Rect {
-    Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - 270.0).max(0.0), 520.0, 540.0)
+    Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - 290.0).max(0.0), 520.0, 580.0)
 }
 
 /// The badge reached, the next step, and what each kind of gun did for its price.

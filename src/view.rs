@@ -1481,6 +1481,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
                     }
                 }
             }
+            Fx::Launch(_) => {}
             Fx::Boom(at, r) => {
                 let k = (e.ttl / 0.4).clamp(0.0, 1.0);
                 light.dot(cam.to_screen(at), r * (4.0 - 1.5 * k) * cam.zoom, Color::new(1.0, 0.5, 0.15, k));
