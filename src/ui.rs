@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{PARA_ARRIVAL, Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::keys::{Act, TABLE};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
@@ -213,27 +213,17 @@ fn key_menu(app: &App, warning: &str) {
     text(warning, r.x + 16.0, r.y + r.h - 58.0, 20.0, GOLD);
 }
 
-// shortcut: copy of view.rs `lift` (private there) so clicks hit roofs as drawn; use a view fn once one is public.
-fn roof_screen(app: &App, q: P, height: f32) -> Vec2 {
-    let (cam, s) = (&app.cam, app.cam.to_screen(q));
-    if cam.zoom < cam.close() {
-        return s;
-    }
-    s + (s - vec2(cam.screen.0, cam.screen.1) * 0.5) * (height / 450.0).min(0.12) - vec2(0.0, height.min(60.0) * 0.16 * cam.zoom)
-}
-
 /// What a click with no tool selects: a sniper's icon first, then a special building's roof or footprint.
 pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
     let g = &app.game;
     let at = app.cam.to_world(s);
-    let height = |b: Option<usize>| b.map_or(0.0, |b| g.map.buildings[b].height);
-    let sniper = g.units.iter().position(|u| u.kind.cone().is_some() && !u.dead && roof_screen(app, u.pos, height(u.building)).distance(s) <= view::unit_size(&app.cam).max(12.0));
+    let sniper = g.units.iter().position(|u| u.kind.cone().is_some() && !u.dead && view::unit_screen(&app.cam, g, u).distance(s) <= view::unit_size(&app.cam).max(12.0));
     if let Some(i) = sniper {
         return Some(Sel::Unit(i));
     }
     let special = g.specials.iter().position(|x| {
         let b = &g.map.buildings[x.building];
-        let roof: Vec<P> = b.poly.iter().map(|&q| roof_screen(app, q, b.height)).map(|v| p(v.x, v.y)).collect();
+        let roof: Vec<P> = b.poly.iter().map(|&q| view::lift(&app.cam, app.cam.to_screen(q), b.height)).map(|v| p(v.x, v.y)).collect();
         point_in(&roof, p(s.x, s.y)) || g.building_under(at) == Some(x.building)
     });
     if let Some(i) = special {
@@ -547,18 +537,17 @@ fn ghost(app: &App) {
         Tool::Place(kind) => {
             let q = app.quote(kind, at);
             let (pos, building) = g.quote_unit(kind, at).map_or((at, None), |q| (q.2, q.3));
+            let ghost = Unit { kind, pos, building, level: 0, base: 0, paid: 0, aim: aim_at(g, pos), ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
             if building.is_some() || !kind.on_roof() {
-                let ghost = Unit { kind, pos, building, level: 0, base: 0, paid: 0, aim: aim_at(g, pos), ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
                 range_of(app, &ghost);
             }
-            match building {
-                Some(b) => view::held_block(cam, g, b, if q.is_ok() { 0.8 } else { 0.4 }),
-                None => view::unit_icon(cam, kind, pos, if q.is_ok() { 0.8 } else { 0.35 }),
+            if let Some(b) = building {
+                view::held_block(cam, g, b, if q.is_ok() { 0.8 } else { 0.4 });
             }
+            view::unit_ghost(cam, g, &app.fleet, &ghost, q.is_ok());
             tips.push((kind.name().to_string(), INK));
             tips.push(price(q));
-            if let (Kind::Garrison, Some(b)) = (kind, building) {
-                let ghost = Unit { kind, pos, building: Some(b), level: 0, base: 0, paid: 0, aim: 0.0, ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
+            if kind == Kind::Garrison && building.is_some() {
                 tips.push((format!("range {:.0} m", g.reach(&ghost).map_or(0.0, |r| r.1)), DIM));
             }
         }
@@ -660,7 +649,13 @@ fn ghost(app: &App) {
             tips.push((card.name().to_string(), INK));
             let radius = card.row().map_or(0.0, |r| g.tune.weapons[r].radius);
             match card {
-                Card::Paratroopers => view::circle(cam, at, 12.0, 2.0, SKYBLUE),
+                Card::Paratroopers => {
+                    let from = app.drag.unwrap_or(at);
+                    view::line(cam, from, at, 2.0, SKYBLUE);
+                    view::circle(cam, from, 8.0, 2.0, SKYBLUE);
+                    view::circle(cam, at, 8.0, 2.0, SKYBLUE);
+                    drag_hint(&mut tips, PARA_ARRIVAL * g.quick());
+                }
                 Card::Cruise => view::danger(cam, at, radius),
                 Card::Cluster | Card::FireBomb => view::danger(cam, at, CLUSTER_RADIUS),
                 Card::Gas => view::circle(cam, at, radius, 2.0, GREEN),
@@ -684,7 +679,7 @@ fn ghost(app: &App) {
                         let d = i as f32 * 35.0;
                         view::danger(cam, p(from.x + ux * d, from.y + uy * d), radius);
                     }
-                    tips.push(("drag to set direction".into(), DIM));
+                    drag_hint(&mut tips, g.tune.weapons[crate::tuning::AIRSTRIKE].reload * g.quick());
                 }
             }
         }
@@ -693,6 +688,12 @@ fn ghost(app: &App) {
     if !tips.is_empty() && !covers(app, app.mouse) {
         tooltip(app.mouse, &tips);
     }
+}
+
+fn drag_hint(tips: &mut Vec<(String, Color)>, seconds: f32) {
+    tips.push(("Use: Click and Drag".into(), INK));
+    tips.push((format!("Arrives in: {seconds:.0} s"), SKYBLUE));
+    tips.push(("RMB: cancel".into(), INK));
 }
 
 fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
