@@ -3,6 +3,113 @@
 use super::*;
 use std::f32::consts::TAU;
 
+/// Slots per row: planning units, battle cards, perks.
+pub const ROWS: [usize; 3] = [7, 7, 3];
+/// Skill points by starting civilians (sg's benchmark table), straight lines in between.
+const SP_TABLE: [(f32, f32); 16] = [(18339.0, 2.0), (19600.0, 3.0), (26842.0, 4.0), (28339.0, 5.0), (41043.0, 8.0), (52981.0, 10.0), (54941.0, 11.0), (61143.0, 12.0), (71861.0, 14.0), (122591.0, 21.0), (161782.0, 26.0), (183154.0, 28.0), (206079.0, 31.0), (215161.0, 32.0), (446346.0, 50.0), (497291.0, 53.0)];
+
+pub fn starting_sp(civs: usize) -> u32 {
+    let c = civs as f32;
+    if c <= SP_TABLE[0].0 {
+        return 2;
+    }
+    let i = SP_TABLE.iter().position(|r| c <= r.0).unwrap_or(SP_TABLE.len() - 1);
+    let ((x0, y0), (x1, y1)) = (SP_TABLE[i - 1], SP_TABLE[i]);
+    (y0 + (y1 - y0) * (c - x0) / (x1 - x0)).round() as u32
+}
+
+/// Something planning keys can place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deploy {
+    Unit(super::Kind),
+    Ship,
+}
+
+/// A rule for the whole map.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Perk {
+    ExtraZones,
+    WeakBridges,
+    GasBlasts,
+    ExplodingOfficers,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Item {
+    Deploy(Deploy),
+    Card(Card),
+    Perk(Perk),
+}
+
+pub type Slots = [[Option<Item>; 7]; 3];
+
+/// The seven units the number keys started with.
+pub fn default_slots() -> Slots {
+    use super::Kind as K;
+    let mut slots: Slots = [[None; 7]; 3];
+    for (slot, k) in slots[0].iter_mut().zip([K::Garrison, K::Mortar, K::Sniper, K::Spikes, K::Turret, K::Mine, K::C4]) {
+        *slot = Some(Item::Deploy(Deploy::Unit(k)));
+    }
+    slots
+}
+
+impl Item {
+    /// Everything that can go in a row.
+    pub fn all(row: usize) -> Vec<Item> {
+        use super::Kind as K;
+        match row {
+            0 => [K::Garrison, K::Mortar, K::Sniper, K::Spikes, K::Turret, K::Mine, K::C4, K::Railgun, K::Howitzer, K::Mlrs, K::FireMortar, K::GasMortar, K::ChemMine, K::Napalm, K::Oil]
+                .into_iter()
+                .map(|k| Item::Deploy(Deploy::Unit(k)))
+                .chain([Item::Deploy(Deploy::Ship)])
+                .collect(),
+            1 => Card::ALL.into_iter().map(Item::Card).collect(),
+            _ => [Perk::ExtraZones, Perk::WeakBridges, Perk::GasBlasts, Perk::ExplodingOfficers].into_iter().map(Item::Perk).collect(),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Item::Deploy(Deploy::Unit(k)) => k.name(),
+            Item::Deploy(Deploy::Ship) => "Battleship",
+            Item::Card(c) => c.name(),
+            Item::Perk(Perk::ExtraZones) => "Extra Safe Zones",
+            Item::Perk(Perk::WeakBridges) => "Weak Bridges",
+            Item::Perk(Perk::GasBlasts) => "Gas Blasts",
+            Item::Perk(Perk::ExplodingOfficers) => "Exploding Officers",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        use super::Kind as K;
+        match self {
+            Item::Deploy(Deploy::Unit(k)) => match k {
+                K::Garrison => "Rooftop squad firing fast at the nearest zombie. Bigger roofs reach further.",
+                K::Mortar => "Lobs blasts into the thickest crowd in range.",
+                K::Sniper => "Long, narrow cone of fire. You choose where it points.",
+                K::Spikes => "Cheap street strip that slows zombies.",
+                K::Turret => "Very fast, short range, one magazine.",
+                K::Mine => "Goes off shortly after a zombie steps near.",
+                K::C4 => "Huge charge you set off yourself. Breaks bridges and walls.",
+                K::Railgun => "Bolt that pierces a whole line. You aim it.",
+                K::Howitzer => "Very long range shells with a wide blast.",
+                K::Mlrs => "Volleys of rockets, then a long reload.",
+                K::FireMortar => "Sets the ground on fire.",
+                K::GasMortar => "Gas cloud that stuns whoever is in it.",
+                K::ChemMine => "Mine that stuns instead of killing.",
+                K::Napalm => "Drum you set alight yourself.",
+                K::Oil => "Slick that burns when fire reaches it.",
+            },
+            Item::Deploy(Deploy::Ship) => "Moored on open water, shells from far away.",
+            Item::Card(c) => c.about(),
+            Item::Perk(Perk::ExtraZones) => "Draw 3 more safe zones.",
+            Item::Perk(Perk::WeakBridges) => "Bridges start the battle at 28% health.",
+            Item::Perk(Perk::GasBlasts) => "Explosions leave a short stun gas. Not the nuke.",
+            Item::Perk(Perk::ExplodingOfficers) => "Bitten officers blow up zombies instead of turning.",
+        }
+    }
+}
+
 /// Highest level of a card.
 pub const MAX_LEVEL: u8 = 9;
 const RALLY_RADIUS: f32 = 200.0;
@@ -129,9 +236,9 @@ impl Game {
         self.loadout[card.index()]
     }
 
-    /// Price of level `n` (1-based): each one 10% dearer than the one before, rounded down.
+    /// Price of level `n` (1-based): the previous level's price x 1.10, rounded down.
     fn level_cost(&self, card: Card, n: u8) -> u32 {
-        (self.base_cost(card) as f32 * 1.1f32.powi(n as i32 - 1) + 1e-3) as u32
+        (1..n).fold(self.base_cost(card), |cost, _| cost * 11 / 10)
     }
 
     /// Price of the next level.
@@ -145,9 +252,59 @@ impl Game {
         (levels as u32 * card.charges()).saturating_sub(self.used[card.index()])
     }
 
-    /// Cards with at least one level, in shop order: these get the number keys.
-    pub fn owned(&self) -> Vec<Card> {
-        Card::ALL.into_iter().filter(|&c| self.level(c) > 0).collect()
+    /// Bought cards with the slot (number key) they sit in.
+    pub fn owned(&self) -> Vec<(usize, Card)> {
+        (0..ROWS[1])
+            .filter_map(|i| match self.equipped[1][i] {
+                Some(Item::Card(c)) if self.level(c) > 0 => Some((i, c)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn has(&self, perk: Perk) -> bool {
+        self.equipped[2].contains(&Some(Item::Perk(perk)))
+    }
+
+    /// Put `item` in a slot, replacing what was there. A card is bought at level 1 if affordable.
+    pub fn choose(&mut self, row: usize, i: usize, item: Item) -> Result<(), &'static str> {
+        self.planning()?;
+        if !Item::all(row).contains(&item) || self.equipped[row].contains(&Some(item)) || i >= ROWS[row] {
+            return Err("Already chosen");
+        }
+        self.clear_slot(row, i)?;
+        self.equipped[row][i] = Some(item);
+        match item {
+            Item::Card(c) => self.buy(c),
+            _ => Ok(()),
+        }
+    }
+
+    fn clear_slot(&mut self, row: usize, i: usize) -> Result<(), &'static str> {
+        match self.equipped[row][i] {
+            Some(Item::Card(c)) => while self.level(c) > 0 {
+                self.sell(c)?;
+            },
+            Some(Item::Perk(Perk::ExtraZones)) if self.zone_count() > self.max_zones() - 3 => return Err("Remove the extra safe zones first"),
+            _ => {}
+        }
+        self.equipped[row][i] = None;
+        Ok(())
+    }
+
+    /// Right click: one card level less, or take the thing out of its slot.
+    pub fn unequip(&mut self, row: usize, i: usize) -> Result<(), &'static str> {
+        self.planning()?;
+        match self.equipped[row][i] {
+            Some(Item::Card(c)) if self.level(c) > 0 => self.sell(c),
+            _ => self.clear_slot(row, i),
+        }
+    }
+
+    pub fn swap_slots(&mut self, row: usize, a: usize, b: usize) {
+        if self.phase == Phase::Planning {
+            self.equipped[row].swap(a, b);
+        }
     }
 
     pub fn buy(&mut self, card: Card) -> Result<(), &'static str> {
@@ -277,5 +434,43 @@ impl Game {
         } else {
             1.0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::tests::test_map;
+
+    #[test]
+    fn skill_points_follow_the_table() {
+        for (civs, sp) in SP_TABLE {
+            assert_eq!(starting_sp(civs as usize), sp as u32, "{civs}");
+        }
+        for civs in [0, 2626, 6188, 8142, 18500] {
+            assert_eq!(starting_sp(civs), 2, "{civs}");
+        }
+        assert_eq!((Game::new(test_map(), 300, 1).sp, starting_sp(52981)), (2, 10));
+    }
+
+    #[test]
+    fn choosing_swapping_and_unequipping() {
+        let mut g = Game::new(test_map(), 100, 1);
+        g.sp = 10;
+        let (apc, tank) = (Item::Card(Card::Vehicle(VKind::Apc)), Item::Card(Card::Vehicle(VKind::Tank)));
+        g.choose(1, 0, apc).unwrap();
+        assert!(g.choose(1, 1, apc).is_err(), "one slot each");
+        assert!(g.choose(1, 1, Item::Perk(Perk::GasBlasts)).is_err(), "wrong row");
+        g.swap_slots(1, 0, 3);
+        assert_eq!(g.owned(), [(3, Card::Vehicle(VKind::Apc))]);
+        g.choose(1, 3, tank).unwrap();
+        assert_eq!(g.sp, 8, "replacing refunds");
+        g.unequip(1, 3).unwrap();
+        assert_eq!((g.sp, g.equipped[1][3]), (10, Some(tank)), "first one level less");
+        g.unequip(1, 3).unwrap();
+        assert_eq!(g.equipped[1][3], None);
+        let zones = g.max_zones();
+        g.choose(2, 0, Item::Perk(Perk::ExtraZones)).unwrap();
+        assert_eq!(g.max_zones(), zones + 3);
     }
 }

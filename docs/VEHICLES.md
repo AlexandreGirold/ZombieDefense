@@ -3,14 +3,25 @@
 The numbers are sg's (spec Parts 4, 7, 9 and the weapon table of 2026-12-24). All of them can be changed in the
 control panel, second page.
 
-## Buying and using
-- Cards are bought with skill points in the loadout (Tab) while planning, and refunded there until READY.
-- Each further level costs 10% more than the one before (rounded down). A level is one more use (cruise: 4 strikes).
-  Paratroopers stay one drop, 20 officers bigger per level.
-- Unspent points and bought cards carry to the next stage, with their uses refilled.
+## Loadout (Tab)
+- Three rows: 7 planning slots (units placed with money), 7 battle slots (skill point cards), 3 perk slots.
+  The first two rows are the keys 1-6 and T in their phase. Click an empty slot to choose, drag to swap,
+  right-click to go down one level or remove. Locked once you press READY.
+- Perks: Extra Safe Zones (3 more), Weak Bridges, Gas Blasts, Exploding Officers. All are available from the
+  start: campaign unlocking is not built.
+
+## Skill points
+- Each stage gives a fresh pool from its civilian count: 2 up to about 18,500, then sg's benchmark table,
+  and at least 1 more than the stage before. Nothing carries over: not points, not bought cards. The slots
+  keep what you chose. The control panel's "Extra skill points" adds to the pool for testing.
+- Each further level of a card costs 10% more than the one before (rounded down). A level is one more use
+  (cruise: 4 strikes). Paratroopers stay one drop, 20 officers bigger per level.
+- sg's mutator multipliers (No Safe Zones and so on) are not built, because those modes don't exist yet.
+
+## Using
 - In battle: number key or button, then click the map. Click a vehicle to select it, click again to move it.
   Shift+Q cycles GUARD, PATROL, PURSUE for the selected vehicle (all, and the paratroopers, if none is selected).
-- Battleships are bought with cash in planning (T) and need open water.
+- Battleships are a planning card bought with cash, and need open water.
 
 ## Choices made where sg's rules say nothing
 - Zombies neither damage nor chase vehicles, so nothing is destroyed.

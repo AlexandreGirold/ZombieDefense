@@ -143,7 +143,7 @@ impl Default for Tuning {
             outside_delay: 12.0,
             weapons: WEAPONS,
             cash_multiplier: 1.0,
-            skill_points: 2,
+            skill_points: 0,
             vehicles: [
                 //cost speed damage rate  min  range  ammo rearm blast
                 v(2, 60.0, 10.0, 50.0, 0.0, 150.0, 1000, 30.0, 0.0),

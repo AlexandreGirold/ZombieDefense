@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{Deploy, Item, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
 use crate::{Action, App, Sel, Tool};
@@ -69,7 +69,7 @@ const KNOBS: &[Knob] = &[
     ("Die out after quiet (s)", 10.0, 10.0, 600.0, |t| Value::Real(&mut t.die_out_wait)),
     ("Mosh pits from stage", 1.0, 1.0, 20.0, |t| Value::Whole(&mut t.mosh_from_stage)),
     ("Cash multiplier", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.cash_multiplier)),
-    ("Skill points", 1.0, 0.0, 99.0, |t| Value::Whole(&mut t.skill_points)),
+    ("Extra skill points", 1.0, 0.0, 99.0, |t| Value::Whole(&mut t.skill_points)),
     ("Garrison damage", 1.0, 0.0, 100.0, |t| Value::Real(&mut t.weapons[Kind::Garrison as usize].damage)),
     ("Sniper damage", 5.0, 0.0, 1000.0, |t| Value::Real(&mut t.weapons[Kind::Sniper as usize].damage)),
     ("Turret damage", 1.0, 0.0, 100.0, |t| Value::Real(&mut t.weapons[Kind::Turret as usize].damage)),
@@ -296,8 +296,9 @@ pub fn buttons(app: &App) -> Vec<Button> {
     if app.panel.is_some() {
         return panel_buttons(app.vehicle_page, app.cam.quality);
     }
+    // The loadout screen handles its own clicks.
     if app.loadout {
-        return crate::loadout_ui::buttons(app);
+        return Vec::new();
     }
     let g = &app.game;
     let (w, h) = (screen_width(), screen_height());
@@ -314,34 +315,20 @@ pub fn buttons(app: &App) -> Vec<Button> {
             let gate = format!("${GATE_COST}");
             let cost = |k: Kind| format!("${}", g.tune.weapons[k as usize].cost);
             let garrison = g.tune.weapons[Kind::Garrison as usize].cost;
-            // The later units sit in their own strip above the bar.
-            let strip = [
-                ("[T] Railgun", Kind::Railgun),
-                ("[Y] Howitzer", Kind::Howitzer),
-                ("[U] MLRS", Kind::Mlrs),
-                ("[I] Fire Mortar", Kind::FireMortar),
-                ("[O] Gas Mortar", Kind::GasMortar),
-                ("[H] Chem Mine", Kind::ChemMine),
-                ("[J] Napalm Drum", Kind::Napalm),
-                ("[L] Oil Slick", Kind::Oil),
-            ];
-            for (i, (label, kind)) in strip.into_iter().enumerate() {
-                let (a, on) = tool(Tool::Place(kind));
-                out.push(button(12.0 + (i % 4) as f32 * (COLUMN_W + 8.0), h - BOTTOM - 50.0 + (i / 4) as f32 * 23.0, COLUMN_W, 21.0, label, cost(kind), a, on));
-            }
-            let columns: [Vec<(&str, String, Tool)>; 3] = [
-                vec![
-                    ("[1] Garrison", format!("${garrison}-{}", 15 * garrison), Tool::Place(Kind::Garrison)),
-                    ("[2] Mortar", format!("{}+", cost(Kind::Mortar)), Tool::Place(Kind::Mortar)),
-                    ("[3] Sniper", cost(Kind::Sniper), Tool::Place(Kind::Sniper)),
-                    ("[4] Spikes", cost(Kind::Spikes), Tool::Place(Kind::Spikes)),
-                    ("[5] Turret", cost(Kind::Turret), Tool::Place(Kind::Turret)),
-                    ("[6] Mine Field", cost(Kind::Mine), Tool::Place(Kind::Mine)),
-                    ("[7] C4", cost(Kind::C4), Tool::Place(Kind::C4)),
-                    ("[N] Battleship", format!("${}+", g.tune.vehicles[7].cost), Tool::Ship),
-                ],
-                vec![("[Q] Corridor", "$/len".into(), Tool::Corridor), ("[E] Hold", "$/rad".into(), Tool::Hold)],
-                vec![("[B] Safe Zone", "$100+".into(), Tool::Zone), ("[Z] Wall", "$25+".into(), Tool::Wall), ("[G] Gate", gate, Tool::Gate), ("[F] Upgrade", String::new(), Tool::Upgrade), ("[X] Refund", String::new(), Tool::Refund)],
+            // The deploy column shows what the loadout has on the keys.
+            let deploy = (0..ROWS[0]).filter_map(|i| {
+                let Some(Item::Deploy(d)) = g.equipped[0][i] else { return None };
+                let (note, t) = match d {
+                    Deploy::Unit(Kind::Garrison) => (format!("${garrison}-{}", 15 * garrison), Tool::Place(Kind::Garrison)),
+                    Deploy::Unit(k) => (cost(k), Tool::Place(k)),
+                    Deploy::Ship => (format!("${}+", g.tune.vehicles[7].cost), Tool::Ship),
+                };
+                Some((format!("[{}] {}", crate::loadout_ui::KEYS[i], Item::Deploy(d).name()), note, t))
+            });
+            let columns: [Vec<(String, String, Tool)>; 3] = [
+                deploy.collect(),
+                vec![("[Q] Corridor".into(), "$/len".into(), Tool::Corridor), ("[E] Hold".into(), "$/rad".into(), Tool::Hold)],
+                vec![("[B] Safe Zone".into(), "$100+".into(), Tool::Zone), ("[Z] Wall".into(), "$25+".into(), Tool::Wall), ("[G] Gate".into(), gate, Tool::Gate), ("[F] Upgrade".into(), String::new(), Tool::Upgrade), ("[X] Refund".into(), String::new(), Tool::Refund)],
             ];
             for (col, rows) in columns.iter().enumerate() {
                 // DEPLOY and BUILD wrap into a second sub-column after four rows.
@@ -362,18 +349,16 @@ pub fn buttons(app: &App) -> Vec<Button> {
             }
         }
         Phase::Battle => {
-            // Bought cards, bottom left, in rows of six going up.
-            for (i, c) in g.owned().into_iter().enumerate() {
+            // Bought cards, bottom left, each under its slot's key.
+            for (n, (i, c)) in g.owned().into_iter().enumerate() {
                 let (a, on) = tool(Tool::Card(c));
-                let key = if i < 10 { format!("[{}] ", (i + 1) % 10) } else { String::new() };
-                let (x, y) = (12.0 + (i % 6) as f32 * 188.0, h - 48.0 - (i / 6) as f32 * 38.0);
-                out.push(button(x, y, 182.0, 34.0, format!("{key}{}", c.name()), match c {
+                out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, format!("[{}] {}", crate::loadout_ui::KEYS[i], c.name()), match c {
                     Card::Vehicle(k) if g.rearming(k).is_some() => format!("REARM {:.0}s", g.rearming(k).unwrap().ceil()),
                     _ => format!("x{}", g.uses_left(c)),
                 }, a, on));
             }
             if g.units.iter().any(|u| matches!(u.kind, Kind::C4 | Kind::Napalm) && !u.dead) {
-                out.push(button(12.0, h - 86.0 - (g.owned().len().saturating_sub(1) / 6) as f32 * 38.0, 170.0, 34.0, "[K] Detonate", "", Action::Detonate, false));
+                out.push(button(12.0, h - 86.0, 170.0, 34.0, "[K] Detonate", "", Action::Detonate, false));
             }
             let x = w - 132.0;
             out.push(button(x, h - 218.0, 120.0, 26.0, "[C] Classes", "", Action::Classes, app.classes));

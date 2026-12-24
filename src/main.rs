@@ -14,7 +14,7 @@ mod view;
 
 use macroquad::prelude::*;
 use map::{p, Ability, Map, P};
-use sim::{Card, Game, Kind, Order, Phase, DT, GATE_COST};
+use sim::{Card, Deploy, Item, Game, Kind, Order, Phase, DT, GATE_COST};
 use view::{Cam, Effect, Trail};
 
 const PARIS: &str = include_str!("../maps/paris.map");
@@ -66,8 +66,6 @@ pub enum Action {
     /// Police station: guard walls or pursue.
     Pursue(usize),
     Loadout,
-    Buy(Card),
-    Sell(Card),
     /// Control panel: the other page.
     Page,
     /// Control panel: next graphics quality.
@@ -118,6 +116,9 @@ pub struct App {
     pub panel: Option<bool>,
     /// The loadout screen is open.
     pub loadout: bool,
+    /// Loadout: the slot whose list of choices is open, and the slot being dragged.
+    pub picker: Option<(usize, usize)>,
+    pub grab: Option<(usize, usize)>,
     pub hint_closed: bool,
     /// The control panel shows vehicle numbers.
     pub vehicle_page: bool,
@@ -203,6 +204,8 @@ impl App {
             view: 0,
             panel: None,
             loadout: false,
+            picker: None,
+            grab: None,
             hint_closed: false,
             vehicle_page: false,
             vehicle: None,
@@ -244,14 +247,6 @@ impl App {
                 if self.game.phase == Phase::Planning {
                     self.loadout = !self.loadout;
                 }
-            }
-            Action::Buy(c) => {
-                let r = self.game.buy(c);
-                self.say(r);
-            }
-            Action::Sell(c) => {
-                let r = self.game.sell(c);
-                self.say(r);
             }
             Action::Page => self.vehicle_page = !self.vehicle_page,
             Action::Quality => {
@@ -367,6 +362,7 @@ impl App {
         self.paused = false;
         self.panel = None;
         self.loadout = false;
+        (self.picker, self.grab) = (None, None);
         self.vehicle = None;
         self.sync();
         if new_stage {
@@ -584,14 +580,7 @@ impl App {
             self.act(Action::Loadout);
         }
         if self.loadout {
-            if is_key_pressed(K::Escape) {
-                self.loadout = false;
-            }
-            if is_mouse_button_pressed(MouseButton::Left) {
-                if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
-                    self.act(b.action);
-                }
-            }
+            loadout_ui::input(self);
             return;
         }
         if is_key_pressed(K::P) || self.panel.is_some() && is_key_pressed(K::Escape) {
@@ -605,22 +594,20 @@ impl App {
             }
             return;
         }
+        let battle = self.game.phase == Phase::Battle;
+        // Slot keys: what they pick depends on the loadout and the phase.
+        for (i, k) in [K::Key1, K::Key2, K::Key3, K::Key4, K::Key5, K::Key6, K::T].into_iter().enumerate() {
+            if !is_key_pressed(k) {
+                continue;
+            }
+            match self.game.equipped[battle as usize][i] {
+                Some(Item::Card(c)) => self.pick(Tool::Card(c)),
+                Some(Item::Deploy(Deploy::Unit(kind))) => self.pick(Tool::Place(kind)),
+                Some(Item::Deploy(Deploy::Ship)) => self.pick(Tool::Ship),
+                _ => {}
+            }
+        }
         let keys = [
-            (K::Key1, Tool::Place(Kind::Garrison)),
-            (K::Key2, Tool::Place(Kind::Mortar)),
-            (K::Key3, Tool::Place(Kind::Sniper)),
-            (K::Key4, Tool::Place(Kind::Spikes)),
-            (K::Key5, Tool::Place(Kind::Turret)),
-            (K::Key6, Tool::Place(Kind::Mine)),
-            (K::Key7, Tool::Place(Kind::C4)),
-            (K::T, Tool::Place(Kind::Railgun)),
-            (K::Y, Tool::Place(Kind::Howitzer)),
-            (K::U, Tool::Place(Kind::Mlrs)),
-            (K::I, Tool::Place(Kind::FireMortar)),
-            (K::O, Tool::Place(Kind::GasMortar)),
-            (K::H, Tool::Place(Kind::ChemMine)),
-            (K::J, Tool::Place(Kind::Napalm)),
-            (K::L, Tool::Place(Kind::Oil)),
             (K::B, Tool::Zone),
             (K::Z, Tool::Wall),
             (K::G, Tool::Gate),
@@ -628,17 +615,7 @@ impl App {
             (K::E, Tool::Hold),
             (K::F, Tool::Upgrade),
             (K::X, Tool::Refund),
-            (K::N, Tool::Ship),
         ];
-        let battle = self.game.phase == Phase::Battle;
-        let digits = [K::Key1, K::Key2, K::Key3, K::Key4, K::Key5, K::Key6, K::Key7, K::Key8, K::Key9, K::Key0];
-        if battle {
-            for (k, c) in digits.into_iter().zip(self.game.owned()) {
-                if is_key_pressed(k) {
-                    self.pick(Tool::Card(c));
-                }
-            }
-        }
         if shift && is_key_pressed(K::Q) {
             self.game.cycle_stance(self.vehicle);
             if self.vehicle.is_none() {
@@ -647,7 +624,7 @@ impl App {
             }
         }
         for (k, t) in keys {
-            if is_key_pressed(k) && !(shift && k == K::Q) && !(battle && digits.contains(&k)) {
+            if is_key_pressed(k) && !(shift && k == K::Q) {
                 self.pick(t);
             }
         }
