@@ -237,6 +237,41 @@ fn area2(p: &[Pt]) -> f64 {
         .sum()
 }
 
+/// Joins each hole to the outline with a zero-width slit, so one polygon leaves the holes out.
+fn cut_holes(mut out: Vec<Pt>, mut holes: Vec<Vec<Pt>>) -> Vec<Pt> {
+    let side = |a: Pt, b: Pt, c: Pt| (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    let crosses = |a: Pt, b: Pt, p: &[Pt]| (0..p.len()).any(|i| {
+        let (c, d) = (p[i], p[(i + 1) % p.len()]);
+        // Also no corner lying on the slit, which the drawing cannot triangulate.
+        let on = side(a, b, c).abs() < 0.5 && (c.0 - a.0) * (c.0 - b.0) + (c.1 - a.1) * (c.1 - b.1) < -0.01;
+        on || side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+    });
+    let turn = area2(&out).signum();
+    while let Some(mut hole) = holes.pop() {
+        if hole.first() == hole.last() {
+            hole.pop();
+        }
+        if area2(&hole).signum() == turn {
+            hole.reverse();
+        }
+        let d = |(i, j): (usize, usize)| (out[i].0 - hole[j].0).hypot(out[i].1 - hole[j].1);
+        let mut pairs: Vec<(usize, usize)> = (0..out.len()).flat_map(|i| (0..hole.len()).map(move |j| (i, j))).collect();
+        pairs.sort_by(|&a, &b| d(a).total_cmp(&d(b)));
+        let clear = pairs.into_iter().find(|&(i, j)| !crosses(out[i], hole[j], &out) && !crosses(out[i], hole[j], &hole) && !holes.iter().any(|h| crosses(out[i], hole[j], h)));
+        // No clear slit (broken data): the courtyard stays filled.
+        let Some((i, j)) = clear else { continue };
+        hole.rotate_left(j);
+        // The way back runs a hair beside the way in: a truly simple polygon, which the drawing needs.
+        let (a, b) = (out[i], hole[0]);
+        let k = 0.2 * turn / (b.0 - a.0).hypot(b.1 - a.1).max(0.1);
+        let beside = |q: Pt| (q.0 + (b.1 - a.1) * k, q.1 - (b.0 - a.0) * k);
+        hole.push(beside(b));
+        hole.push(beside(a));
+        out.splice(i + 1..i + 1, hole);
+    }
+    out
+}
+
 /// Sutherland-Hodgman against the map rectangle.
 fn clip_poly(mut p: Vec<Pt>, w: f64, h: f64) -> Vec<Pt> {
     for (x_axis, limit, sign) in [
@@ -573,6 +608,13 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
     };
     let closed = |r: &[i64]| r.len() > 3 && r[0] == r[r.len() - 1];
 
+    // An outline drawn again as a building of its own would fill its courtyard back in.
+    let holed: HashSet<i64> = osm
+        .relations
+        .iter()
+        .filter(|r| area_kind(&r.tags) == Some('B') && r.members.iter().any(|m| m.1))
+        .flat_map(|r| r.members.iter().filter(|m| !m.1).map(|m| m.0))
+        .collect();
     let mut coast = Vec::new();
     for (&id, way) in &osm.ways {
         let t = &way.tags;
@@ -617,7 +659,7 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
                 }
             }
         }
-        if let Some(kind) = area_kind(t) {
+        if let Some(kind) = area_kind(t).filter(|&k| k != 'B' || !holed.contains(&id)) {
             if closed(&way.refs) && !(!hw.is_empty() && tag(t, "area") != "yes") {
                 push(kind, outline(prefix(kind, t, id), &way.refs), Some(t));
             }
@@ -627,23 +669,27 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
         let Some(kind) = area_kind(&rel.tags) else {
             continue;
         };
-        // shortcut: building courtyards are filled in; keeping them needs holes in the map format
-        for inner in [false, true] {
-            if inner && kind != 'W' {
-                continue;
-            }
-            let parts = rel
-                .members
-                .iter()
-                .filter(|m| m.1 == inner)
-                .filter_map(|m| osm.ways.get(&m.0));
+        let rings = |inner: bool| {
+            let parts = rel.members.iter().filter(|m| m.1 == inner).filter_map(|m| osm.ways.get(&m.0));
             // rings left open by the extract's edge are closed with a straight line
-            for refs in stitch(parts.map(|p| p.refs.clone()).collect(), true) {
-                if inner {
-                    push('L', outline("L".into(), &refs), None);
-                } else {
-                    push(kind, outline(prefix(kind, &rel.tags, rel.id), &refs), Some(&rel.tags));
-                }
+            stitch(parts.map(|p| p.refs.clone()).collect(), true)
+        };
+        // Courtyards are cut into the outline, so they stay open ground.
+        let mut holes: Vec<Vec<Pt>> = Vec::new();
+        if kind == 'B' {
+            holes = rings(true).iter().map(|r| clip_poly(ring(xy(r), w, h), w, h)).filter(|p| area2(p).abs() > 100.0).collect();
+        }
+        for refs in rings(false) {
+            let mut pts = clip_poly(ring(xy(&refs), w, h), w, h);
+            if pts.len() > 2 {
+                let mine: Vec<Vec<Pt>> = holes.iter().filter(|c| contains(&pts, c[0])).cloned().collect();
+                pts = cut_holes(pts, mine);
+            }
+            push(kind, item(prefix(kind, &rel.tags, rel.id), &pts, h, false), Some(&rel.tags));
+        }
+        if kind == 'W' {
+            for refs in rings(true) {
+                push('L', outline("L".into(), &refs), None);
             }
         }
     }
@@ -820,6 +866,14 @@ mod tests {
         .unwrap();
         let map = convert(&osm, "x", data_bbox(&osm).unwrap());
         assert!(map.ends_with("\nS police 0\n"), "{map}");
+    }
+
+    #[test]
+    fn a_courtyard_stays_open() {
+        let square = |a: f64, b: f64| vec![(a, a), (b, a), (b, b), (a, b)];
+        let cut = cut_holes(square(0.0, 10.0), vec![square(2.0, 4.0), square(6.0, 8.0)]);
+        assert!(!contains(&cut, (3.0, 3.0)) && !contains(&cut, (7.0, 7.0)) && contains(&cut, (5.0, 1.0)));
+        assert!((area2(&cut).abs() - 2.0 * (100.0 - 8.0)).abs() < 5.0);
     }
 
     #[test]

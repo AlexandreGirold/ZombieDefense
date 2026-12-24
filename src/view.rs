@@ -91,7 +91,7 @@ struct Gfx {
     /// The city without buildings, for close zoom.
     bare: Texture2D,
     /// Per building: roof triangles, bounding box, weight of "inside the stage".
-    roofs: Vec<(Vec<[P; 3]>, P, P, f32)>,
+    roofs: Vec<(Vec<[P; 3]>, P, P, f32, Vec<usize>)>,
     dot: Texture2D,
     soft: Texture2D,
     add: Material,
@@ -379,7 +379,14 @@ pub fn raster(g: &Game) -> Texture2D {
         .map(|b| {
             let lo = b.poly.iter().fold(b.center, |a, q| p(a.x.min(q.x), a.y.min(q.y)));
             let hi = b.poly.iter().fold(b.center, |a, q| p(a.x.max(q.x), a.y.max(q.y)));
-            (triangulate(&b.poly), lo, hi, edge(mask[g.cell(b.center)]))
+            // Ways cut through the footprint: people walk there, so colours must not cover them.
+            let mut open = Vec::new();
+            fill_poly(&b.poly, 1.0 / CELL, g.gw, g.gh, |x, y| {
+                if g.terrain[y * g.gw + x] == Terrain::Ground {
+                    open.push(y * g.gw + x);
+                }
+            });
+            (triangulate(&b.poly), lo, hi, edge(mask[g.cell(b.center)]), open)
         })
         .collect();
     GFX.with(|c| {
@@ -605,7 +612,7 @@ pub fn fill_building(cam: &Cam, g: &Game, building: usize, color: Color) {
     GFX.with(|c| {
         let slot = c.borrow();
         let Some(gfx) = slot.as_ref() else { return };
-        let (tris, lo, hi, _) = &gfx.roofs[building];
+        let (tris, lo, hi, _, open) = &gfx.roofs[building];
         let (a, b) = (cam.to_screen(*lo), cam.to_screen(*hi));
         if b.x < -100.0 || b.y < -100.0 || a.x > cam.screen.0 + 100.0 || a.y > cam.screen.1 + 100.0 {
             return;
@@ -615,8 +622,19 @@ pub fn fill_building(cam: &Cam, g: &Game, building: usize, color: Color) {
             let [a, b, c] = t.map(|q| lift(cam, cam.to_screen(q), height));
             batch.tri(a, b, c, color);
         }
+        passages(&mut batch, cam, g, open, 1.0);
         batch.flush();
     });
+}
+
+/// Road-coloured ground level squares over a roof.
+fn passages(batch: &mut Batch, cam: &Cam, g: &Game, cells: &[usize], stage: f32) {
+    let c = greyed([ROAD[0], ROAD[1], ROAD[2]], stage);
+    for &i in cells {
+        let q = g.center(i);
+        let (a, b) = (cam.to_screen(p(q.x - CELL * 0.5, q.y - CELL * 0.5)), cam.to_screen(p(q.x + CELL * 0.5, q.y + CELL * 0.5)));
+        batch.quad([a, vec2(b.x, a.y), b, vec2(a.x, b.y)].map(|v| (v, Vec2::ZERO)), Color::from_rgba(c[0], c[1], c[2], 255));
+    }
 }
 
 const RUBBLE: Color = Color::new(0.36, 0.31, 0.27, 1.0);
@@ -655,13 +673,13 @@ fn raised(cam: &Cam, g: &Game, gfx: &Gfx, tinted: &HashMap<usize, [u8; 3]>) {
         .roofs
         .iter()
         .enumerate()
-        .filter(|(_, (_, lo, hi, _))| hi.x > from.x - 30.0 && hi.y > from.y - 30.0 && lo.x < to.x + 30.0 && lo.y < to.y + 40.0)
-        .map(|(i, (_, lo, hi, _))| (mid.dist(p((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)), i))
+        .filter(|(_, (_, lo, hi, ..))| hi.x > from.x - 30.0 && hi.y > from.y - 30.0 && lo.x < to.x + 30.0 && lo.y < to.y + 40.0)
+        .map(|(i, (_, lo, hi, ..))| (mid.dist(p((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)), i))
         .collect();
     seen.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut batch = Batch::new(None);
     for (_, i) in seen {
-        let (tris, _, _, stage) = &gfx.roofs[i];
+        let (tris, _, _, stage, open) = &gfx.roofs[i];
         let b = &g.map.buildings[i];
         if g.fallen(i) {
             for t in tris {
@@ -686,6 +704,9 @@ fn raised(cam: &Cam, g: &Game, gfx: &Gfx, tinted: &HashMap<usize, [u8; 3]>) {
         for t in tris {
             let [a, c, d] = t.map(|q| lift(cam, cam.to_screen(q), b.height));
             batch.tri(a, c, d, col(1.0));
+        }
+        if tinted.contains_key(&i) {
+            passages(&mut batch, cam, g, open, *stage);
         }
     }
     batch.flush();
