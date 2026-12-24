@@ -749,17 +749,9 @@ impl Game {
     fn update_specials(&mut self) {
         let mut arming = Vec::new();
         for s in &mut self.specials {
-            let poly = &self.map.buildings[s.building].poly;
-            // 100% of the footprint: every corner and every 3 m of every edge.
-            let enclosed = |z: &Zone| {
-                Self::edges(poly, true).all(|(a, b)| {
-                    let steps = (a.dist(b) / CELL).ceil().max(1.0) as usize;
-                    (0..steps).all(|i| {
-                        let t = i as f32 / steps as f32;
-                        point_in(&z.poly, p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
-                    })
-                })
-            };
+            // 100% of the footprint.
+            let pts = Self::outline(&self.map.buildings[s.building].poly);
+            let enclosed = |z: &Zone| pts.iter().all(|&q| point_in(&z.poly, q));
             let was = s.active;
             s.active = !s.destroyed && (s.ability == Ability::Explosive || s.ability.roof() || self.zones.iter().any(|z| z.closed && !z.breached && enclosed(z)));
             // Its zone has just been broken into.
@@ -781,22 +773,37 @@ impl Game {
         if s.destroyed {
             return Some("Destroyed".into());
         }
-        let poly = &self.map.buildings[s.building].poly;
-        // The share of its outline inside the safe zone that holds most of it.
-        let points: Vec<P> = Self::edges(poly, true)
+        let pts = Self::outline(&self.map.buildings[s.building].poly);
+        let most = |breached| Self::covered(&pts, self.zones.iter().filter(|z| z.closed && z.breached == breached).map(|z| &z.poly[..])).iter().filter(|&&x| x).count();
+        Some(if most(false) == pts.len() || most(true) == pts.len() {
+            "Off: its safe zone is breached".into()
+        } else if most(false) > 0 {
+            format!("Off: {}% is outside the zone", Self::percent_out(most(false), pts.len()))
+        } else {
+            "Needs a safe zone around the whole building".into()
+        })
+    }
+
+    /// Points every 3 m or less round a building's footprint, in order.
+    pub fn outline(poly: &[P]) -> Vec<P> {
+        Self::edges(poly, true)
             .flat_map(|(a, b)| {
                 let steps = (a.dist(b) / CELL).ceil().max(1.0) as usize;
                 (0..steps).map(move |k| p(a.x + (b.x - a.x) * k as f32 / steps as f32, a.y + (b.y - a.y) * k as f32 / steps as f32))
             })
-            .collect();
-        let most = |breached| self.zones.iter().filter(|z| z.closed && z.breached == breached).map(|z| points.iter().filter(|&&q| point_in(&z.poly, q)).count()).max().unwrap_or(0);
-        Some(if most(false) == points.len() || most(true) == points.len() {
-            "Off: its safe zone is breached".into()
-        } else if most(false) > 0 {
-            format!("Off: {}% of this building is outside your walls", (100 - 100 * most(false) / points.len()).max(1))
-        } else {
-            "Needs a safe zone around the whole building".into()
-        })
+            .collect()
+    }
+
+    /// Which of `pts` lie in the zone that holds the most of them.
+    pub fn covered<'a>(pts: &[P], zones: impl Iterator<Item = &'a [P]>) -> Vec<bool> {
+        zones
+            .map(|z| pts.iter().map(|&q| point_in(z, q)).collect::<Vec<bool>>())
+            .max_by_key(|m| m.iter().filter(|&&x| x).count())
+            .unwrap_or_else(|| vec![false; pts.len()])
+    }
+
+    pub fn percent_out(inside: usize, all: usize) -> usize {
+        (100 - 100 * inside / all).max(1)
     }
 
     /// Turns `share` of the people within `radius` into militia; they leave the saved count. Returns how many.
@@ -4726,5 +4733,20 @@ mod behaviour_tests {
         assert_eq!(g.dying_in(), None, "not during the opening");
         run(&mut g, 30.0);
         assert!(matches!(g.dying_in(), Some(19..=21)), "{:?}", g.dying_in());
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    #[test]
+    fn a_building_half_in_a_zone_is_partly_covered() {
+        let square = [p(0.0, 0.0), p(12.0, 0.0), p(12.0, 12.0), p(0.0, 12.0)];
+        let pts = Game::outline(&square);
+        let zone = [p(-1.0, -1.0), p(6.5, -1.0), p(6.5, 13.0), p(-1.0, 13.0)];
+        let inside = Game::covered(&pts, [&zone[..]].into_iter()).iter().filter(|&&x| x).count();
+        assert!(inside > 0 && inside < pts.len());
+        assert!((35..=65).contains(&Game::percent_out(inside, pts.len())));
     }
 }

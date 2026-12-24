@@ -869,6 +869,44 @@ pub fn held_block(cam: &Cam, g: &Game, building: usize, alpha: f32) {
     }
 }
 
+/// How far the zones (and the one being drawn) get each building that needs one: enclosed buildings light up,
+/// partly enclosed ones keep their colour and show what sticks out in red. Returns those, with a place for a label.
+pub fn enclosure(cam: &Cam, g: &Game, zones: &[&[P]]) -> Vec<(usize, P, usize)> {
+    let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
+    let mut partly = Vec::new();
+    for (i, s) in g.specials.iter().enumerate() {
+        if s.destroyed || s.ability.roof() || s.ability == Ability::Explosive || g.fallen(s.building) {
+            continue;
+        }
+        let building = &g.map.buildings[s.building];
+        let pts = Game::outline(&building.poly);
+        let inside = Game::covered(&pts, zones.iter().copied());
+        let count = inside.iter().filter(|&&x| x).count();
+        if count == 0 {
+            continue;
+        }
+        let at = |k: usize| lift(cam, cam.to_screen(pts[k % pts.len()]), building.height);
+        let all = count == pts.len();
+        if all {
+            // A roof with a gun on it keeps the gun's colour and only gets the edge.
+            if !held.contains(&s.building) {
+                let (r, gr, b) = s.ability.color();
+                fill_building(cam, g, s.building, Color::from_rgba(r, gr, b, 255));
+            }
+        } else {
+            partly.push((i, s.pos, Game::percent_out(count, pts.len())));
+        }
+        for k in 0..pts.len() {
+            let out = !inside[k] || !inside[(k + 1) % pts.len()];
+            if all || out {
+                let (a, b) = (at(k), at(k + 1));
+                draw_line(a.x, a.y, b.x, b.y, if all { 2.5 } else { 4.0 }, if all { WHITE } else { Color::new(1.0, 0.2, 0.15, 1.0) });
+            }
+        }
+    }
+    partly
+}
+
 /// The classes view: special buildings in their class colour, brighter once enclosed.
 pub fn classes(cam: &Cam, g: &Game) {
     for s in &g.specials {
