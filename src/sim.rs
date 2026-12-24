@@ -294,6 +294,15 @@ impl Game {
                 building_at[y * gw + x] = i as u32 + 1;
             });
         }
+        // A last row or column centred outside the map takes its neighbour's terrain, or rivers leak round the edge.
+        for c in 0..n {
+            if (c % gw) as f32 * CELL + CELL * 0.5 >= map.w {
+                terrain[c] = terrain[c - 1];
+            }
+            if (c / gw) as f32 * CELL + CELL * 0.5 >= map.h {
+                terrain[c] = terrain[c - gw];
+            }
+        }
         // Streets stay open even where footprints touch or overlap them.
         for r in &map.roads {
             fill_line(&r.pts, r.width.min(6.0), s, gw, gh, |x, y| {
@@ -2142,3 +2151,51 @@ mod nav;
 #[cfg(test)]
 #[path = "navbench.rs"]
 mod navbench;
+
+#[cfg(test)]
+mod paris_river {
+    use super::*;
+
+    #[test]
+    fn seine_is_only_crossed_by_its_bridges() {
+        let mut g = Game::new(Map::parse(include_str!("../maps/paris.map")).unwrap(), 0, 7);
+        let find = |g: &Game, q: P| (0..g.terrain.len()).filter(|&c| g.walkable(c)).min_by(|&a, &b| g.center(a).dist(q).total_cmp(&g.center(b).dist(q))).unwrap();
+        let (north, south) = (find(&g, p(1465.0, 300.0)), find(&g, p(1100.0, 1300.0)));
+        let mut field = vec![UNREACHED; g.terrain.len()];
+        g.flood(&mut field, std::iter::once(north), UNREACHED - 1, |g, _, b| g.walkable(b));
+        assert!(field[south] != UNREACHED);
+        for i in 0..g.bridges.len() {
+            g.collapse(i);
+        }
+        g.flood(&mut field, std::iter::once(north), UNREACHED - 1, |g, _, b| g.walkable(b));
+        assert!(field[south] == UNREACHED);
+    }
+}
+
+#[cfg(test)]
+mod balance {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn balance() {
+        for (name, text) in [("helsinki", include_str!("../maps/helsinki.map")), ("kotka", include_str!("../maps/kotka.map")), ("paris", include_str!("../maps/paris.map"))] {
+            let mut sums = [0.0f32; 4];
+            for seed in 1..=5 {
+                let mut g = Game::new(Map::parse(text).unwrap(), 8000, seed);
+                let e = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+                g.tune.zombie_sight = e("SIGHT", g.tune.zombie_sight);
+                g.tune.civ_reaction = e("REACT", g.tune.civ_reaction);
+                g.tune.civ_panic_radius = e("RADIUS", g.tune.civ_panic_radius);
+                g.start();
+                for s in sums.iter_mut() {
+                    for _ in 0..200 {
+                        g.step();
+                        g.fx.clear();
+                    }
+                    *s += g.saved_percent() / 5.0;
+                }
+            }
+            println!("{name}: alive at 10/20/30/40 s {:.0?}", sums);
+        }
+    }
+}

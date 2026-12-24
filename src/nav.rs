@@ -193,28 +193,26 @@ impl Game {
 
     /// Which way to run: away from the zombies, down an open street, without dithering.
     fn escape(&self, civ: &Civ, seed: u64) -> P {
-        let mut threats = [p(0.0, 0.0); 12];
-        let mut n = 0;
+        let (mut x, mut y, mut n) = (0.0, 0.0, 0);
         self.zombies_near(civ.pos, self.tune.civ_panic_radius + 10.0, |i, d| {
+            // Each one pushes the opposite way, the near ones much harder.
             let z = self.zombies[i].pos;
-            // Weighted by closeness.
-            let w = 30.0 / (d + 4.0) / d.max(0.1);
-            threats[n] = p((z.x - civ.pos.x) * w, (z.y - civ.pos.y) * w);
-            n += 1;
-            n < threats.len()
+            let w = 1.0 / (d * d + 4.0);
+            (x, y, n) = (x + (civ.pos.x - z.x) * w, y + (civ.pos.y - z.y) * w, n + 1);
+            n < 32
         });
         if n == 0 {
             return civ.dir;
         }
+        let away = unit(x, y);
         let turn = noise(seed, 7);
         let mut best = civ.dir;
         let mut best_v = f32::MIN;
         for k in 0..8 {
             let a = (k as f32 + turn) * std::f32::consts::FRAC_PI_4;
             let d = p(a.cos(), a.sin());
-            let towards: f32 = threats[..n].iter().map(|t| d.x * t.x + d.y * t.y).sum::<f32>() / n as f32;
             let open = [4.0, 8.0, 14.0, 22.0].iter().take_while(|&&r| self.walkable(self.cell(p(civ.pos.x + d.x * r, civ.pos.y + d.y * r)))).count();
-            let v = -2.0 * towards + open as f32 + 0.8 * (d.x * civ.dir.x + d.y * civ.dir.y) + 1.5 * noise(seed ^ self.tick, k as u64);
+            let v = 4.0 * (d.x * away.x + d.y * away.y) + open as f32 + 0.8 * (d.x * civ.dir.x + d.y * civ.dir.y) + 1.5 * noise(seed ^ self.tick, k as u64);
             if v > best_v {
                 (best, best_v) = (d, v);
             }
@@ -258,6 +256,11 @@ impl Game {
     pub(super) fn sweep_fields(&mut self) {
         let mut s = std::mem::take(&mut self.sweep);
         let first = s.field.is_empty();
+        // A new round at most twice a second, even on a map small enough to flood at once.
+        if !s.busy && !s.walls && !first && self.tick % 10 != 1 {
+            self.sweep = s;
+            return;
+        }
         if !s.busy {
             s.field.clear();
             s.field.resize(self.terrain.len(), UNREACHED);

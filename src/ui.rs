@@ -284,7 +284,7 @@ pub fn draw(app: &App) {
 
     let top = top_center(w);
     panel(top);
-    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0, MAX_COVERAGE * 100.0);
+    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, MAX_COVERAGE * 100.0);
     centered(&cov, w * 0.5, 20.0, 20.0, INK);
     let safe = format!("CIVILIANS SAFE: {:.1}% - NEED 4% - ZONES {}/{MAX_ZONES}", g.saved_percent(), g.zone_count());
     centered(&safe, w * 0.5, 40.0, 20.0, INK);
