@@ -25,6 +25,8 @@ Built-in maps: `paris` (default), `paris-north`, `helsinki`, `kotka`; `--map` al
 
 Pictures and drawing cost of the vehicle models (`src/models.rs`): `./run.sh --models DIR`
 
+Pictures and frame times of the growth from stage to stage, and of the whole-map view: `./run.sh --map helsinki --growth DIR`
+
 ## Two players
 
 One player defends, the other runs the zombies, each on their own computer on the same network.

@@ -14,7 +14,7 @@
 ## Play-test and reference follow-ups (2026-12-24)
 
 - A bitten person falls and rises 1.5 s later (panel: "Bitten rise after"). Undefended, half the city now lasts about 13 s on Helsinki 1 and 2 (was 4 s) and 26 s on Paris 1 (was 16 s).
-- Stage 1 only: each horde is 40% of the horde size, and the second and third rise 5 s and 10 s after the first.
+- Stage 1 only: each horde is 40% of the horde size.
 - A zombie within twice the panic radius (80 m), seen or not, makes calm people outside zones walk away at calm speed. Burning ground within the panic radius panics them. Orders and Broadcast still come first.
 - People who run into a standing wall while fleeing make for the nearest gate, even past zombies.
 - The die-out countdown shows from 100 zombies or fewer, after 30 s of battle and 5 s without a bite, so the small opening hordes do not show it.
@@ -24,7 +24,7 @@
 
 ## Stage 1 population (2026-12-24)
 
-- Stage 1 holds 60,000 people per km2 of its outline, between 10,000 (Helsinki) and 28,000 (the other maps); it was 6,000 everywhere. At 28,000 the stage gives $4,907 and 5 SP (was $2,714 and 2 SP).
+- Stage 1 holds 60,000 people per km2 of its outline, between 10,000 (Helsinki) and 28,000 (the other maps); it was 6,000 everywhere. At 28,000 the stage gives 5 SP (was 2).
 - Later stages grow with their land but level off towards 45,000 so they step fast enough: stage 3 is Helsinki 23,348 (was 22,644), Paris 42,205 (was 55,007), Paris North 43,369 (was 96,859).
 - Measured over five outbreak layouts, one core of a cloud machine, undefended. Average step ms before -> after: stage 1 0.7-1.1 -> 1.1-4.0; stage 3 Helsinki 2.8 -> 2.9, Paris 9.3 -> 6.9, Paris North 23.0 -> 12.9.
 - Seconds until half is lost, stage 1 before -> after: Helsinki 12-17 -> 12-15, Kotka 27-30 -> 24-26, Paris 23-28 -> 19-23, Paris North 24-27 -> 22-23.
@@ -48,3 +48,10 @@
 - Recharging Arsenal: each spent card use returns after 60 s; "unit cost" is placed units and battleships.
 - Tough Horde: the usual health ramp times 5, at most 40.
 - Not built: map editor, Lua, community features.
+
+## Owner requests (2026-12-24, later)
+
+- A garrison has no 3D model, on the roof or in the placement preview: the coloured building is the garrison. Other guns keep their models.
+- A special building counts as enclosed when less than 5% of its outline is outside the zone (ability and live highlight).
+- All hordes appear when the battle starts. Bitten people still rise after 1.5 s.
+- Stage cash is $800 + $3,000 x people / (people + 15,000): $2,753 at 28,000 people (was $4,907). The three numbers are in the P panel; mutator multipliers apply on top.

@@ -406,6 +406,7 @@ impl App {
         self.map = map;
         self.round_seed = seed;
         self.cities = None;
+        (self.next, self.growth, self.fade, self.leaving) = (None, None, None, false);
         self.snapshot = None;
         self.tool = Tool::None;
         self.points.clear();
@@ -724,7 +725,7 @@ impl App {
         let Some(v) = &self.versus else { return };
         let zombie = !v.defending() && matches!(v.stage, Stage::Planning | Stage::Battle);
         let (stage, tool, drag) = (v.stage, v.tool, v.drag);
-        let at = self.cam.to_world(self.mouse);
+        let at = self.game.clamp(self.cam.to_world(self.mouse));
         if zombie && stage == Stage::Battle {
             let acts = [Act::Slot1, Act::Slot2, Act::Slot3, Act::Slot4, Act::Slot5, Act::Slot6, Act::Slot7, Act::Speed1, Act::Speed2, Act::Speed3, Act::Speed4];
             for (a, t) in acts.into_iter().zip(ztools()) {
@@ -743,7 +744,7 @@ impl App {
             match (stage, tool) {
                 (Stage::Planning, _) => {
                     let room = self.game.outbreaks.len();
-                    let c = self.game.cell(self.game.clamp(at));
+                    let c = self.game.cell(at);
                     if !self.game.open_terrain(c) || self.game.stage_poly().is_some_and(|poly| !crate::map::point_in(poly, at)) {
                         self.say(Err("Start them on open ground in the stage"));
                     } else if let Some(v) = self.versus.as_mut().filter(|v| !v.ready) {
@@ -915,7 +916,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let (w, h) = (screen_width(), screen_height());
     let mut out = Vec::new();
     let act = Action::Versus;
-    let leave = button(8.0, 160.0, 170.0, 22.0, "Leave two players", "", act(VAct::Leave), false);
+    let leave = button(320.0, 134.0, 170.0, 22.0, "Leave two players", "", act(VAct::Leave), false);
     match v.stage {
         Stage::Lobby => {
             if v.seat == 1 && v.peer {
