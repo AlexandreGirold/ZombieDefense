@@ -134,7 +134,7 @@ impl Default for Tuning {
             civ_panic_speed: 13.0,
             civ_panic_radius: 40.0,
             civ_reaction: 0.4,
-            civ_gate_reach: 180.0,
+            civ_gate_reach: 60.0,
             civ_gate_speed: 5.0,
             civ_set_off: 20.0,
             zombie_sight: 40.0,
