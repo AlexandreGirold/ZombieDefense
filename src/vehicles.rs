@@ -60,6 +60,8 @@ pub struct Vehicle {
     pub heading: f32,
     pub aim: Option<f32>,
     pub ammo: u32,
+    /// Spare loads carried (helicopter).
+    reloads: u32,
     pub passengers: u32,
     /// Not on the map yet, or gone to rearm, while above zero.
     pub away: f32,
@@ -80,7 +82,7 @@ pub struct Vehicle {
 
 impl Vehicle {
     fn new(kind: VKind, pos: P, ammo: u32) -> Vehicle {
-        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
+        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
     }
 }
 
@@ -104,7 +106,7 @@ impl Game {
             .iter()
             .filter(|v| v.kind == kind)
             .filter_map(|v| {
-                let leaving = if kind == VKind::Helicopter { v.ammo == 0 } else { v.clock <= 0.0 };
+                let leaving = if kind == VKind::Helicopter { v.ammo == 0 && v.reloads == 0 } else { v.clock <= 0.0 };
                 if v.away > 0.0 {
                     Some(v.away)
                 } else {
@@ -129,6 +131,7 @@ impl Game {
         }
         let s = self.stats(kind);
         let mut v = Vehicle::new(kind, at, s.ammo);
+        v.reloads = if kind == VKind::Helicopter { self.tune.heli_reloads } else { 0 };
         v.clock = if kind == VKind::Gunship { self.tune.gunship_station } else { 0.0 };
         v.away = if kind.carries() { self.tune.transport_arrival } else { 0.0 };
         self.vehicles.push(v);
@@ -491,6 +494,10 @@ impl Game {
                     }
                 }
                 self.shoot(v, k);
+                if k == VKind::Helicopter && v.ammo == 0 && v.reloads > 0 && v.rearm <= 0.0 {
+                    v.reloads -= 1;
+                    v.rearm = self.tune.heli_reload;
+                }
                 if k == VKind::Battleship {
                     if v.ammo == 0 && v.rearm <= 0.0 {
                         v.rearm = s.rearm;
@@ -501,7 +508,7 @@ impl Game {
                 if k == VKind::Gunship {
                     v.clock -= DT;
                 }
-                if matches!(k, VKind::Helicopter | VKind::Gunship) && (k == VKind::Helicopter && v.ammo == 0 || k == VKind::Gunship && v.clock <= 0.0) {
+                if k == VKind::Helicopter && v.ammo == 0 && v.reloads == 0 && v.rearm <= 0.0 || k == VKind::Gunship && v.clock <= 0.0 {
                     // Off the map to rearm, then straight back.
                     let edge = self.off_map(v.pos);
                     // Well past the edge, so the player sees it go.
@@ -514,6 +521,7 @@ impl Game {
                     v.pos = p(v.pos.x + (exit.x - v.pos.x) * t, v.pos.y + (exit.y - v.pos.y) * t);
                     if d <= 5.0 {
                         (v.away, v.ammo, v.clock) = (s.rearm, s.ammo, self.tune.gunship_station);
+                        v.reloads = if k == VKind::Helicopter { self.tune.heli_reloads } else { 0 };
                         v.think = 0.0;
                     }
                     continue;
@@ -678,6 +686,9 @@ mod tests {
         let mut g = field(&[Card::Vehicle(VKind::Helicopter)], 0);
         horde(&mut g, p(180.0, 450.0), 5);
         g.use_card(Card::Vehicle(VKind::Helicopter), p(100.0, 450.0), p(0.0, 0.0)).unwrap();
+        (g.vehicles[0].ammo, g.vehicles[0].reloads) = (0, 1);
+        run(&mut g, 4.0);
+        assert!(g.vehicles[0].away <= 0.0 && g.vehicles[0].ammo > 0, "spare load first");
         g.vehicles[0].ammo = 0;
         run(&mut g, 5.0);
         assert!(g.vehicles[0].away > 20.0);

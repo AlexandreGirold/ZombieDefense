@@ -93,6 +93,9 @@ pub struct Tuning {
     pub para_officers: u32,
     pub para_range: f32,
     pub para_damage: f32,
+    /// Spare loads the helicopter carries, and seconds to swap one in.
+    pub heli_reloads: u32,
+    pub heli_reload: f32,
     pub tank_shell_speed: f32,
     pub gunship_shell_speed: f32,
     pub ship_shell_speed: f32,
@@ -138,9 +141,9 @@ impl Default for Tuning {
             vehicles: [
                 //cost speed damage rate  min  range  ammo rearm blast
                 v(2, 60.0, 10.0, 50.0, 0.0, 150.0, 1000, 30.0, 0.0),
-                v(3, 45.0, 10.0, 8.0, 0.0, 160.0, 400, 6.0, 0.0),
+                v(3, 45.0, 10.0, 8.0, 0.0, 160.0, 400, 10.0, 0.0),
                 v(2, 15.0, 60.0, 0.5, 30.0, 220.0, 12, 15.0, 30.0),
-                v(3, 80.0, 60.0, 1.0 / 6.0, 0.0, 450.0, 12, 30.0, 15.0),
+                v(3, 80.0, 60.0, 1.0 / 6.0, 0.0, 450.0, 12, 30.0, 35.0),
                 v(3, 30.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0),
                 v(3, 60.0, 0.0, 0.0, 0.0, 15.0, 400, 15.0, 0.0),
                 v(3, 180.0, 0.0, 0.0, 0.0, 120.0, 200, 10.0, 0.0),
@@ -160,6 +163,8 @@ impl Default for Tuning {
             para_officers: 20,
             para_range: 120.0,
             para_damage: 5.0,
+            heli_reloads: 3,
+            heli_reload: 3.0,
             tank_shell_speed: 250.0,
             gunship_shell_speed: 250.0,
             ship_shell_speed: 350.0,

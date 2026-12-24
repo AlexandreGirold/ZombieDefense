@@ -71,4 +71,6 @@ pub(crate) const KNOBS: &[Knob] = &[
     ("Tank shell speed (m/s)", 10.00, 20.0, 1000.0, |t| Value::Real(&mut t.tank_shell_speed)),
     ("Gunship shell speed (m/s)", 10.00, 20.0, 1000.0, |t| Value::Real(&mut t.gunship_shell_speed)),
     ("Ship shell speed (m/s)", 10.00, 20.0, 1000.0, |t| Value::Real(&mut t.ship_shell_speed)),
+    ("Heli spare loads", 1.00, 0.0, 20.0, |t| Value::Whole(&mut t.heli_reloads)),
+    ("Heli load swap (s)", 1.00, 0.0, 60.0, |t| Value::Real(&mut t.heli_reload)),
 ];
