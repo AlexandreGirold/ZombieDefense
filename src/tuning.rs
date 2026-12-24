@@ -2,7 +2,7 @@
 //! The simulation reads them as `self.tune.<field>`.
 
 /// Most people on a first stage. The crowd, not the first hordes, sets how big the horde gets.
-pub const STAGE_ONE_PEOPLE_MAX: usize = 18_000;
+pub const STAGE_ONE_PEOPLE_MAX: usize = 17_000;
 /// What later stages' crowds level off towards.
 pub const LATER_PEOPLE_LEVEL: f64 = 30_000.0;
 /// Skill points are read off the table as if the crowd were this much bigger, so thinning it (from 28,000) cost none.

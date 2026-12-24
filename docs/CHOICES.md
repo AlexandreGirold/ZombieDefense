@@ -55,3 +55,11 @@
 - A special building counts as enclosed when less than 5% of its outline is outside the zone (ability and live highlight).
 - All hordes appear when the battle starts. Bitten people still rise after 1.5 s.
 - Stage cash is $800 + $3,000 x people / (people + 15,000): $2,753 at 28,000 people (was $4,907). The three numbers are in the P panel; mutator multipliers apply on top.
+
+## Difficulty: thinner crowds (2026-12-24)
+
+- Stages were too hard with the owner's lower cash and all hordes at the start. The lever is the number of people (it sets the size of the horde); smaller first hordes and slower turning did not help (play test 4). Cash formula and instant hordes are unchanged. Replaces the figures under "Stage 1 population".
+- Stage 1 holds at most 17,000 people (was 28,000; Helsinki stays 10,000). Later stages level off towards 30,000 (was 45,000). Both in `tuning.rs`.
+- Skill points are read off the table as if the crowd were 28/17 bigger, so Paris and Kotka stage 1 keep their 5. With 2, the thinner crowd came out harder than before for a bot that uses cards.
+- A stage opened from the city screen (or by New plan) gets the earlier stages' cash grants too.
+- Stage 1 bot wins (`src/stage1_bot.rs`, 16 battles a map over two plans): Helsinki 14, Kotka 8 (all with a small zone, none with a big one), Paris 16, Paris North 15. A first version that spent on guns before gates lost far more: gates are what break first.
