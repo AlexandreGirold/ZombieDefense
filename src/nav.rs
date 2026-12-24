@@ -307,13 +307,15 @@ impl Game {
 
     /// Is a zombie close enough, and in view, to set off panic? Returns where.
     pub(super) fn scare(&self, at: P) -> Option<P> {
-        let mut seen = None;
+        let (mut seen, mut looks) = (None, 0);
         self.zombies_near(at, self.tune.civ_panic_radius, |i, _| {
             let z = self.zombies[i].pos;
             if self.clear(at, z) {
                 seen = Some(z);
             }
-            seen.is_none()
+            // A few glances: a crowd behind a wall is not worth checking one by one.
+            looks += 1;
+            seen.is_none() && looks < 6
         });
         seen
     }
