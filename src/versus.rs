@@ -6,7 +6,8 @@
 
 use crate::keys::Act;
 use crate::map::{p, Ability, P};
-use crate::sim::horde::{Horde, Power, ZPerk, MUTATE_RADIUS, MUTATIONS, RALLY_PICK, ROUND_SECONDS, SAVE_GOAL, WARNING};
+use crate::sim::horde::{Horde, Power, ZPerk, MUTATE_RADIUS, MUTATIONS, RALLY_PICK, ROUND_SECONDS, WARNING};
+use crate::sim::horde::save_goal;
 use crate::sim::{Card, Game, Item, Kind, Mutant, Order, Phase, DT, ROWS};
 use crate::ui::{button, panel, text, Button, DIM, INK};
 use crate::{Action, App, Tool};
@@ -420,6 +421,7 @@ impl App {
         let Ok((map, _)) = crate::load_map(map) else { return };
         let mut game = crate::fresh_game(map.clone(), stage, seed);
         crate::sim::horde::versus_tune(&mut game.tune);
+        crate::sim::horde::versus_hordes(&mut game, seed);
         let new_city = map.name != self.map.name || game.stage != self.game.stage;
         self.map = map;
         self.round_seed = seed;
@@ -880,8 +882,8 @@ impl App {
                     ("TWO PLAYERS".to_string(), 44.0, green),
                     (if v.seat == 0 { "Connecting...".into() } else if !v.peer { "Waiting for the other player to open the same address".into() } else if v.seat == 1 { "Both here. Pick your side for round 1.".into() } else { "Both here. The other player picks the sides.".into() }, 22.0, INK),
                     (format!("Two rounds of {} minutes, then you swap sides.", ROUND_SECONDS as u32 / 60), 18.0, DIM),
-                    (format!("The defender wins a round if {SAVE_GOAL:.0}% of the people are safe or alive at the end"), 18.0, DIM),
-                    ("(or the horde is wiped out). The zombies win as soon as it falls below that.".to_string(), 18.0, DIM),
+                    ("The defender wins a round by keeping enough people alive.".to_string(), 18.0, DIM),
+                    ("The goal shows at the top. Below it, the zombies win at once.".to_string(), 18.0, DIM),
                     ("One round each: most people saved wins; both fell: longest defence.".to_string(), 18.0, DIM),
                 ];
                 let mut y = h * 0.5 - 120.0;
@@ -893,12 +895,12 @@ impl App {
             }
             Stage::Planning if v.ready => top(&[("Waiting for the other player to be ready...".into(), INK)]),
             Stage::Planning if zombie => top(&[
-                (format!("ROUND {} - {role}", v.round), green),
+                (format!("ROUND {} - {role}: get below {:.0}%", v.round, save_goal(&self.game)), green),
                 (format!("Click to place your hordes ({} of {}), pick 2 perks", v.spots.len(), self.game.outbreaks.len()), INK),
             ]),
-            Stage::Planning => top(&[(format!("ROUND {} - {role}: plan, then READY", v.round), green)]),
+            Stage::Planning => top(&[(format!("ROUND {} - {role}: keep {:.0}% alive, then READY", v.round, save_goal(&self.game)), green)]),
             Stage::Battle => {
-                let mut lines = vec![(format!("{}:{:02}   safe {:.0}% (goal {SAVE_GOAL:.0}%)   {role}", left / 60, left % 60, self.game.saved_percent()), INK)];
+                let mut lines = vec![(format!("{}:{:02}   safe {:.0}% (goal {:.0}%)   {role}", left / 60, left % 60, self.game.saved_percent(), save_goal(&self.game)), INK)];
                 if let Some(h) = self.game.horde.as_ref().filter(|_| zombie) {
                     lines.push((format!("Brains {}   zombies {}", h.brains, self.game.zombies.len()), gold));
                 }
