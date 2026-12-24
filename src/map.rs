@@ -349,7 +349,7 @@ mod tests {
         // A block around a yard, as the importer writes it: outline, slit in, yard, slit out.
         let m = Map::parse("zmap 1\nsize 300 300\nB 9 30 30 270 30 270 270 30 270 30 30.2 90 90.2 90 210 210 210 210 90 90 90 30 30\n").unwrap();
         let g = crate::sim::Game::new(m, 500, 1);
-        assert!(g.terrain[g.cell(p(150.0, 150.0))] == Terrain::Ground, "the yard is open ground");
+        assert!(g.terrain[g.cell(p(150.0, 150.0))] == Terrain::Building, "a yard with no way out is closed");
         assert!(!g.civs.is_empty() && g.civs.iter().all(|c| !(c.pos.x > 30.0 && c.pos.x < 270.0 && c.pos.y > 30.0 && c.pos.y < 270.0)));
     }
 

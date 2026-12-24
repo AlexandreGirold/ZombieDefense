@@ -9,7 +9,7 @@ control panel, second page.
   right-click to go down one level or remove. Locked once you press READY.
 - Perks (8, pick 3): Extra Safe Zones (3 more), Quick Deploy (card arrival and landing waits a third shorter),
   Weak Bridges, Hotter Fire (damage x1.5, 25% wider), Gas Blasts, Exploding Officers, Flammable Gas (fire sets
-  stun gas alight), Collapse Gas (falling bridges and buildings leave gas). All are available from the start: campaign unlocking is not built.
+  stun gas alight), Collapse Gas (falling bridges and buildings leave gas). Unlocking by wins is in src/progress.rs.
 
 ## Skill points
 - Each stage gives a fresh pool from its civilian count: 2 up to about 18,500, then sg's benchmark table,

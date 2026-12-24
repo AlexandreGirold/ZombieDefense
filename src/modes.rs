@@ -68,6 +68,8 @@ pub struct Rules {
     pub mutators: u8,
     /// Adaptive: wins in a row (positive) or losses in a row (negative).
     pub streak: i32,
+    /// Bonuses earned by winning, single player only: see `progress::VETERAN`.
+    pub veteran: u8,
 }
 
 impl Rules {
@@ -95,7 +97,8 @@ impl Rules {
         (5 + wins) as f32 / 5.0
     }
     pub(super) fn cash(&self) -> f32 {
-        Mutator::ALL.iter().filter(|&&m| self.has(m)).map(|m| m.cash()).product()
+        let veteran = if self.veteran >= 2 { 1.1 } else { 1.0 };
+        veteran * Mutator::ALL.iter().filter(|&&m| self.has(m)).map(|m| m.cash()).product::<f32>()
     }
     pub fn label(&self) -> String {
         let mut names: Vec<&str> = (self.mode != Mode::Normal).then(|| self.mode.name()).into_iter().collect();
@@ -424,5 +427,13 @@ mod tests {
         assert_eq!((g.zombie_hp(), g.cash), (5.0, (starting_cash(200, &Tuning::default()) as f32 * 1.35).round() as i32));
         g.time = 1e6;
         assert_eq!(g.zombie_hp(), 40.0);
+    }
+
+    #[test]
+    fn veterans_get_a_point_and_more_cash() {
+        let new = |veteran| Game::ruled(crate::sim::tests::test_map(), 200, 3, 1, Rules { veteran, ..Default::default() });
+        let (a, b) = (new(0), new(2));
+        assert_eq!(b.sp, a.sp + 1);
+        assert!((b.cash - (a.cash as f32 * 1.1) as i32).abs() <= 1);
     }
 }

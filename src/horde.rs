@@ -5,11 +5,19 @@ use super::*;
 use crate::map::{p, P};
 
 pub const ROUND_SECONDS: f32 = 300.0;
-/// The defender must still have this share of the civilians when the clock runs out.
-pub const SAVE_GOAL: f32 = 40.0;
+/// The share of the civilians the defender must still have. On packed Helsinki the guns always finish
+/// the horde off, so what counts there is how many it took with it (numbers from src/balance.rs).
+pub fn save_goal(g: &Game) -> f32 {
+    if g.map.name.to_ascii_lowercase().starts_with("helsinki") {
+        [66.0, 78.0, 60.0][(g.stage - 1).min(2)]
+    } else {
+        40.0
+    }
+}
 pub const WARNING: f32 = 3.0;
 const EFFECT: f32 = 8.0;
 pub const FEWEST_STARTING: u32 = 40;
+const HORDES: usize = 3;
 const BITES_PER_BRAIN: u32 = 20;
 const MAX_BRAINS: u32 = 200;
 pub const RALLY_PICK: f32 = 60.0;
@@ -167,6 +175,21 @@ pub fn versus_tune(t: &mut crate::tuning::Tuning) {
     t.turn_delay = 14.0;
 }
 
+/// Every two-player city starts with the same number of hordes, whatever its size: with one, a single
+/// bomb ended the round in 30 s, and with eight the defender never held.
+pub fn versus_hordes(g: &mut Game, seed: u64) {
+    let mut spots = g.outbreaks.clone();
+    for k in 1..=HORDES as u64 {
+        if spots.len() >= HORDES {
+            break;
+        }
+        g.randomize_outbreaks(seed.wrapping_add(k));
+        spots.extend_from_slice(&g.outbreaks);
+    }
+    spots.truncate(HORDES);
+    g.outbreaks = spots;
+}
+
 impl Game {
     fn horde_mut(&mut self) -> Result<&mut Horde, &'static str> {
         if self.phase != Phase::Battle {
@@ -318,7 +341,7 @@ impl Game {
         if self.horde.is_none() || self.phase != Phase::Battle {
             return;
         }
-        if self.saved_percent() < SAVE_GOAL {
+        if self.saved_percent() < save_goal(self) {
             self.phase = Phase::Lost;
         } else if self.time >= ROUND_SECONDS {
             self.phase = Phase::Won;
@@ -329,6 +352,17 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_two_player_city_starts_three_hordes() {
+        for name in ["paris", "helsinki", "kotka", "paris-north"] {
+            let (map, _) = crate::load_map(name).unwrap();
+            let mut g = crate::fresh_game(map, 1, 7);
+            versus_hordes(&mut g, 7);
+            assert_eq!(g.outbreaks.len(), 3, "{name}");
+            assert_eq!(save_goal(&g), if name == "helsinki" { 66.0 } else { 40.0 }, "{name}");
+        }
+    }
 
     fn game() -> Game {
         let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);

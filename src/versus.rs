@@ -6,8 +6,9 @@
 
 use crate::keys::Act;
 use crate::map::{p, Ability, P};
-use crate::sim::horde::{Horde, Power, ZPerk, MUTATE_RADIUS, MUTATIONS, RALLY_PICK, ROUND_SECONDS, SAVE_GOAL, WARNING};
-use crate::sim::{Card, Game, Item, Kind, Order, Phase, DT, ROWS};
+use crate::sim::horde::{Horde, Power, ZPerk, MUTATE_RADIUS, MUTATIONS, RALLY_PICK, ROUND_SECONDS, WARNING};
+use crate::sim::horde::save_goal;
+use crate::sim::{Card, Game, Item, Kind, Mutant, Order, Phase, DT, ROWS};
 use crate::ui::{button, panel, text, Button, DIM, INK};
 use crate::{Action, App, Tool};
 use macroquad::prelude::*;
@@ -280,11 +281,18 @@ pub struct Versus {
     pub tool: ZTool,
     drag: Option<P>,
     desync: bool,
+    /// Clock only: the last tick the other side said it reached.
+    peer_at: u64,
+    /// Seconds since the battle last moved on this screen.
+    quiet: f32,
 }
+
+/// The clock stops this far ahead of the other side (10 s), so a lost connection costs neither player.
+const MAX_LEAD: u64 = 200;
 
 impl Versus {
     fn new() -> Versus {
-        Versus { seat: 0, peer: false, stage: Stage::Lobby, round: 0, defender: 1, ready: false, peer_ready: false, log: Vec::new(), peer_plan: Vec::new(), perks: Vec::new(), spots: Vec::new(), peer_zplan: Default::default(), queue: VecDeque::new(), out: Vec::new(), results: Vec::new(), tool: ZTool::Rally, drag: None, desync: false }
+        Versus { seat: 0, peer: false, stage: Stage::Lobby, round: 0, defender: 1, ready: false, peer_ready: false, log: Vec::new(), peer_plan: Vec::new(), perks: Vec::new(), spots: Vec::new(), peer_zplan: Default::default(), queue: VecDeque::new(), out: Vec::new(), results: Vec::new(), tool: ZTool::Rally, drag: None, desync: false, peer_at: 0, quiet: 0.0 }
     }
 
     pub fn defending(&self) -> bool {
@@ -317,7 +325,8 @@ impl Versus {
     pub fn winner(&self) -> Option<u8> {
         let [a, b] = [1, 2].map(|seat| {
             let wins = self.results.iter().filter(|r| (r.0 == seat) == r.3).count();
-            let mine = self.results.iter().filter(|r| r.0 == seat).fold((0.0, 0.0), |s, r| (s.0 + r.1, s.1 + r.2));
+            // A fallen round always ends just under the goal, so only the time it lasted counts.
+            let mine = self.results.iter().filter(|r| r.0 == seat).fold((0.0, 0.0), |s, r| (s.0 + if r.3 { r.1 } else { 0.0 }, s.1 + r.2));
             (wins, mine.0, mine.1)
         });
         (a.partial_cmp(&b)).and_then(|o| match o {
@@ -378,7 +387,17 @@ mod link {
 impl App {
     /// The one way the game is changed by a player.
     pub fn run(&mut self, cmd: Cmd) -> Result<(), &'static str> {
-        let Some(v) = &mut self.versus else { return cmd.apply(&mut self.game) };
+        let Some(v) = &mut self.versus else {
+            let before = self.game.equipped;
+            let r = cmd.apply(&mut self.game);
+            if self.game.equipped != before {
+                self.slots = Some(self.game.equipped);
+                if !self.progress.locked && crate::keys::store::write(crate::SLOTS_FILE, &crate::sim::slots_to_text(&self.game.equipped)).is_none() {
+                    return Err("Could not save the loadout");
+                }
+            }
+            return r;
+        };
         match v.stage {
             Stage::Planning if v.defending() && !v.ready => {
                 v.log.push(cmd.clone());
@@ -402,6 +421,7 @@ impl App {
         let Ok((map, _)) = crate::load_map(map) else { return };
         let mut game = crate::fresh_game(map.clone(), stage, seed);
         crate::sim::horde::versus_tune(&mut game.tune);
+        crate::sim::horde::versus_hordes(&mut game, seed);
         let new_city = map.name != self.map.name || game.stage != self.game.stage;
         self.map = map;
         self.round_seed = seed;
@@ -504,6 +524,7 @@ impl App {
                     }
                 }
             }
+            "at" if v.seat == 1 => v.peer_at = rest.parse().unwrap_or(v.peer_at),
             "next" if v.seat == 1 && v.stage == Stage::Over => {
                 let d = 3 - v.defender;
                 self.new_round(d);
@@ -578,7 +599,7 @@ impl App {
         }
         let mut steps = 0;
         if v.seat == 1 {
-            let due = crate::take_steps(&mut self.accum, dt.min(0.1));
+            let due = crate::take_steps(&mut self.accum, dt.min(0.1)).min((v.peer_at + MAX_LEAD).saturating_sub(self.game.tick) as u32);
             let mut unsent = 0;
             for _ in 0..due {
                 if self.game.phase != Phase::Battle {
@@ -600,7 +621,7 @@ impl App {
             }
             self.trail.alpha = self.accum / DT;
         } else {
-            let start = macroquad::miniquad::date::now();
+            let (start, before) = (macroquad::miniquad::date::now(), self.game.tick / 40);
             while let Some(e) = self.versus.as_mut().and_then(|v| v.queue.pop_front()) {
                 match e {
                     Event::Order(c) => {
@@ -630,6 +651,13 @@ impl App {
                 }
             }
             self.trail.alpha = 1.0;
+            // Tell the clock how far this side got, so it does not run away.
+            if let Some(v) = self.versus.as_mut().filter(|_| self.game.tick / 40 != before) {
+                v.out.push(format!("at {}", self.game.tick));
+            }
+        }
+        if let Some(v) = &mut self.versus {
+            v.quiet = if steps == 0 { v.quiet + dt } else { 0.0 };
         }
         if matches!(self.game.phase, Phase::Won | Phase::Lost) {
             let (saved, time, held) = (self.game.saved_percent(), self.game.time, self.game.phase == Phase::Won);
@@ -789,6 +817,15 @@ impl App {
             draw_circle(s.x, s.y, radius * self.cam.zoom, Color { a: fill, ..color });
             draw_circle_lines(s.x, s.y, radius * self.cam.zoom, 2.0, color);
         };
+        // The zombie player has to find their own among thousands of civilians.
+        if !v.defending() && v.stage == Stage::Battle {
+            let size = (self.cam.zoom * 2.0).max(5.0);
+            for z in &self.game.zombies {
+                let s = self.cam.to_screen(z.pos);
+                let color = if z.kind == Mutant::Plain { Color::new(0.3, 1.0, 0.3, 1.0) } else { Color::new(1.0, 0.25, 0.9, 1.0) };
+                draw_rectangle(s.x - size * 0.5, s.y - size * 0.5, size, size, color);
+            }
+        }
         // Both players see what is coming, so there is time to react.
         for c in self.game.horde.iter().flat_map(|h| &h.casts) {
             let (name, radius, color) = match c.power {
@@ -843,11 +880,11 @@ impl App {
                 panel(Rect::new(w * 0.5 - 330.0, h * 0.5 - 170.0, 660.0, 340.0));
                 let lines = [
                     ("TWO PLAYERS".to_string(), 44.0, green),
-                    (if v.seat == 0 { "Connecting...".into() } else if !v.peer { "Waiting for the other player to open the same address".into() } else if v.seat == 1 { "Both here. Pick your side for round 1.".into() } else { "Both here. The host picks the sides.".into() }, 22.0, INK),
+                    (if v.seat == 0 { "Connecting...".into() } else if !v.peer { "Waiting for the other player to open the same address".into() } else if v.seat == 1 { "Both here. Pick your side for round 1.".into() } else { "Both here. The other player picks the sides.".into() }, 22.0, INK),
                     (format!("Two rounds of {} minutes, then you swap sides.", ROUND_SECONDS as u32 / 60), 18.0, DIM),
-                    (format!("The defender wins a round if {SAVE_GOAL:.0}% of the people are safe or alive at the end"), 18.0, DIM),
-                    ("(or the horde is wiped out). The zombies win as soon as it falls below that.".to_string(), 18.0, DIM),
-                    ("One round each: whoever saved more while defending takes the match.".to_string(), 18.0, DIM),
+                    ("The defender wins a round by keeping enough people alive.".to_string(), 18.0, DIM),
+                    ("The goal shows at the top. Below it, the zombies win at once.".to_string(), 18.0, DIM),
+                    ("One round each: most people saved wins; both fell: longest defence.".to_string(), 18.0, DIM),
                 ];
                 let mut y = h * 0.5 - 120.0;
                 for (s, size, c) in lines {
@@ -858,14 +895,17 @@ impl App {
             }
             Stage::Planning if v.ready => top(&[("Waiting for the other player to be ready...".into(), INK)]),
             Stage::Planning if zombie => top(&[
-                (format!("ROUND {} - {role}", v.round), green),
+                (format!("ROUND {} - {role}: get below {:.0}%", v.round, save_goal(&self.game)), green),
                 (format!("Click to place your hordes ({} of {}), pick 2 perks", v.spots.len(), self.game.outbreaks.len()), INK),
             ]),
-            Stage::Planning => top(&[(format!("ROUND {} - {role}: plan, then READY", v.round), green)]),
+            Stage::Planning => top(&[(format!("ROUND {} - {role}: keep {:.0}% alive, then READY", v.round, save_goal(&self.game)), green)]),
             Stage::Battle => {
-                let mut lines = vec![(format!("{}:{:02}   safe {:.0}% (goal {SAVE_GOAL:.0}%)   {role}", left / 60, left % 60, self.game.saved_percent()), INK)];
+                let mut lines = vec![(format!("{}:{:02}   safe {:.0}% (goal {:.0}%)   {role}", left / 60, left % 60, self.game.saved_percent(), save_goal(&self.game)), INK)];
                 if let Some(h) = self.game.horde.as_ref().filter(|_| zombie) {
                     lines.push((format!("Brains {}   zombies {}", h.brains, self.game.zombies.len()), gold));
+                }
+                if v.quiet > 2.0 {
+                    lines.push(("Waiting for the other player's computer...".into(), gold));
                 }
                 if v.desync {
                     lines.push(("The two games have drifted apart: reload both pages".into(), RED));
@@ -879,7 +919,7 @@ impl App {
                 let (title, c) = if held == v.defending() { ("YOU WIN THE ROUND", green) } else { ("YOU LOSE THE ROUND", RED) };
                 let mut lines = vec![(title.to_string(), 44.0, c), (format!("{saved:.1}% of the people left after {}:{:02}", time as u32 / 60, time as u32 % 60), 22.0, INK)];
                 for (i, r) in v.results.iter().enumerate() {
-                    lines.push((format!("Round {}: {} defended and saved {:.1}%", i + 1, if mine(r.0) { "you" } else { "the other player" }, r.1), 18.0, DIM));
+                    lines.push((format!("Round {}: {} defended, {:.1}% left after {}:{:02}", i + 1, if mine(r.0) { "you" } else { "the other player" }, r.1, r.2 as u32 / 60, r.2 as u32 % 60), 18.0, DIM));
                 }
                 if v.results.len() >= 2 {
                     let line = match v.winner() {
@@ -915,6 +955,10 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let Some(v) = &app.versus else { return Vec::new() };
     let (w, h) = (screen_width(), screen_height());
     let mut out = Vec::new();
+    // The loadout screen covers the whole window.
+    if app.loadout {
+        return out;
+    }
     let act = Action::Versus;
     let leave = button(320.0, 134.0, 170.0, 22.0, "Leave two players", "", act(VAct::Leave), false);
     match v.stage {
@@ -958,6 +1002,13 @@ pub fn buttons(app: &App) -> Vec<Button> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_both_fall_the_longer_defence_wins() {
+        let mut v = Versus::new();
+        v.results = vec![(1, 39.95, 130.0, false), (2, 39.90, 248.0, false)];
+        assert_eq!(v.winner(), Some(2));
+    }
 
     #[test]
     fn orders_survive_the_wire_and_junk_does_not() {

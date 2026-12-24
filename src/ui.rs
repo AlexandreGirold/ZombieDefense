@@ -338,11 +338,17 @@ fn unit_stats(g: &Game, u: &Unit) -> Vec<(&'static str, String)> {
     out
 }
 
+/// A garrison's upgrade is easy to overrate, so its panel says what it buys.
+fn magazine_note(g: &Game, u: &Unit) -> bool {
+    u.kind == Kind::Garrison && g.phase == Phase::Planning && Game::upgrade_cost(u).is_some()
+}
+
 /// Where the unit panel sits, its two buttons included.
 fn unit_rect(app: &App, i: usize) -> Rect {
     let rows = app.game.units.get(i).map_or(0, |u| unit_stats(&app.game, u).len());
     let buttons = if app.game.phase == Phase::Planning { 58.0 } else { 0.0 };
-    Rect::new(screen_width() - 312.0, 162.0, 300.0, 42.0 + rows as f32 * 19.0 + buttons)
+    let note = if app.game.units.get(i).is_some_and(|u| magazine_note(&app.game, u)) { 19.0 } else { 0.0 };
+    Rect::new(screen_width() - 312.0, 162.0, 300.0, 42.0 + rows as f32 * 19.0 + note + buttons)
 }
 
 /// Guns with a kill to show, best first.
@@ -351,6 +357,25 @@ fn top_units(g: &Game) -> Vec<usize> {
     list.sort_by_key(|&i| std::cmp::Reverse(g.units[i].kills));
     list.truncate(8);
     list
+}
+
+/// One (name, placed, kills, spent) row per kind of gun or trap, most kills first.
+fn kind_totals(g: &Game) -> Vec<(&'static str, usize, u32, i32)> {
+    let mut rows: Vec<(&str, usize, u32, i32)> = Vec::new();
+    for u in &g.units {
+        match rows.iter_mut().find(|row| row.0 == u.kind.name()) {
+            Some(row) => (row.1, row.2, row.3) = (row.1 + 1, row.2 + u.kills, row.3 + u.paid),
+            None => rows.push((u.kind.name(), 1, u.kills, u.paid)),
+        }
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+    rows
+}
+
+/// The totals box, under the unit list.
+fn totals_rect(g: &Game) -> Rect {
+    let rows = kind_totals(g).iter().filter(|row| row.2 > 0).count();
+    Rect::new(screen_width() - 200.0, 180.0 + top_units(g).len() as f32 * 23.0, 200.0, 24.0 + rows as f32 * 19.0)
 }
 
 fn gate_rect(app: &App) -> Rect {
@@ -406,6 +431,9 @@ fn selection(app: &App) {
                     if let Some(better) = next.as_ref().map(|n| &n[k].1).filter(|&b| b != value) {
                         text(&format!("-> {better}"), q.x + 118.0 + width(value, 17.0), y, 17.0, Color::new(0.45, 1.0, 0.55, 1.0));
                     }
+                }
+                if magazine_note(g, u) {
+                    text("Level up: bigger magazine only", q.x + 10.0, q.y + 50.0 + now.len() as f32 * 19.0, 17.0, GOLD);
                 }
             }
         }
@@ -635,7 +663,7 @@ fn end_rect() -> Rect {
 }
 
 /// The badge reached, the next step, and what each kind of gun did for its price.
-fn end_screen(g: &Game) {
+fn end_screen(g: &Game, news: &[&str]) {
     let r = end_rect();
     let x = r.x + r.w * 0.5;
     panel(r);
@@ -659,15 +687,7 @@ fn end_screen(g: &Game) {
     centered(&step, x, r.y + 156.0, 18.0, GOLD);
     let saved = g.civs.len() + (g.airlifted + g.riding()) as usize;
     centered(&format!("{saved} of {} people saved   {} zombies killed   {}:{:02}", g.initial_civs, g.kills, g.time as u32 / 60, g.time as u32 % 60), x, r.y + 182.0, 18.0, DIM);
-    // One row per kind of gun or trap.
-    let mut rows: Vec<(&str, usize, u32, i32)> = Vec::new();
-    for u in &g.units {
-        match rows.iter_mut().find(|row| row.0 == u.kind.name()) {
-            Some(row) => (row.1, row.2, row.3) = (row.1 + 1, row.2 + u.kills, row.3 + u.paid),
-            None => rows.push((u.kind.name(), 1, u.kills, u.paid)),
-        }
-    }
-    rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+    let rows = kind_totals(g);
     let other = g.kills.saturating_sub(rows.iter().map(|row| row.2).sum());
     let columns = [r.x + 40.0, r.x + 260.0, r.x + 340.0, r.x + 430.0];
     for (cx, head) in columns.into_iter().zip(["Unit", "Placed", "Kills", "Spent"]) {
@@ -683,6 +703,16 @@ fn end_screen(g: &Game) {
     let y = r.y + 236.0 + rows.len().min(8) as f32 * 20.0 + 6.0;
     text("Cards, vehicles, officers, die-off", columns[0], y, 17.0, DIM);
     text(&other.to_string(), columns[2], y, 17.0, DIM);
+    // Under the panel, three names a line.
+    if !news.is_empty() {
+        let lines: Vec<String> = news.chunks(3).map(|c| c.join(", ")).collect();
+        let box_ = Rect::new(r.x, (r.y + r.h + 6.0).min(screen_height() - 32.0 - lines.len() as f32 * 20.0), r.w, 30.0 + lines.len() as f32 * 20.0);
+        panel(box_);
+        centered("NEW UNLOCKED", x, box_.y + 20.0, 20.0, GOLD);
+        for (i, line) in lines.iter().enumerate() {
+            centered(line, x, box_.y + 40.0 + i as f32 * 20.0, 18.0, INK);
+        }
+    }
 }
 
 fn top_center(w: f32) -> Rect {
@@ -704,6 +734,7 @@ pub fn covers(app: &App, s: Vec2) -> bool {
         || matches!(app.selected, Some(Sel::Unit(i)) if unit_rect(app, i).contains(s))
         || matches!(app.selected, Some(Sel::Gate(_)) if gate_rect(app).contains(s))
         || ticks_shown(app) && ticks_rect().contains(s)
+        || list_shown(app) && totals_rect(&app.game).contains(s)
         || buttons(app).iter().chain(&crate::versus::buttons(app)).any(|b| b.rect.contains(s))
 }
 
@@ -904,7 +935,10 @@ fn ghost(app: &App) {
                     view::circle(cam, at, 8.0, 2.0, SKYBLUE);
                     drag_hint(&mut tips, PARA_ARRIVAL * g.quick());
                 }
-                Card::Cruise => view::danger(cam, at, radius),
+                Card::Cruise => {
+                    view::danger(cam, at, radius);
+                    strike_warning(&mut tips, g.strike_risk(at, radius));
+                }
                 Card::Cluster | Card::FireBomb => view::danger(cam, at, CLUSTER_RADIUS),
                 Card::Gas => view::circle(cam, at, radius, 2.0, GREEN),
                 Card::Nuke => view::danger(cam, at, radius),
@@ -923,10 +957,15 @@ fn ghost(app: &App) {
                     let from = app.drag.unwrap_or(at);
                     let len = from.dist(at);
                     let (ux, uy) = if len > 5.0 { ((at.x - from.x) / len, (at.y - from.y) / len) } else { (1.0, 0.0) };
+                    let mut risk = (false, false);
                     for i in 0..6 {
                         let d = i as f32 * 35.0;
-                        view::danger(cam, p(from.x + ux * d, from.y + uy * d), radius);
+                        let bomb = p(from.x + ux * d, from.y + uy * d);
+                        view::danger(cam, bomb, radius);
+                        let (walls, guns) = g.strike_risk(bomb, radius);
+                        risk = (risk.0 || walls, risk.1 || guns);
                     }
+                    strike_warning(&mut tips, risk);
                     drag_hint(&mut tips, g.tune.weapons[crate::tuning::AIRSTRIKE].reload * g.quick());
                 }
             }
@@ -935,6 +974,16 @@ fn ghost(app: &App) {
     }
     if !tips.is_empty() && !covers(app, app.mouse) {
         tooltip(app.mouse, &tips);
+    }
+}
+
+fn strike_warning(tips: &mut Vec<(String, Color)>, (walls, guns): (bool, bool)) {
+    let red = Color::new(1.0, 0.45, 0.4, 1.0);
+    if walls {
+        tips.push(("WARNING: breaks our own walls".into(), red));
+    }
+    if guns {
+        tips.push(("WARNING: flattens roofs with our guns".into(), red));
     }
 }
 
@@ -1083,7 +1132,7 @@ pub fn draw(app: &App) {
     }
 
     if matches!(g.phase, Phase::Won | Phase::Lost) {
-        end_screen(g);
+        end_screen(g, &app.news);
     }
     if ticks_shown(app) {
         ticks(app);
@@ -1091,6 +1140,15 @@ pub fn draw(app: &App) {
     if list_shown(app) {
         panel(Rect::new(w - 200.0, 156.0, 200.0, 20.0));
         text("Units            kills", w - 192.0, 171.0, 17.0, DIM);
+        let r = totals_rect(g);
+        panel(r);
+        text("Totals by type", r.x + 8.0, r.y + 17.0, 17.0, DIM);
+        for (i, (name, n, kills, _)) in kind_totals(g).iter().filter(|row| row.2 > 0).enumerate() {
+            let y = r.y + 36.0 + i as f32 * 19.0;
+            let kills = kills.to_string();
+            text(&format!("{name} x{n}"), r.x + 8.0, y, 17.0, INK);
+            text(&kills, w - 10.0 - width(&kills, 17.0), y, 17.0, INK);
+        }
     }
 
     if app.loadout {

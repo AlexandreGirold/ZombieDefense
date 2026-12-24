@@ -1,7 +1,7 @@
 //! The city screen [M]: progress per city, where to go on, the unlock switch and reset.
 
 use crate::keys::Act;
-use crate::progress::UNLOCKS;
+use crate::progress::{TIERS, UNLOCKS, VETERAN};
 use crate::sim::{stage_badge, Item, Mode, Mutator};
 use crate::ui::{panel, text, DIM, INK};
 use crate::{App, MAPS};
@@ -48,7 +48,7 @@ fn buttons(app: &App, page: &CityPage) -> Vec<(Rect, String, CityAct, bool)> {
         for s in 1..=last {
             if app.progress.stage_open(m.0, s) {
                 let label = match app.progress.best(m.0, s) {
-                    Some(v) => format!("Stage {s}: {} {v:.0}%", stage_badge(v, s)),
+                    Some(v) => format!("Stage {s}: {} {v:.1}%", stage_badge(v, s)),
                     None if s == next => format!("Stage {s}: continue"),
                     None => format!("Stage {s}"),
                 };
@@ -62,7 +62,8 @@ fn buttons(app: &App, page: &CityPage) -> Vec<(Rect, String, CityAct, bool)> {
     let reset = if page.confirm { "Click again to erase all wins" } else { "Reset progress" };
     out.push((Rect::new(x + 320.0, y, 300.0, 36.0), reset.into(), CityAct::Reset, page.confirm));
     if crate::versus::ON {
-        out.push((Rect::new(x, y + 46.0, 620.0, 40.0), "TWO PLAYERS: one defends, one plays the zombies".into(), CityAct::TwoPlayers, true));
+        // Beside the title: the modes and mutators fill the space under the list.
+        out.push((Rect::new(x + 600.0, 28.0, 300.0, 40.0), "TWO PLAYERS on your network".into(), CityAct::TwoPlayers, true));
     }
     out.push((Rect::new(x + 720.0, y, 180.0, 36.0), format!("[{}] Close", app.keys.label(Act::Cancel)), CityAct::Back, false));
     for (i, m) in Mode::ALL.into_iter().enumerate() {
@@ -89,6 +90,17 @@ pub fn screen(app: &App, page: &CityPage) {
     let x = left();
     draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.04, 0.04, 0.06, 0.98));
     text("CITIES", x, 60.0, 34.0, GOLD);
+    let wins = app.progress.wins();
+    let next = if app.progress.unlock_all {
+        "everything is open".into()
+    } else if let Some(tier) = TIERS.get(wins) {
+        let mut names: Vec<&str> = tier.iter().map(|i| i.name()).collect();
+        names.extend(VETERAN.iter().filter(|v| v.0 == wins + 1).map(|v| v.1));
+        format!("win {}: {}", wins + 1, names.join(", "))
+    } else {
+        "all weapons and cards earned".into()
+    };
+    text(&format!("{wins} stages won. Next: {next}"), x + 130.0, 58.0, 18.0, INK);
     let note = if app.progress.locked { "The old save cannot be read. It is kept untouched: nothing is saved until you reset." } else { "Win a stage to clear it. Cleared stages show your best badge and score." };
     text(note, x, 88.0, 19.0, if app.progress.locked { RED } else { DIM });
     for (i, m) in MAPS.iter().enumerate() {
@@ -107,7 +119,7 @@ pub fn screen(app: &App, page: &CityPage) {
         }
         let stages = |c: &str| MAPS.iter().position(|m| m.0 == c).map_or(1, |i| page.stages[i]);
         let perks: Vec<String> = UNLOCKS.iter().filter(|u| u.1 == m.0).map(|&(p, _, all)| {
-            let when = if app.progress.unlocked(p, stages) { "open".into() } else if all { "clear all stages".into() } else { "clear stage 1".to_string() };
+            let when = if app.progress.unlocked(Item::Perk(p), stages) { "open".into() } else if all { "clear all stages".into() } else { "clear stage 1".to_string() };
             format!("{} ({when})", Item::Perk(p).name())
         }).collect();
         text(&format!("Perks: {}", perks.join(",  ")), x + 10.0, y + 94.0, 17.0, DIM);

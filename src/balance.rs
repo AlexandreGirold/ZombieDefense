@@ -45,6 +45,22 @@ fn defend(g: &mut Game) {
     }
 }
 
+/// The card the bot buys with all its skill points (CARD=index in `Card::ALL`, default fire bombs).
+fn card() -> Card {
+    Card::ALL[std::env::var("CARD").ok().and_then(|v| v.parse().ok()).unwrap_or(11)]
+}
+
+/// Drops a card on the thickest knot of zombies, like a defender watching the map.
+fn strike(g: &mut Game) {
+    let c = card();
+    if g.uses_left(c) == 0 {
+        return;
+    }
+    let near = |q: P| g.zombies.iter().filter(|z| z.pos.dist(q) < 60.0).count();
+    let Some(at) = g.zombies.iter().step_by(1 + g.zombies.len() / 200).map(|z| z.pos).max_by_key(|&q| near(q)) else { return };
+    let _ = g.use_card(c, p(at.x - 80.0, at.y), p(at.x + 80.0, at.y));
+}
+
 /// Spends brains as they come: rallies the back of the horde at the nearest crowd, mutates, casts.
 fn attack(g: &mut Game, turn: u64) {
     if g.zombies.is_empty() || g.civs.is_empty() {
@@ -64,9 +80,11 @@ fn attack(g: &mut Game, turn: u64) {
 }
 
 fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool) {
+    let name = map;
     let (map, _) = crate::load_map(map).unwrap();
-    let mut g = crate::fresh_game(map, 1, seed);
+    let mut g = crate::fresh_game(map, std::env::var("STAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(1), seed);
     super::horde::versus_tune(&mut g.tune);
+    super::horde::versus_hordes(&mut g, seed);
     let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     g.tune.zombie_speed_min = env("ZMIN", g.tune.zombie_speed_min);
     g.tune.zombie_speed_max = env("ZMAX", g.tune.zombie_speed_max);
@@ -74,6 +92,7 @@ fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool)
     g.tune.turn_delay = env("INC", g.tune.turn_delay);
     if defended {
         defend(&mut g);
+        while g.buy(card()).is_ok() {}
     }
     if zombies {
         g.horde = Some(Horde::new(vec![ZPerk::Contagion, ZPerk::Gnaw], Vec::new()));
@@ -85,6 +104,10 @@ fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool)
             let turn = g.tick / 100 + seed;
             attack(&mut g, turn);
         }
+        // First look after two seconds, then one card every ten.
+        if defended && g.tick % 200 == 40 {
+            strike(&mut g);
+        }
         g.step();
         for (t, mark) in at.iter_mut().zip([75.0, 50.0, 25.0]) {
             if *t == 0.0 && g.saved_percent() < mark {
@@ -92,19 +115,20 @@ fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool)
             }
         }
     }
-    println!("  seed {seed} {}{}: saved {:.0}% at {:.0}s, <75% {:.0}s <50% {:.0}s <25% {:.0}s, zombies {}", if defended { "walls+guns" } else { "no defence" }, if zombies { " vs player" } else { "" }, g.saved_percent(), g.time, at[0], at[1], at[2], g.zombies.len());
+    println!("  {name} seed {seed} {}{}: saved {:.0}% at {:.0}s, <75% {:.0}s <50% {:.0}s <25% {:.0}s, zombies {}", if defended { "walls+guns" } else { "no defence" }, if zombies { " vs player" } else { "" }, g.saved_percent(), g.time, at[0], at[1], at[2], g.zombies.len());
     (g.saved_percent(), g.time, g.phase == Phase::Won || g.phase == Phase::Battle)
 }
 
 #[test]
 #[ignore]
 fn balance() {
-    for map in ["paris", "helsinki", "kotka"] {
-        println!("{map}");
-        for seed in [1, 2] {
-            for (d, z) in [(false, false), (true, true)] {
-                play(map, seed, d, z);
-            }
-        }
+    let seeds: u64 = std::env::var("SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let maps = std::env::var("MAPS").unwrap_or("paris helsinki kotka paris-north".into());
+    for map in maps.split(' ') {
+        let results: Vec<_> = std::thread::scope(|s| {
+            let runs: Vec<_> = (1..=seeds).map(|seed| s.spawn(move || play(map, seed, true, true))).collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        println!("WINS {map}: defender {} of {seeds}", results.iter().filter(|r| r.2).count());
     }
 }
