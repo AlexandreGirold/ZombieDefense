@@ -378,7 +378,17 @@ mod link {
 impl App {
     /// The one way the game is changed by a player.
     pub fn run(&mut self, cmd: Cmd) -> Result<(), &'static str> {
-        let Some(v) = &mut self.versus else { return cmd.apply(&mut self.game) };
+        let Some(v) = &mut self.versus else {
+            let before = self.game.equipped;
+            let r = cmd.apply(&mut self.game);
+            if self.game.equipped != before {
+                self.slots = Some(self.game.equipped);
+                if !self.progress.locked && crate::keys::store::write(crate::SLOTS_FILE, &crate::sim::slots_to_text(&self.game.equipped)).is_none() {
+                    return Err("Could not save the loadout");
+                }
+            }
+            return r;
+        };
         match v.stage {
             Stage::Planning if v.defending() && !v.ready => {
                 v.log.push(cmd.clone());

@@ -58,8 +58,8 @@ pub fn input(app: &mut App) {
             let hit = choices(app, row).into_iter().find(|c| c.1.contains(at));
             app.picker = None;
             if let Some((item, _)) = hit.filter(|_| left) {
-                if matches!(item, Item::Perk(p) if !app.perk_open(p)) {
-                    return app.say(Err("Locked: see the city screen"));
+                if !app.open(item) {
+                    return app.say(Err("Locked: win more stages"));
                 }
                 let r = match Item::all(row).iter().position(|&x| x == item) {
                     Some(n) => app.run(Cmd::Choose(row, i, n)),
@@ -140,12 +140,12 @@ fn price(app: &App, item: Item) -> String {
     let t = &app.game.tune;
     let cash = |k: Kind| t.weapons[k as usize].cost;
     match item {
+        _ if !app.open(item) => "LOCKED".into(),
         Item::Deploy(Deploy::Unit(Kind::Garrison)) => format!("${}-{}", cash(Kind::Garrison), 15 * cash(Kind::Garrison)),
         Item::Deploy(Deploy::Unit(k)) => format!("${}", cash(k)),
         Item::Deploy(Deploy::Ship) => format!("${}+", t.vehicles[VKind::Battleship as usize].cost),
         Item::Card(c) if app.game.level(c) >= MAX_LEVEL => "max".into(),
         Item::Card(c) => format!("{} SP", app.game.card_cost(c)),
-        Item::Perk(p) if !app.perk_open(p) => "LOCKED".into(),
         Item::Perk(_) => "MAP".into(),
     }
 }
@@ -154,6 +154,11 @@ fn price(app: &App, item: Item) -> String {
 fn owned_line(app: &App, item: Item) -> String {
     let g = &app.game;
     match item {
+        _ if !app.open(item) => match crate::progress::wins_needed(item) {
+            0 => "see the city screen".into(),
+            1 => "opens after 1 win".into(),
+            n => format!("opens after {n} wins"),
+        },
         Item::Deploy(Deploy::Unit(k)) => format!("({} on the map)", g.units.iter().filter(|u| u.kind == k && !u.dead).count()),
         Item::Deploy(Deploy::Ship) => format!("({} on the map)", g.vehicles.iter().filter(|v| v.kind == VKind::Battleship).count()),
         Item::Card(c) if g.level(c) >= MAX_LEVEL => "max".into(),
@@ -183,7 +188,7 @@ fn card(app: &App, item: Item, r: Rect, tint: Color, key: &str) {
     wrapped(&item.about().replace("{stance}", &app.keys.label(Act::Corridor)), r.x + 6.0, r.y + 56.0, r.w - 12.0, r.y + r.h - foot, 15.0, DIM);
     let mut color = INK;
     if let Item::Card(c) = item {
-        if app.game.level(c) < MAX_LEVEL && app.game.card_cost(c) > app.game.sp {
+        if app.open(item) && app.game.level(c) < MAX_LEVEL && app.game.card_cost(c) > app.game.sp {
             color = TINTS[1];
         }
         // How many uses are bought, between the - and + buttons. The list of choices has none.
@@ -254,7 +259,7 @@ pub fn hint(app: &App) -> Option<(Card, Rect)> {
     if app.hint_closed || g.stage == 1 && g.starter_ticks().contains(&false) || Card::ALL.iter().any(|&c| g.level(c) > 0) {
         return None;
     }
-    let pick = [Card::Vehicle(VKind::Apc), Card::Vehicle(VKind::Tank), Card::Paratroopers].into_iter().find(|&c| g.card_cost(c) <= g.sp)?;
+    let pick = [Card::Vehicle(VKind::Apc), Card::Vehicle(VKind::Tank), Card::Paratroopers].into_iter().find(|&c| app.open(Item::Card(c)) && g.card_cost(c) <= g.sp)?;
     Some((pick, Rect::new(8.0, 52.0, 330.0, 50.0)))
 }
 

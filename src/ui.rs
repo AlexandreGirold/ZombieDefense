@@ -663,7 +663,7 @@ fn end_rect() -> Rect {
 }
 
 /// The badge reached, the next step, and what each kind of gun did for its price.
-fn end_screen(g: &Game) {
+fn end_screen(g: &Game, news: &[&str]) {
     let r = end_rect();
     let x = r.x + r.w * 0.5;
     panel(r);
@@ -703,6 +703,16 @@ fn end_screen(g: &Game) {
     let y = r.y + 236.0 + rows.len().min(8) as f32 * 20.0 + 6.0;
     text("Cards, vehicles, officers, die-off", columns[0], y, 17.0, DIM);
     text(&other.to_string(), columns[2], y, 17.0, DIM);
+    // Under the panel, three names a line.
+    if !news.is_empty() {
+        let lines: Vec<String> = news.chunks(3).map(|c| c.join(", ")).collect();
+        let box_ = Rect::new(r.x, (r.y + r.h + 6.0).min(screen_height() - 32.0 - lines.len() as f32 * 20.0), r.w, 30.0 + lines.len() as f32 * 20.0);
+        panel(box_);
+        centered("NEW UNLOCKED", x, box_.y + 20.0, 20.0, GOLD);
+        for (i, line) in lines.iter().enumerate() {
+            centered(line, x, box_.y + 40.0 + i as f32 * 20.0, 18.0, INK);
+        }
+    }
 }
 
 fn top_center(w: f32) -> Rect {
@@ -1122,7 +1132,7 @@ pub fn draw(app: &App) {
     }
 
     if matches!(g.phase, Phase::Won | Phase::Lost) {
-        end_screen(g);
+        end_screen(g, &app.news);
     }
     if ticks_shown(app) {
         ticks(app);

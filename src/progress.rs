@@ -1,9 +1,39 @@
-//! Campaign progress: the best score per city and stage, and which perks that unlocks.
+//! Campaign progress: the best score per city and stage, and what that unlocks.
 //! Saved like the key bindings. Lines it does not understand are written back as they were, and a
 //! save that cannot be read is left alone until the player resets.
 
 use crate::keys::store;
-use crate::sim::Perk;
+use crate::sim::{Card, Deploy, Item, Kind, Perk, VKind};
+
+const fn unit(k: Kind) -> Item {
+    Item::Deploy(Deploy::Unit(k))
+}
+const fn ride(k: VKind) -> Item {
+    Item::Card(Card::Vehicle(k))
+}
+
+/// What opens at 1, 2, ... different stages won, in any city. Units and cards not listed are open
+/// from the start; perks go by city (`UNLOCKS`).
+pub const TIERS: [&[Item]; 10] = [
+    &[unit(Kind::Oil), unit(Kind::Napalm), ride(VKind::Helicopter), Item::Card(Card::CallToArms)],
+    &[unit(Kind::Howitzer), ride(VKind::Tank)],
+    &[unit(Kind::FireMortar), ride(VKind::Bulldozer), Item::Card(Card::FireBomb)],
+    &[unit(Kind::ChemMine), unit(Kind::GasMortar), ride(VKind::Bus), Item::Card(Card::Gas)],
+    &[unit(Kind::Mlrs), Item::Card(Card::Cluster), Item::Card(Card::SeekDestroy)],
+    &[unit(Kind::Railgun), ride(VKind::Medivac), Item::Card(Card::Demolition)],
+    &[Item::Deploy(Deploy::Ship), ride(VKind::Gunship)],
+    &[Item::Card(Card::Cruise)],
+    &[Item::Card(Card::Cure)],
+    &[Item::Card(Card::Nuke)],
+];
+
+/// Wins after which the player is a veteran, and what that gives in every later single-player stage.
+pub const VETERAN: [(usize, &str); 2] = [(4, "+1 skill point every stage"), (8, "+10% starting cash")];
+
+/// How many wins a unit or card needs; 0 when open from the start.
+pub fn wins_needed(item: Item) -> usize {
+    TIERS.iter().position(|t| t.contains(&item)).map_or(0, |i| i + 1)
+}
 
 /// Every perk, what unlocks it: a city's first stage (false) or all of its stages (true).
 pub const UNLOCKS: [(Perk, &str, bool); 8] = [
@@ -22,7 +52,7 @@ pub const TAGS: [&str; 5] = ["", "adaptive", "hardcore", "ultra", "free"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Progress {
-    /// All perks and stages open whatever has been won.
+    /// Everything and every stage open whatever has been won.
     pub unlock_all: bool,
     /// (city, stage, tag, best score in percent); a stage is cleared when it is here.
     best: Vec<(String, usize, &'static str, f32)>,
@@ -35,7 +65,7 @@ pub struct Progress {
 
 impl Default for Progress {
     fn default() -> Progress {
-        Progress { unlock_all: true, best: Vec::new(), streaks: Vec::new(), other: Vec::new(), locked: false }
+        Progress { unlock_all: false, best: Vec::new(), streaks: Vec::new(), other: Vec::new(), locked: false }
     }
 }
 
@@ -58,8 +88,9 @@ impl Progress {
                 Some((city, stage, tag, v)) => {
                     p.record_as(city, stage, tag, v);
                 }
-                None if line == "unlock_all=1" => p.unlock_all = true,
-                None if line == "unlock_all=0" => p.unlock_all = false,
+                None if line == "everything=1" => p.unlock_all = true,
+                // "unlock_all=1" was in every older save just for being the default then.
+                None if line == "everything=0" || line.starts_with("unlock_all=") => {}
                 None => p.other.push(line.into()),
             }
         }
@@ -67,7 +98,7 @@ impl Progress {
     }
 
     pub fn to_text(&self) -> String {
-        let mut s = format!("unlock_all={}\n", self.unlock_all as u8);
+        let mut s = format!("everything={}\n", self.unlock_all as u8);
         for (city, stage, tag, score) in &self.best {
             let dot = if tag.is_empty() { "" } else { "." };
             s += &format!("{city}.{stage}{dot}{tag}={score}\n");
@@ -132,8 +163,25 @@ impl Progress {
         self.unlock_all || (1..stage).all(|s| self.best(city, s).is_some())
     }
 
-    /// `stages` is how many the perk's city has.
-    pub fn unlocked(&self, perk: Perk, stages: impl Fn(&str) -> usize) -> bool {
+    /// Different stages won, unranked games aside.
+    pub fn wins(&self) -> usize {
+        let mut won: Vec<(&str, usize)> = self.best.iter().filter(|b| b.2 != "free").map(|b| (b.0.as_str(), b.1)).collect();
+        won.sort_unstable();
+        won.dedup();
+        won.len()
+    }
+
+    /// How many of the `VETERAN` bonuses are earned.
+    pub fn veteran(&self) -> u8 {
+        VETERAN.iter().filter(|v| self.wins() >= v.0).count() as u8
+    }
+
+    /// `stages` is how many a perk's city has.
+    pub fn unlocked(&self, item: Item, stages: impl Fn(&str) -> usize) -> bool {
+        let perk = match item {
+            Item::Perk(p) => p,
+            _ => return self.unlock_all || self.wins() >= wins_needed(item),
+        };
         let Some(&(_, city, all)) = UNLOCKS.iter().find(|u| u.0 == perk) else { return true };
         self.unlock_all || (1..=if all { stages(city) } else { 1 }).all(|s| self.best(city, s).is_some())
     }
@@ -165,9 +213,9 @@ mod tests {
     #[test]
     fn wins_persist_and_junk_survives() {
         assert_eq!(Progress::from_text(""), Progress::default());
-        assert!(Progress::default().unlock_all);
-        let mut p = Progress::from_text("unlock_all=0\nparis.1=12.5\nparis.2=oops\nfuture=thing\nparis.3=NaN\n\u{0}\u{1}");
-        assert_eq!((p.best("paris", 1), p.best("paris", 2), p.next_stage("paris", 3)), (Some(12.5), None, 2));
+        assert!(!Progress::default().unlock_all);
+        let mut p = Progress::from_text("unlock_all=1\nparis.1=12.5\nparis.2=oops\nfuture=thing\nparis.3=NaN\n\u{0}\u{1}");
+        assert_eq!((p.best("paris", 1), p.best("paris", 2), p.next_stage("paris", 3), p.unlock_all), (Some(12.5), None, 2, false));
         assert!(!p.record("paris", 1, 3.0) && p.record("paris", 1, 40.0));
         assert_eq!(Progress::from_text(&p.to_text()), p);
         assert!(p.to_text().contains("paris.2=oops\nfuture=thing"));
@@ -194,14 +242,35 @@ mod tests {
     fn perks_and_stages_open_by_wins() {
         let three = |_: &str| 3;
         let mut p = Progress { unlock_all: false, ..Default::default() };
-        assert!(UNLOCKS.iter().all(|u| !p.unlocked(u.0, three)));
+        assert!(UNLOCKS.iter().all(|u| !p.unlocked(Item::Perk(u.0), three)));
         assert!(p.stage_open("kotka", 1) && !p.stage_open("kotka", 2));
         p.record("kotka", 1, 10.0);
-        assert!(p.unlocked(Perk::WeakBridges, three) && !p.unlocked(Perk::HotterFire, three) && p.stage_open("kotka", 2));
+        assert!(p.unlocked(Item::Perk(Perk::WeakBridges), three) && !p.unlocked(Item::Perk(Perk::HotterFire), three) && p.stage_open("kotka", 2));
         p.record("kotka", 2, 10.0);
         p.record("kotka", 3, 10.0);
-        assert!(p.unlocked(Perk::HotterFire, three) && !p.unlocked(Perk::GasBlasts, three));
+        assert!(p.unlocked(Item::Perk(Perk::HotterFire), three) && !p.unlocked(Item::Perk(Perk::GasBlasts), three));
         p.unlock_all = true;
-        assert!(UNLOCKS.iter().all(|u| p.unlocked(u.0, three)));
+        assert!(UNLOCKS.iter().all(|u| p.unlocked(Item::Perk(u.0), three)));
+    }
+
+    #[test]
+    fn units_and_cards_open_with_wins() {
+        let three = |_: &str| 3;
+        let mut p = Progress::default();
+        // The starting hand is open; every tier item is shut and listed once.
+        for row in crate::sim::default_slots() {
+            assert!(row.iter().flatten().all(|&i| p.unlocked(i, three)));
+        }
+        let all: Vec<Item> = TIERS.iter().flat_map(|t| t.iter().copied()).collect();
+        assert!(all.iter().enumerate().all(|(n, i)| !all[..n].contains(i) && !p.unlocked(*i, three)));
+        p.record_as("paris", 1, "free", 50.0);
+        assert_eq!((p.wins(), p.veteran()), (0, 0));
+        p.record("paris", 1, 50.0);
+        p.record_as("paris", 1, "ultra", 50.0);
+        assert!(p.wins() == 1 && p.unlocked(unit(Kind::Oil), three) && !p.unlocked(unit(Kind::Howitzer), three));
+        for (city, stage) in [("paris", 2), ("paris", 3), ("kotka", 1)] {
+            p.record(city, stage, 50.0);
+        }
+        assert_eq!((p.wins(), p.veteran()), (4, 1));
     }
 }

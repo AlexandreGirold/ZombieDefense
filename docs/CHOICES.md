@@ -32,7 +32,7 @@
 ## Saved progress (2026-12-24)
 
 - A city screen opens at start (not with `--map`) and on [M] or its button, in planning and after a battle; it replaces cycling through maps. All four cities are open from the start.
-- "Unlock everything" is ON by default: all perks and all stages. OFF: a stage needs the ones before it, and perks unlock in pairs per city (first after stage 1, second after all stages): Helsinki Extra Safe Zones, Quick Deploy; Kotka Weak Bridges, Hotter Fire; Paris Gas Blasts, Exploding Officers; Paris North Flammable Gas, Collapse Gas. Kotka has a single stage, so winning it opens both of its perks.
+- "Unlock everything" is OFF by default (older saves included; wins are kept and count). ON: all weapons, cards, perks and stages. OFF: weapons and cards open by the number of different stages won in any city (table in src/progress.rs; the seven starting guns and Paratroopers, APC, Airstrike and Rally are open from the start). At 4 wins every stage gives +1 skill point, at 8 wins +10% cash. Two-player rounds have everything. Mutated wins do not count. A stage needs the ones before it, and perks unlock in pairs per city (first after stage 1, second after all stages): Helsinki Extra Safe Zones, Quick Deploy; Kotka Weak Bridges, Hotter Fire; Paris Gas Blasts, Exploding Officers; Paris North Flammable Gas, Collapse Gas. Kotka has a single stage, so winning it opens both of its perks.
 - Saved: the best score of each won stage (the badge follows from it) and the switch; `~/.config/zombiedefense/progress.conf`, or localStorage `lastblock.progress` on the web. Unknown lines are kept; a save that cannot be read is never overwritten until Reset progress (which keeps the switch).
 - Starting a later stage from the city screen starts it fresh: walls, units and unspent cash carry over only through "Next stage". Custom maps record nothing.
 
@@ -63,3 +63,5 @@
 - Skill points are read off the table as if the crowd were 28/17 bigger, so Paris and Kotka stage 1 keep their 5. With 2, the thinner crowd came out harder than before for a bot that uses cards.
 - A stage opened from the city screen (or by New plan) gets the earlier stages' cash grants too.
 - Stage 1 bot wins (`src/stage1_bot.rs`, 16 battles a map over two plans): Helsinki 14, Kotka 8 (all with a small zone, none with a big one), Paris 16, Paris North 15. A first version that spent on guns before gates lost far more: gates are what break first.
+
+- The loadout slots (units, cards, perks) are remembered between stages, games and restarts (saved as "loadout"). Card uses are bought again with each stage's own skill points. Two-player rounds neither read nor write it.
