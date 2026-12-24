@@ -5,8 +5,9 @@ One player defends with the normal tools. The other runs the zombies.
 ## Winning
 - A round is 5 minutes. The zombies win the round as soon as fewer than 40% of the people are safe or alive.
   The defender wins if the clock runs out above that, or the horde is wiped out.
-- Two rounds, sides swapped. More rounds won takes the match; at one each, the higher share saved while
-  defending, then the longer time held.
+- Two rounds, sides swapped. More rounds won takes the match. At one each, the higher share saved by a
+  defence that held wins; if both defences fell, the one that lasted longer. A lost or slow connection
+  stops the clock 10 s ahead until the other side is back.
 
 ## The zombie player
 - Before the battle: places the hordes (hidden from the defender; a safe zone on the spot moves them) and
