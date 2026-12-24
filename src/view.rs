@@ -1382,8 +1382,17 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, wal
             dots.dot(s, d, color);
         }
     };
+    // Before the battle people stroll on screen only, so plans, prices and places do not change.
+    let planning = g.phase == crate::sim::Phase::Planning;
+    let clock = macroquad::time::get_time() as f32;
     for (i, c) in g.civs.iter().enumerate() {
-        put(trail.at(&trail.civs, i, c.pos), 1.3, 3.0, WHITE);
+        let mut q = trail.at(&trail.civs, i, c.pos);
+        if planning {
+            let turn = i as f32 * 2.4 + clock * (0.3 + 0.25 * (i % 5) as f32 / 4.0);
+            q.x += 3.0 * turn.cos();
+            q.y += 3.0 * (turn * 0.7).sin();
+        }
+        put(q, 1.3, 3.0, WHITE);
     }
     for (i, z) in g.zombies.iter().enumerate() {
         let (color, size) = match z.kind {

@@ -390,9 +390,6 @@ fn bench_late() {
         }
         println!("zones {} guns {guns} gate cells {}", g.zone_count(), g.gate.iter().filter(|&&x| x).count());
     }
-    if let Ok(v) = std::env::var("REACH") {
-        g.tune.civ_gate_reach = v.parse().unwrap();
-    }
     g.start();
     let mut steps = Vec::new();
     let secs: f32 = std::env::var("SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);

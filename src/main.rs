@@ -233,16 +233,21 @@ fn take_steps(accum: &mut f32, elapsed: f32) -> u32 {
     n
 }
 
-/// Where most civilians are: the starting view centres here.
+/// Where most civilians are: the view of a map with no stages starts here.
 fn main_crowd(g: &Game) -> P {
     let near = |q: P| g.civs.iter().filter(|c| c.pos.dist(q) < 120.0).count();
     g.civs.iter().step_by(40).map(|c| c.pos).max_by_key(|&q| near(q)).unwrap_or(p(g.map.w * 0.5, g.map.h * 0.5))
 }
 
-/// Fill the window with the current stage, centred on the main crowd.
+/// Fill the window with the current stage, centred on it.
 pub fn start_cam(g: &Game, screen: (f32, f32)) -> Cam {
-    let stage_width = g.stage_poly().map(|poly| poly.iter().map(|q| q.x).fold(f32::MIN, f32::max) - poly.iter().map(|q| q.x).fold(f32::MAX, f32::min));
-    Cam::cover(g.map.w, g.map.h, screen, main_crowd(g), stage_width.map_or(0.0, |w| screen.0 / w))
+    let (mut width, mut center) = (None, None);
+    if let Some(poly) = g.stage_poly() {
+        let lo = poly.iter().fold(p(f32::MAX, f32::MAX), |m, q| p(m.x.min(q.x), m.y.min(q.y)));
+        let hi = poly.iter().fold(p(f32::MIN, f32::MIN), |m, q| p(m.x.max(q.x), m.y.max(q.y)));
+        (width, center) = (Some(hi.x - lo.x), Some(p((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)));
+    }
+    Cam::cover(g.map.w, g.map.h, screen, center.unwrap_or_else(|| main_crowd(g)), width.map_or(0.0, |w| screen.0 / w))
 }
 
 fn fresh_seed() -> u64 {

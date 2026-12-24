@@ -1,6 +1,6 @@
 # Zombie Defense: full brief
 
-> **Owner request (2026-12-24):** civilians head for safety even without Broadcast. Choices made for it: a calm person walks to the nearest open gate within 180 m (panel), at about 5 m/s (panel), after up to 20 s (panel), with pauses, and holds back while zombies are on the road ahead. Corridors and holds override this; a follower keeps the order until arriving or panicking. Broadcast overrides all three.
+> **Owner request (2026-12-24):** calm civilians not under Broadcast, a corridor or a hold just stroll (also during planning, on screen only) and run when zombies come; those within 60 m of a gate walk to it. A corridor or hold follower keeps the order until arriving or panicking. When a zone is breached, its people run by its gates or holes to the nearest intact zone, a few the wrong way.
 >
 > **Owner decision (2026-12-24):** a red circle marks a breached stretch of wall, and any gate or wall section at 25% health or less (a tuning value), one circle per damaged stretch.
 >
