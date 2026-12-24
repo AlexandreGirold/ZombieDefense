@@ -1398,10 +1398,12 @@ fn main() {
             app.progress.locked = true;
             app.progress.unlock_all = true;
             app.slots = None;
-        } else if chose_map {
-            app.apply_slots();
         } else {
-            app.open_cities();
+            // Before the city screen: closing it plays the game already behind it.
+            app.apply_slots();
+            if !chose_map {
+                app.open_cities();
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = shots {
