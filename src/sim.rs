@@ -2242,6 +2242,30 @@ mod tests {
     }
 
     #[test]
+    fn walls_are_ignored_while_someone_is_exposed() {
+        let mut g = Game::new(test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
+        let civ = |x, y| Civ { pos: p(x, y), off: p(0.0, 0.0), panic: 0.0 };
+        g.civs = vec![civ(90.0, 330.0), civ(200.0, 500.0)];
+        g.initial_civs = 2;
+        g.start();
+        g.spawn_zombie(p(40.0, 330.0));
+        let full: f32 = g.wall_hp.iter().sum();
+        let mut t = 0;
+        while g.civs.len() == 2 && t < 2000 {
+            g.step();
+            t += 1;
+        }
+        assert_eq!(g.civs.len(), 1, "the exposed civilian is hunted first");
+        assert_eq!(g.wall_hp.iter().sum::<f32>(), full, "no chewing on the way");
+        for _ in 0..600 {
+            g.step();
+        }
+        assert!(g.wall_hp.iter().sum::<f32>() < full, "then the walls are next");
+    }
+
+    #[test]
     fn horde_crosses_the_bridge() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
