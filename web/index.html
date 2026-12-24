@@ -12,13 +12,11 @@
   #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; white-space: pre-wrap; pointer-events: none; }
   #status[hidden] { display: none; }
   #status.error { background: #14161aee; color: #ff8a80; pointer-events: auto; }
-  #credit { position: fixed; left: 50%; bottom: 2px; transform: translateX(-50%); font-size: 11px; color: #aaa; pointer-events: none; }
 </style>
 </head>
 <body>
 <canvas id="glcanvas" tabindex="1"></canvas>
 <div id="status" role="status">Loading Last Block…</div>
-<div id="credit">© OpenStreetMap contributors</div>
 <script>
   var failed = false;
   function fail(msg) {
