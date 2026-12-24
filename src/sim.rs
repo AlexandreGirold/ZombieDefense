@@ -13,6 +13,8 @@ pub const PIT_TIME: f32 = 10.0;
 const PIT_PULL: usize = 150;
 
 pub const DT: f32 = 0.05;
+/// `Civ::goal` while the way to safety is cut by zombies.
+const HELD_BACK: u16 = u16::MAX;
 /// Walkable m² below which a stage gets a single outbreak (Helsinki stage 1).
 const SMALL_STAGE: f32 = 250_000.0;
 pub const MAX_ZONES: usize = 4;
@@ -177,6 +179,8 @@ pub struct Zombie {
 pub struct Civ {
     pub pos: P,
     off: P,
+    /// The order they follow (index into `goals` plus one), 0 for none, or `HELD_BACK`.
+    goal: u16,
     /// Where they are running.
     dir: P,
     pub panic: f32,
@@ -986,7 +990,7 @@ impl Game {
             let c = self.cell(q);
             let pos = if reachable.contains(&c) { q } else { c0 };
             let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
-            self.civs.push(Civ { pos, off, dir: p(0.0, 0.0), panic: 0.0 });
+            self.civs.push(Civ { pos, off, dir: p(0.0, 0.0), panic: 0.0, goal: 0 });
         }
         // Outbreaks: three crowded spots far from each other.
         let mut picks: Vec<P> = vec![self.center(clusters[0])];
@@ -1232,7 +1236,7 @@ impl Game {
         self.update_specials();
         // Broadcast calls people from much further than they would walk on their own.
         let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
-        let reach = if broadcast { UNREACHED - 1 } else { steps(500.0) };
+        let reach = if broadcast { UNREACHED - 1 } else { steps(self.tune.civ_gate_reach.max(500.0)) };
         let mut field = std::mem::take(&mut self.to_gate);
         let sources: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0 && self.zones[self.wall_zone[c] as usize].closed).collect();
         // Walking away from the gate, i.e. towards the outside: the reverse of an entering step.
@@ -1954,10 +1958,10 @@ impl Game {
             } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
                 target = self.downhill(c, &self.to_gate, false, step);
                 speed = 23.4;
-            } else if !sheltered && self.to_gate[c] != UNREACHED && (panicked || self.to_gate[c] <= steps(60.0)) {
+            } else if !sheltered && self.to_gate[c] != UNREACHED && panicked {
                 let next = self.downhill(c, &self.to_gate, false, step);
                 // Do not run towards the zombies to reach a gate.
-                let threat = if panicked && next.is_some() { self.scare(civ.pos) } else { None };
+                let threat = if next.is_some() { self.scare(civ.pos) } else { None };
                 target = next.filter(|&n| {
                     threat.map_or(true, |z| {
                         let q = self.center(n);
@@ -1971,25 +1975,22 @@ impl Game {
                 }
                 continue;
             }
-            let held = |g: &Goal| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius;
-            if target.is_none() && !panicked && !self.goals.iter().any(held) {
-                self.wander(civ, i, speed * 0.5);
-                continue;
-            }
-            if target.is_none() && !panicked {
-                // Orders only apply to calm people; corridors beat holds.
-                for g in self.goals.iter().rev().filter(|g| !sheltered || self.inside[self.cell(g.to)] == self.inside[c]) {
-                    let applies = match g.order {
-                        Order::Corridor => segment_dist(civ.pos, g.from, g.to) <= g.radius && civ.pos.dist(g.to) > 6.0,
-                        Order::Hold => civ.pos.dist(g.from) <= g.radius * 4.0 && civ.pos.dist(g.from) > g.radius,
-                    };
-                    if applies {
-                        target = self.downhill(c, &g.field, false, step);
-                        if g.order == Order::Corridor {
-                            speed = self.tune.civ_panic_speed;
-                            break;
+            if panicked {
+                // Panic breaks the formation.
+                civ.goal = 0;
+            } else if target.is_none() {
+                target = self.ordered(civ, c, sheltered);
+                match target {
+                    Some(_) if self.goals.get((civ.goal as usize).wrapping_sub(1)).is_some_and(|g| g.order == Order::Corridor) => speed = self.tune.civ_panic_speed,
+                    Some(_) => {}
+                    None if self.goals.iter().any(|g| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius) => continue,
+                    None => match self.make_for_gate(civ, i, c, sheltered) {
+                        Some((n, pace)) => (target, speed) = (Some(n), pace),
+                        None => {
+                            self.wander(civ, i, speed * 0.5);
+                            continue;
                         }
-                    }
+                    },
                 }
             }
             if let Some(n) = target {
@@ -2000,6 +2001,71 @@ impl Game {
             }
         }
         self.civs = civs;
+    }
+
+    /// The next cell for a calm person under a corridor or hold order. Once in, they stay with it until
+    /// they get there or panic, even where the streets lead outside the drawn strip.
+    fn ordered(&self, civ: &mut Civ, c: usize, sheltered: bool) -> Option<usize> {
+        // Orders never take people back out of a zone.
+        let may = |g: &Goal| !sheltered || self.inside[self.cell(g.to)] == self.inside[c];
+        let arrived = |g: &Goal, q: P| match g.order {
+            Order::Corridor => q.dist(g.to) <= 6.0,
+            Order::Hold => q.dist(g.from) <= g.radius,
+        };
+        if civ.goal == 0 || civ.goal == HELD_BACK {
+            let takes = |g: &Goal| {
+                may(g)
+                    && !arrived(g, civ.pos)
+                    && match g.order {
+                        Order::Corridor => segment_dist(civ.pos, g.from, g.to) <= g.radius,
+                        Order::Hold => civ.pos.dist(g.from) <= g.radius * 4.0,
+                    }
+            };
+            // Corridors beat holds, and the newest order beats older ones.
+            let newest = |order| self.goals.iter().rposition(|g| g.order == order && takes(g));
+            civ.goal = newest(Order::Corridor).or_else(|| newest(Order::Hold)).map_or(civ.goal, |i| i as u16 + 1);
+        }
+        let g = self.goals.get((civ.goal as usize).wrapping_sub(1))?;
+        let next = self.downhill(c, &g.field, false, |a, b| self.civ_step(a, b));
+        if next.is_none() || !may(g) || arrived(g, civ.pos) {
+            civ.goal = 0;
+            return None;
+        }
+        next
+    }
+
+    /// Without any order people still head for the nearest open gate, each in their own time, unless
+    /// the way there runs into the horde. Returns the next cell and their pace.
+    fn make_for_gate(&self, civ: &mut Civ, i: u64, c: usize, sheltered: bool) -> Option<(usize, f32)> {
+        let far = self.to_gate[c];
+        if sheltered || far == UNREACHED {
+            return None;
+        }
+        let near = far <= steps(60.0);
+        if !near {
+            let delay = civ.off.x.abs() * self.tune.civ_set_off;
+            // Now and then they stop and look about.
+            let hesitating = nav::noise(i, (self.tick + i * 13) / 50) < 0.15;
+            if far > steps(self.tune.civ_gate_reach) || self.time < delay || hesitating {
+                return None;
+            }
+        }
+        let step = |a: usize, b: usize| self.civ_step(a, b);
+        let next = self.downhill(c, &self.to_gate, false, step)?;
+        // A look down the road every second or so.
+        if (self.tick + i) % 16 == 0 {
+            let mut ahead = next;
+            for _ in 0..15 {
+                ahead = self.downhill(ahead, &self.to_gate, false, step).unwrap_or(ahead);
+            }
+            let mut horde = 0;
+            self.zombies_near(self.center(ahead), 25.0, |_, _| {
+                horde += 1;
+                horde < 3
+            });
+            civ.goal = if horde >= 3 { HELD_BACK } else { 0 };
+        }
+        (civ.goal != HELD_BACK).then(|| (next, self.tune.civ_gate_speed * (0.7 + 0.6 * civ.off.y.abs())))
     }
 
     fn move_zombies(&mut self) {
@@ -3012,7 +3078,7 @@ mod tests {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
         g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
-        g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(90.0, 330.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         g.start();
         for i in 0..40 {
@@ -3035,7 +3101,7 @@ mod tests {
     fn guns_kill_and_bridge_collapse_cuts_the_horde_off() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
-        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
         g.start();
@@ -3071,7 +3137,7 @@ mod tests {
             g.add_wall(square(420.0, 330.0, 60.0), true).unwrap();
             g.add_gate(gate).unwrap();
             let out = p(gate.x + (gate.x - 450.0), gate.y + (gate.y - 360.0));
-            g.civs = vec![Civ { pos: out, off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+            g.civs = vec![Civ { pos: out, off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
             g.initial_civs = 1;
             g.start();
             g.spawn_zombie(p(50.0, 50.0));
@@ -3100,7 +3166,7 @@ mod tests {
     fn stuck_stragglers_die_out_after_a_quiet_spell() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
-        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         g.start();
         for i in 0..50 {
@@ -3134,7 +3200,7 @@ mod tests {
             g.outbreaks.clear();
             g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
             g.add_wall(square(10.0, 200.0, 60.0), true).unwrap();
-            let civ = |q| Civ { pos: q, off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 };
+            let civ = |q| Civ { pos: q, off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 };
             g.civs = vec![civ(p(70.0, 330.0)), civ(other)];
             g.initial_civs = 2;
             g.tune.civ_calm_speed = 0.0;
@@ -3204,7 +3270,7 @@ mod tests {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
         g.cash = 100_000;
-        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         g.add_wall(square(90.0, 90.0, 60.0), true).unwrap();
         g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
@@ -3238,7 +3304,7 @@ mod tests {
     fn horde_crosses_the_bridge() {
         let mut g = Game::new(test_map(), 0, 1);
         g.outbreaks.clear();
-        g.civs = vec![Civ { pos: p(500.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.civs = vec![Civ { pos: p(500.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
         g.initial_civs = 1;
         g.start();
         g.spawn_zombie(p(100.0, 300.0));
@@ -3306,7 +3372,7 @@ mod special_tests {
     }
 
     fn civ(x: f32, y: f32) -> Civ {
-        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }
     }
 
     /// Battle with a frozen zombie far away, so nothing ends the game.
@@ -3933,7 +3999,7 @@ mod stage_and_tuning_tests {
     use super::*;
 
     fn civ(x: f32, y: f32) -> Civ {
-        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }
     }
 
     fn still() -> Game {
@@ -4136,7 +4202,7 @@ mod review_tests {
     }
 
     fn civ(x: f32, y: f32) -> Civ {
-        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }
     }
 
     fn base() -> Game {

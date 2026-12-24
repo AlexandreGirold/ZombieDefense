@@ -404,7 +404,7 @@ impl Game {
             let c = self.cell(q);
             if self.walkable(c) && self.inside[c] as usize == zone + 1 {
                 let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
-                self.civs.push(Civ { pos: q, off, dir: p(0.0, 0.0), panic: 0.0 });
+                self.civs.push(Civ { pos: q, off, dir: p(0.0, 0.0), panic: 0.0, goal: 0 });
                 left -= 1;
             }
         }
