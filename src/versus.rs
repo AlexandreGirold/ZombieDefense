@@ -7,7 +7,7 @@
 use crate::keys::Act;
 use crate::map::{p, Ability, P};
 use crate::sim::horde::{Horde, Power, ZPerk, MUTATE_RADIUS, MUTATIONS, RALLY_PICK, ROUND_SECONDS, SAVE_GOAL, WARNING};
-use crate::sim::{Card, Game, Item, Kind, Order, Phase, DT, ROWS};
+use crate::sim::{Card, Game, Item, Kind, Mutant, Order, Phase, DT, ROWS};
 use crate::ui::{button, panel, text, Button, DIM, INK};
 use crate::{Action, App, Tool};
 use macroquad::prelude::*;
@@ -789,6 +789,15 @@ impl App {
             draw_circle(s.x, s.y, radius * self.cam.zoom, Color { a: fill, ..color });
             draw_circle_lines(s.x, s.y, radius * self.cam.zoom, 2.0, color);
         };
+        // The zombie player has to find their own among thousands of civilians.
+        if !v.defending() && v.stage == Stage::Battle {
+            let size = (self.cam.zoom * 2.0).max(5.0);
+            for z in &self.game.zombies {
+                let s = self.cam.to_screen(z.pos);
+                let color = if z.kind == Mutant::Plain { Color::new(0.3, 1.0, 0.3, 1.0) } else { Color::new(1.0, 0.25, 0.9, 1.0) };
+                draw_rectangle(s.x - size * 0.5, s.y - size * 0.5, size, size, color);
+            }
+        }
         // Both players see what is coming, so there is time to react.
         for c in self.game.horde.iter().flat_map(|h| &h.casts) {
             let (name, radius, color) = match c.power {
@@ -915,6 +924,10 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let Some(v) = &app.versus else { return Vec::new() };
     let (w, h) = (screen_width(), screen_height());
     let mut out = Vec::new();
+    // The loadout screen covers the whole window.
+    if app.loadout {
+        return out;
+    }
     let act = Action::Versus;
     let leave = button(320.0, 134.0, 170.0, 22.0, "Leave two players", "", act(VAct::Leave), false);
     match v.stage {

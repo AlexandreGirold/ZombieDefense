@@ -62,7 +62,8 @@ fn buttons(app: &App, page: &CityPage) -> Vec<(Rect, String, CityAct, bool)> {
     let reset = if page.confirm { "Click again to erase all wins" } else { "Reset progress" };
     out.push((Rect::new(x + 320.0, y, 300.0, 36.0), reset.into(), CityAct::Reset, page.confirm));
     if crate::versus::ON {
-        out.push((Rect::new(x, y + 46.0, 620.0, 40.0), "TWO PLAYERS: one defends, one plays the zombies".into(), CityAct::TwoPlayers, true));
+        // Beside the title: the modes and mutators fill the space under the list.
+        out.push((Rect::new(x + 600.0, 28.0, 300.0, 40.0), "TWO PLAYERS on your network".into(), CityAct::TwoPlayers, true));
     }
     out.push((Rect::new(x + 720.0, y, 180.0, 36.0), format!("[{}] Close", app.keys.label(Act::Cancel)), CityAct::Back, false));
     for (i, m) in Mode::ALL.into_iter().enumerate() {
