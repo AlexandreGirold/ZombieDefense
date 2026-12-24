@@ -1192,6 +1192,7 @@ impl Game {
             self.cash -= price - u.paid;
             self.units[i].paid = price;
         }
+        self.reprice_ships();
     }
 
     fn gate_cells(&self, at: P) -> Vec<usize> {
@@ -3296,6 +3297,158 @@ mod special_tests {
         }
     }
 
+    /// Choose, enclose, start, step with zombies on the move; each against a building without that ability.
+    #[test]
+    fn abilities_take_effect_in_a_running_battle() {
+        use Ability::*;
+        // The building starts on another ability of its class, then the player picks `ability`.
+        let chosen = |ability: Ability| {
+            let first = Ability::ALL.into_iter().find(|a| a.class() == ability.class()).unwrap();
+            let mut g = game(first);
+            g.set_ability(0, ability).unwrap();
+            g.tune.outside_delay = 0.0;
+            g.cash = 10_000;
+            g
+        };
+        let go = |g: &mut Game, zombies: &[P], frozen: bool, seconds: f32| {
+            g.start();
+            for &q in zombies {
+                g.spawn_zombie(q);
+            }
+            if frozen {
+                g.zombies.iter_mut().for_each(|z| (z.stun, z.damage) = (1e9, -1e9));
+            }
+            for _ in 0..(seconds / DT) as usize {
+                g.step();
+            }
+        };
+        // A garrison on the special roof, shooting for a minute at one zombie that cannot die.
+        let shots = |ability, zombie: P| {
+            let mut g = chosen(ability);
+            enclose(&mut g);
+            g.civs = vec![civ(70.0, 70.0), civ(500.0, 500.0)];
+            g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+            // Ammunition gone over a minute, reloads included.
+            let mut used = 0;
+            g.start();
+            g.spawn_zombie(zombie);
+            (g.zombies[0].stun, g.zombies[0].damage) = (1e9, -1e9);
+            for _ in 0..(60.0 / DT) as usize {
+                let before = g.units[0].ammo;
+                g.step();
+                used += before.saturating_sub(g.units[0].ammo);
+            }
+            used
+        };
+        let (near, far) = (p(150.0, 160.0), p(115.0, 240.0));
+        let plain = shots(Discount, near);
+        for better in [Supply, CommandPost, Speed] {
+            let used = shots(better, near);
+            assert!(used > plain, "{better:?}: {used} rounds against {plain}");
+        }
+        assert_eq!(shots(Discount, far), 0);
+        for longer in [RadioTower, Range] {
+            assert!(shots(longer, far) > 0, "{longer:?}");
+        }
+
+        // A ship bought before the walls gets the discount once they close.
+        let mut g = chosen(Budget);
+        let gw = g.gw;
+        g.terrain.iter_mut().enumerate().filter(|(c, _)| c / gw > 65).for_each(|(_, t)| *t = Terrain::Water);
+        g.place_ship(p(250.0, 260.0)).unwrap();
+        let full = g.vehicles[0].paid;
+        enclose(&mut g);
+        assert_eq!(g.vehicles[0].paid, (full as f32 * 0.8).round() as i32);
+
+        for (ability, paid) in [(Budget, 72), (Repair, 90)] {
+            let mut g = chosen(ability);
+            enclose(&mut g);
+            g.place(Kind::Turret, p(115.0, 115.0)).unwrap();
+            assert_eq!(g.units[0].paid, paid, "{ability:?}");
+        }
+
+        // Zombies chewing the south wall.
+        let horde: Vec<P> = (0..40).map(|i| p(80.0 + 2.0 * i as f32, 186.0)).collect();
+        let wall = |ability| {
+            let mut g = chosen(ability);
+            enclose(&mut g);
+            g.civs = vec![civ(70.0, 70.0), civ(500.0, 500.0)];
+            go(&mut g, &horde, false, 8.0);
+            g.wall_hp.iter().sum::<f32>()
+        };
+        let (mended, plain) = (wall(Repair), wall(Budget));
+        assert!(mended > plain, "{mended} against {plain}");
+
+        for ability in [Militia, RadioTower] {
+            let mut g = chosen(ability);
+            enclose(&mut g);
+            g.civs = (0..100).map(|i| civ(70.0 + (i % 10) as f32, 70.0 + (i / 10) as f32)).collect();
+            g.initial_civs = 100;
+            let crowd: Vec<P> = (0..600).map(|i| p(80.0 + (i % 80) as f32, 184.0 + (i / 80) as f32)).collect();
+            g.start();
+            crowd.iter().for_each(|&q| g.spawn_zombie(q));
+            let mut armed = false;
+            for _ in 0..(120.0 / DT) as usize {
+                g.step();
+                armed |= g.officers.iter().any(|o| o.station == loadout::MILITIA);
+            }
+            assert!(g.zones[0].breached, "the horde should get in");
+            assert_eq!(armed, ability == Militia);
+        }
+
+        for ability in [Broadcast, RadioTower] {
+            let mut g = chosen(ability);
+            enclose(&mut g);
+            g.add_gate(p(120.0, 180.0)).unwrap();
+            g.civs = vec![civ(120.0, 420.0)];
+            go(&mut g, &[p(560.0, 560.0)], true, 14.0);
+            assert_eq!(g.inside[g.cell(g.civs[0].pos)] > 0, ability == Broadcast, "{ability:?}");
+        }
+
+        // A paratrooper with a zombie on top of them.
+        for enclosed in [true, false] {
+            let mut g = chosen(Medic);
+            if enclosed {
+                enclose(&mut g);
+            }
+            g.civs = vec![civ(500.0, 500.0)];
+            g.officers.push(Officer { pos: p(150.0, 150.0), cooldown: 9.0, dead: false, station: 0, medic_used: false });
+            go(&mut g, &[p(150.0, 150.0)], false, DT);
+            assert_eq!(g.officers.len(), enclosed as usize);
+        }
+
+        for ability in [Airlift, Evacuate] {
+            let mut g = chosen(ability);
+            enclose(&mut g);
+            g.civs = (0..12).map(|i| civ(70.0 + i as f32, 150.0)).collect();
+            g.initial_civs = 12;
+            go(&mut g, &[p(560.0, 560.0)], true, 1.0);
+            assert_eq!(g.airlifted, 5, "{ability:?}");
+        }
+
+        for ability in [Police, RadioTower] {
+            let mut g = chosen(ability);
+            enclose(&mut g);
+            g.civs = vec![civ(500.0, 500.0)];
+            go(&mut g, &[p(560.0, 560.0)], true, 4.1);
+            assert_eq!(g.officers.len(), if ability == Police { 2 } else { 0 });
+        }
+
+        // Our own mortar fires at zombies by the fuel store, which goes up.
+        let mut m = tests::test_map();
+        m.specials.push((0, Explosive));
+        // A second roof, far enough off for a mortar's minimum range.
+        let roof = vec![p(100.0, 340.0), p(130.0, 340.0), p(130.0, 370.0), p(100.0, 370.0)];
+        m.buildings.push(crate::map::Building { height: 9.0, unknown: false, area: 900.0, center: p(115.0, 355.0), poly: roof });
+        let mut g = Game::new(m, 0, 1);
+        g.outbreaks.clear();
+        (g.initial_civs, g.cash, g.tune.outside_delay) = (1, 10_000, 0.0);
+        g.civs = vec![civ(500.0, 500.0)];
+        g.place(Kind::Mortar, p(115.0, 355.0)).unwrap();
+        go(&mut g, &[p(137.0, 115.0)], true, 15.0);
+        assert!(g.specials[0].destroyed);
+    }
+
     /// Every building ability that was crowded off the maps, on the maps themselves.
     #[test]
     fn crowded_out_abilities_work_on_the_real_maps() {
@@ -3486,7 +3639,7 @@ pub use loadout::{starting_sp, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIU
 
 #[path = "vehicles.rs"]
 mod vehicles;
-pub use vehicles::{Stance, VKind, Vehicle};
+pub use vehicles::{Stance, VKind, Vehicle, HULL};
 
 #[cfg(test)]
 #[path = "navbench.rs"]
@@ -3615,7 +3768,7 @@ mod stage_and_tuning_tests {
 
     #[test]
     fn real_maps_have_three_nested_stages() {
-        for text in [include_str!("../maps/paris.map"), include_str!("../maps/helsinki.map")] {
+        for text in [include_str!("../maps/paris.map"), include_str!("../maps/helsinki.map"), include_str!("../maps/paris-north.map")] {
             let mut g = Game::new(Map::parse(text).unwrap(), 2000, 7);
             assert_eq!(g.stage_count(), 3);
             loop {

@@ -21,7 +21,7 @@ This runs `cargo run --release` from the project folder. Extra arguments are pas
 
     ./run.sh --map kotka
 
-Note: the `--map` option is not parsed by the game yet.
+Built-in maps: `paris` (default), `paris-north`, `helsinki`, `kotka`; `--map` also takes the path of a `.map` file. [M] cycles through the built-in maps while planning.
 
 Pictures and drawing cost of the vehicle models (`src/models.rs`): `./run.sh --models DIR`
 

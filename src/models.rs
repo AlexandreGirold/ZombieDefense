@@ -117,6 +117,25 @@ impl Shape {
         Shape { verts: Vec::new(), faces: Vec::new(), joints: vec![(Vec2::ZERO, Turn::Fixed)], shadows: Vec::new(), len, min_px }
     }
 
+    /// Moves the middle `x` to the origin and scales the plan.
+    fn fit(&mut self, x: f32, scale: Vec2) {
+        for f in &self.faces {
+            // Vertices of turning parts are relative to their pivot, which moves instead.
+            let shift = if f.joint == 0 { x } else { 0.0 };
+            for v in &mut self.verts[f.first..f.first + f.n] {
+                (v.x, v.y) = ((v.x - shift) * scale.x, v.y * scale.y);
+            }
+        }
+        for (j, (pivot, _)) in self.joints.iter_mut().enumerate() {
+            if j > 0 {
+                *pivot = vec2((pivot.x - x) * scale.x, pivot.y * scale.y);
+            }
+        }
+        for (outline, _) in &mut self.shadows {
+            outline.iter_mut().for_each(|v| (v.x, v.y) = ((v.x - x) * scale.x, v.y * scale.y));
+        }
+    }
+
     /// The parts that follow turn around this point; their coordinates are relative to it.
     fn joint(&mut self, x: f32, y: f32, turn: Turn) {
         self.joints.push((vec2(x, y), turn));
@@ -332,7 +351,8 @@ impl Shape {
                 let hull = rgb(96, 112, 138);
                 let deck = rgb(140, 152, 170);
                 let upper = rgb(182, 194, 210);
-                let mut s = Shape::new(180.0, 150.0);
+                // Drawn 178 x 26 below, then fitted to the hull that must float. Zoomed out it stays true to size.
+                let mut s = Shape::new(crate::sim::HULL.0, 40.0);
                 let plan = sym(&[(90.0, 0.8), (58.0, 9.0), (22.0, 13.0), (-62.0, 12.5), (-88.0, 7.0)]);
                 s.block(&plan, (0.0, 8.0), (1.0, 1.0), 0.0, hull, Some(deck));
                 s.shadow(&plan, 7.0, 0.40);
@@ -350,6 +370,7 @@ impl Shape {
                     }
                     s.block(&sym(&[(8.0, 4.0), (2.0, 6.5), (-7.0, 5.0)]), (z, z + 5.0), (0.82, 0.82), 0.0, upper, Some(upper));
                 }
+                s.fit(1.0, vec2(crate::sim::HULL.0 / 178.0, crate::sim::HULL.1 / 26.0));
                 s
             }
             Model::Turret => {

@@ -8,6 +8,9 @@ use std::collections::BinaryHeap;
 /// Cells a driver may look at per path; a longer trip is finished by the next path.
 const SEARCH_CELLS: usize = 80_000;
 
+/// Battleship length and beam in metres, for placing and for the model.
+pub const HULL: (f32, f32) = (150.0, 18.0);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VKind {
     Helicopter,
@@ -138,32 +141,79 @@ impl Game {
         Ok(())
     }
 
+    /// Why a hull at `at` on `heading` would not float, and how many cells are in the way.
+    /// Every grid cell the rectangle touches must be water.
+    fn aground(&self, at: P, heading: f32) -> (usize, &'static str) {
+        let (s, c) = heading.sin_cos();
+        let (l, b) = (HULL.0 * 0.5, HULL.1 * 0.5);
+        let (ex, ey) = (c.abs() * l + s.abs() * b, s.abs() * l + c.abs() * b);
+        // How far a cell's own square reaches along the hull's axes.
+        let reach = CELL * 0.5 * (s.abs() + c.abs()) - 0.01;
+        let span = |from: f32, to: f32| (from / CELL).floor() as isize..=((to - 0.01) / CELL).floor() as isize;
+        let (mut blocked, mut bridge, mut outside) = (0, false, false);
+        for y in span(at.y - ey, at.y + ey) {
+            for x in span(at.x - ex, at.x + ex) {
+                let (dx, dy) = ((x as f32 + 0.5) * CELL - at.x, (y as f32 + 0.5) * CELL - at.y);
+                if (dx * c + dy * s).abs() >= l + reach || (dy * c - dx * s).abs() >= b + reach {
+                    continue;
+                }
+                let on_map = x >= 0 && y >= 0 && (x as f32) * CELL < self.map.w && (y as f32) * CELL < self.map.h;
+                match on_map.then(|| y as usize * self.gw + x as usize).filter(|&n| self.play[n]) {
+                    Some(n) if self.terrain[n] == Terrain::Water => continue,
+                    Some(n) => bridge |= self.terrain[n] == Terrain::Bridge,
+                    None => outside = true,
+                }
+                blocked += 1;
+            }
+        }
+        let why = if bridge { "The hull would hit a bridge" } else if outside { "The hull would leave the stage" } else { "Hull touches land: needs 150 x 18 m of water" };
+        (blocked, why)
+    }
+
+    /// Heading for a battleship at `at`: the first that floats, else the closest to floating and why not.
+    pub fn ship_berth(&self, at: P) -> (f32, Option<&'static str>) {
+        let mut best = (usize::MAX, 0.0, "");
+        for i in 0..36 {
+            let heading = i as f32 * std::f32::consts::PI / 36.0;
+            let (blocked, why) = self.aground(at, heading);
+            if blocked == 0 {
+                return (heading, None);
+            }
+            if blocked < best.0 {
+                best = (blocked, heading, why);
+            }
+        }
+        (best.1, Some(best.2))
+    }
+
     /// Price and heading of a battleship at `at`: its whole hull must float.
     pub fn quote_ship(&self, at: P) -> Result<(i32, f32), &'static str> {
-        let (len, beam) = (150.0, 18.0);
-        let floats = |heading: f32| {
-            let (s, c) = heading.sin_cos();
-            (0..=50).all(|i| {
-                let along = -len * 0.5 + i as f32 * len / 50.0;
-                [-beam * 0.5, 0.0, beam * 0.5].iter().all(|&side| {
-                    let q = p(at.x + c * along - s * side, at.y + s * along + c * side);
-                    q.x >= 0.0 && q.y >= 0.0 && q.x < self.map.w && q.y < self.map.h && {
-                        let cell = self.cell(q);
-                        self.play[cell] && self.terrain[cell] == Terrain::Water
-                    }
-                })
-            })
-        };
-        let heading = (0..12).map(|i| i as f32 * std::f32::consts::PI / 12.0).find(|&h| floats(h)).ok_or("A battleship needs open water")?;
+        let (heading, why) = self.ship_berth(at);
+        if let Some(why) = why {
+            return Err(why);
+        }
         let ships = self.vehicles.iter().filter(|v| v.kind == VKind::Battleship);
         if ships.clone().any(|v| v.pos.dist(at) < 40.0) {
             return Err("Too close to another ship");
         }
-        let mut cost = self.stats(VKind::Battleship).cost as f32 + self.tune.battleship_step * ships.count() as f32;
-        if self.coverage_by(Ability::Budget, at) > 0 {
-            cost *= 0.8;
+        Ok((self.ship_price(at, ships.count()), heading))
+    }
+
+    /// The `n`th ship (from 0) costs more; a Budget building takes 20% off.
+    fn ship_price(&self, at: P, n: usize) -> i32 {
+        let cost = self.stats(VKind::Battleship).cost as f32 + self.tune.battleship_step * n as f32;
+        let off = if self.coverage_by(Ability::Budget, at) > 0 { 0.8 } else { 1.0 };
+        (cost * off).round() as i32
+    }
+
+    /// Walls moved: charge or return the discount, as for units.
+    pub(super) fn reprice_ships(&mut self) {
+        let ships: Vec<usize> = (0..self.vehicles.len()).filter(|&i| self.vehicles[i].kind == VKind::Battleship).collect();
+        for (n, i) in ships.into_iter().enumerate() {
+            let price = self.ship_price(self.vehicles[i].pos, n);
+            self.cash -= price - self.vehicles[i].paid;
+            self.vehicles[i].paid = price;
         }
-        Ok((cost.round() as i32, heading))
     }
 
     pub fn place_ship(&mut self, at: P) -> Result<(), &'static str> {
@@ -755,6 +805,42 @@ mod tests {
         horde(&mut g, p(100.0, 500.0), 30);
         run(&mut g, 15.0);
         assert!(g.kills > 0);
+    }
+
+    #[test]
+    fn the_whole_hull_must_float() {
+        let square = |x: f32, y: f32, w: f32, h: f32| format!("{x} {y} {} {y} {} {} {x} {}", x + w, x + w, y + h, y + h);
+        // A 60 m river running north-south, a bridge at y = 450, and a 3 m pier at y = 100..130.
+        let text = format!("zmap 1\nsize 600 600\nW {}\nL {}\nG 9 180 450 300 450\n", square(210.0, 0.0, 60.0, 600.0), square(243.0, 99.0, 3.0, 30.0));
+        let mut g = Game::new(Map::parse(&text).unwrap(), 0, 1);
+        g.cash = 100_000;
+        assert!(g.quote_ship(p(240.0, 250.0)).is_ok());
+        // Centre afloat, side or end not.
+        assert!(g.quote_ship(p(213.0, 250.0)).is_err(), "into the bank");
+        assert!(g.quote_ship(p(240.0, 40.0)).is_err(), "off the map");
+        assert_eq!(g.quote_ship(p(240.0, 400.0)), Err("The hull would hit a bridge"));
+        assert!(g.aground(p(240.0, 150.0), std::f32::consts::FRAC_PI_2).0 > 0, "a thin pier between the sides");
+        assert!(g.place_ship(p(213.0, 250.0)).is_err() && g.vehicles.is_empty());
+    }
+
+    /// Wherever the real Paris lets a ship moor, a fine sweep of its hull finds only water.
+    #[test]
+    fn berths_on_the_seine_are_all_water() {
+        let g = Game::new_stage(Map::parse(include_str!("../maps/paris.map")).unwrap(), 0, 1, 3);
+        let mut berths = 0;
+        for at in (0..g.terrain.len()).filter(|&c| g.terrain[c] == Terrain::Water).step_by(97).map(|c| g.center(c)) {
+            let Ok((_, heading)) = g.quote_ship(at) else { continue };
+            berths += 1;
+            let (s, c) = heading.sin_cos();
+            for i in 0..=300 {
+                for j in 0..=36 {
+                    let (along, side) = (i as f32 * 0.5 - 75.0, j as f32 * 0.5 - 9.0);
+                    let q = p(at.x + c * along - s * side, at.y + s * along + c * side);
+                    assert_eq!(g.terrain[g.cell(q)], Terrain::Water, "{at:?} {heading}");
+                }
+            }
+        }
+        assert!(berths > 10, "{berths}");
     }
 
     #[test]

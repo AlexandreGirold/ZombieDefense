@@ -337,7 +337,7 @@ mod tests {
         m.add_elev("zelev 1\ncredit X\nsize 100 100\ngrid 2 2\n0 10\n20 30\n").unwrap();
         assert_eq!((m.ground(p(25.0, 25.0)), m.ground(p(75.0, 25.0)), m.ground(p(50.0, 50.0))), (0.0, 10.0, 15.0));
         assert!(m.add_elev("zelev 1\ncredit X\nsize 1 1\ngrid 2 2\n0\n").is_err());
-        for (map, elev) in [(include_str!("../maps/paris.map"), include_str!("../maps/paris.elev")), (include_str!("../maps/helsinki.map"), include_str!("../maps/helsinki.elev")), (include_str!("../maps/kotka.map"), include_str!("../maps/kotka.elev"))] {
+        for (map, elev) in [(include_str!("../maps/paris.map"), include_str!("../maps/paris.elev")), (include_str!("../maps/helsinki.map"), include_str!("../maps/helsinki.elev")), (include_str!("../maps/kotka.map"), include_str!("../maps/kotka.elev")), (include_str!("../maps/paris-north.map"), include_str!("../maps/paris-north.elev"))] {
             Map::parse(map).unwrap().add_elev(elev).unwrap();
         }
     }

@@ -25,6 +25,8 @@ const KOTKA: &str = include_str!("../maps/kotka.map");
 const PARIS_ELEV: &str = include_str!("../maps/paris.elev");
 const HELSINKI_ELEV: &str = include_str!("../maps/helsinki.elev");
 const KOTKA_ELEV: &str = include_str!("../maps/kotka.elev");
+const NORTH: &str = include_str!("../maps/paris-north.map");
+const NORTH_ELEV: &str = include_str!("../maps/paris-north.elev");
 const CIVILIANS: usize = 6000;
 const SEED: u64 = 7;
 const MAX_STEPS: u32 = 12;
@@ -854,7 +856,7 @@ fn paints(k: Kind) -> bool {
 }
 
 /// Built-in maps by `--map` name; [M] cycles through them.
-const MAPS: [(&str, &str, &str); 3] = [("paris", PARIS, PARIS_ELEV), ("helsinki", HELSINKI, HELSINKI_ELEV), ("kotka", KOTKA, KOTKA_ELEV)];
+const MAPS: [(&str, &str, &str); 4] = [("paris", PARIS, PARIS_ELEV), ("helsinki", HELSINKI, HELSINKI_ELEV), ("kotka", KOTKA, KOTKA_ELEV), ("paris-north", NORTH, NORTH_ELEV)];
 
 fn load_map(arg: &str) -> Result<(Map, bool), String> {
     let (text, elev, custom) = match MAPS.iter().find(|m| m.0 == arg) {
@@ -877,7 +879,7 @@ fn parse_args() -> Result<((Map, bool), Option<String>, Option<String>), String>
             "--map" => map = args.next().ok_or("--map needs a name or a path")?,
             "--shots" => shots = Some(args.next().ok_or("--shots needs a directory")?),
             "--models" => models = Some(args.next().ok_or("--models needs a directory")?),
-            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|FILE, --shots DIR, --models DIR)")),
+            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|paris-north|FILE, --shots DIR, --models DIR)")),
         }
     }
     Ok((load_map(&map)?, shots, models))

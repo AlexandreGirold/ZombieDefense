@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{Deploy, Item, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::keys::{Act, TABLE};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
@@ -624,7 +624,19 @@ fn ghost(app: &App) {
         Tool::Refund => tips.push(("Click to refund".into(), INK)),
         Tool::Ship => {
             let q = g.quote_ship(at).map(|q| q.0);
-            view::circle(cam, at, 75.0, 2.0, if q.is_ok() { SKYBLUE } else { RED });
+            // The hull as it would lie: green floats, red does not.
+            let (sin, cos) = g.ship_berth(at).0.sin_cos();
+            let [a, b, c, d] = [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)].map(|(i, j)| {
+                let (l, w) = (i * HULL.0 * 0.5, j * HULL.1 * 0.5);
+                cam.to_screen(p(at.x + cos * l - sin * w, at.y + sin * l + cos * w))
+            });
+            let colour = if q.is_ok() { GREEN } else { RED };
+            let fill = Color::new(colour.r, colour.g, colour.b, 0.35);
+            draw_triangle(a, b, c, fill);
+            draw_triangle(a, c, d, fill);
+            for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
+                draw_line(from.x, from.y, to.x, to.y, 2.0, colour);
+            }
             tips.push(("Battleship".into(), INK));
             tips.push(price(q.and_then(|c| if c > g.cash { Err("Not enough cash") } else { Ok(c) })));
         }
