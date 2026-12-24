@@ -49,6 +49,10 @@ pub struct Tuning {
     pub mosh_from_stage: u32,
     /// A gate or wall at or below this share of its health is flagged with a red circle.
     pub wall_warning: f32,
+    /// Extra wait before the first shot for guns outside a populated safe zone, seconds.
+    pub outside_delay: f32,
+    /// One row per weapon: `sim::Kind as usize`, then the rows named below.
+    pub weapons: [Weapon; 23],
     // Economy
     pub cash_multiplier: f32,
     pub skill_points: u32,
@@ -89,8 +93,123 @@ impl Default for Tuning {
             mosh_interval: 15.0,
             mosh_from_stage: 2,
             wall_warning: 0.25,
+            outside_delay: 12.0,
+            weapons: WEAPONS,
             cash_multiplier: 1.0,
             skill_points: 2,
         }
+    }
+}
+
+/// Figures from docs/WEAPONS.md (rest from SPEC.md). Unused figures are 0.
+#[derive(Clone, Copy, Debug)]
+pub struct Weapon {
+    /// Cash, or SP for a card.
+    pub cost: u32,
+    /// Per hit; per second for fire.
+    pub damage: f32,
+    pub radius: f32,
+    /// Rounds at level 1; bombs or charges for a card.
+    pub magazine: u32,
+    /// Reload seconds for guns; fuse or arrival delay for everything else.
+    pub reload: f32,
+    /// Reloads allowed outside a populated safe zone.
+    pub outside: u32,
+    /// Shots per second.
+    pub rate: f32,
+    pub min_range: f32,
+    pub range: f32,
+    /// Seconds a fire, gas or cure cloud stays.
+    pub lasts: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn w(cost: u32, damage: f32, radius: f32, magazine: u32, reload: f32, outside: u32, rate: f32, min_range: f32, range: f32, lasts: f32) -> Weapon {
+    Weapon { cost, damage, radius, magazine, reload, outside, rate, min_range, range, lasts }
+}
+
+// Card rows: not read until the loadout merge wires the cards to the table.
+#[allow(dead_code)]
+pub const AIRSTRIKE: usize = 15;
+#[allow(dead_code)]
+pub const CRUISE: usize = 16;
+#[allow(dead_code)]
+pub const CLUSTER: usize = 17;
+#[allow(dead_code)]
+pub const FIRE_BOMB: usize = 18;
+#[allow(dead_code)]
+pub const GAS_BOMB: usize = 19;
+#[allow(dead_code)]
+pub const NUKE: usize = 20;
+#[allow(dead_code)]
+pub const CURE: usize = 21;
+pub const FUEL: usize = 22;
+
+pub const WEAPONS: [Weapon; 23] = [
+    //  cost  dmg     radius  mag  reload out rate      min    range   lasts
+    w(15, 5.0, 0.0, 180, 6.0, 10, 20.0, 0.0, 262.5, 0.0),          // Garrison (cost, range: by roof area)
+    w(75, 10.0, 40.0, 4, 20.0, 3, 5.0 / 60.0, 160.0, 600.0, 0.0),  // Mortar
+    w(50, 80.0, 0.0, 20, 5.0, 10, 2.5, 50.0, 400.0, 0.0),          // Sniper
+    w(90, 4.0, 0.0, 1000, 0.0, 0, 100.0, 0.0, 75.0, 0.0),          // Turret
+    w(1, 0.0, 0.0, 1, 0.0, 0, 0.0, 0.0, 0.0, 0.0),                 // Spikes
+    w(15, 40.0, 65.0, 1, 3.0, 0, 0.0, 0.0, 3.0, 0.0),              // Mine (range: trigger)
+    w(500, 200.0, 160.0, 1, 15.0, 0, 0.0, 0.0, 0.0, 0.0),          // C4 (reload: arming time)
+    w(100, 10.0, 0.0, 1, 12.0, 10, 1.0, 0.0, 420.0, 0.0),          // Railgun
+    w(400, 50.0, 140.0, 2, 30.0, 3, 4.0 / 60.0, 500.0, 6500.0, 0.0), // Howitzer
+    w(200, 10.0, 22.0, 12, 60.0, 2, 4.0, 160.0, 1200.0, 0.0),      // MLRS
+    w(120, 10.0, 20.0, 4, 20.0, 3, 5.0 / 60.0, 160.0, 600.0, 8.0), // Fire Mortar
+    w(90, 0.0, 50.0, 4, 20.0, 3, 5.0 / 60.0, 160.0, 600.0, 6.0),   // Gas Mortar
+    w(10, 0.0, 45.0, 1, 3.0, 0, 0.0, 0.0, 3.0, 8.0),               // Chemical Mine
+    w(100, 10.0, 40.0, 1, 0.0, 0, 0.0, 0.0, 0.0, 20.0),            // Napalm Drum
+    w(1, 10.0, 3.0, 1, 0.0, 0, 0.0, 0.0, 0.0, 12.0),               // Oil Slick
+    w(2, 200.0, 140.0, 6, 15.0, 0, 0.0, 0.0, 0.0, 0.0),            // Airstrike
+    w(2, 100.0, 56.0, 4, 2.5, 0, 0.0, 0.0, 0.0, 0.0),              // Cruise Missile
+    w(2, 40.0, 22.0, 72, 12.0, 0, 0.0, 0.0, 0.0, 0.0),             // Cluster Bomb
+    w(1, 10.0, 48.0, 30, 12.0, 0, 0.0, 0.0, 0.0, 40.0),            // Fire Bomb
+    w(1, 0.0, 350.0, 1, 10.0, 0, 0.0, 0.0, 0.0, 60.0),             // Gas Bomb
+    w(15, 100_000.0, 1980.0, 1, 45.0, 0, 0.0, 0.0, 0.0, 0.0),      // Nuke
+    w(5, 0.0, 20.0, 1, 12.0, 0, 0.0, 0.0, 0.0, 10.0),              // The Cure
+    w(0, 100.0, 55.0, 1, 0.5, 0, 0.0, 0.0, 0.0, 0.0),              // Fuel building (radius grows with width, max 350)
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::Kind as K;
+
+    #[test]
+    fn table_matches_weapons_md() {
+        let gun = |k: K, radius, magazine, reload, outside| {
+            let w = WEAPONS[k as usize];
+            assert_eq!((w.radius, w.magazine, w.reload, w.outside), (radius, magazine, reload, outside), "{}", k.name());
+        };
+        gun(K::Garrison, 0.0, 180, 6.0, 10);
+        gun(K::Sniper, 0.0, 20, 5.0, 10);
+        gun(K::Turret, 0.0, 1000, 0.0, 0);
+        gun(K::Railgun, 0.0, 1, 12.0, 10);
+        gun(K::Mortar, 40.0, 4, 20.0, 3);
+        gun(K::FireMortar, 20.0, 4, 20.0, 3);
+        gun(K::GasMortar, 50.0, 4, 20.0, 3);
+        gun(K::Mlrs, 22.0, 12, 60.0, 2);
+        gun(K::Howitzer, 140.0, 2, 30.0, 3);
+        for (row, radius, delay, count, lasts) in [
+            (NUKE, 1980.0, 45.0, 1, 0.0),
+            (GAS_BOMB, 350.0, 10.0, 1, 60.0),
+            (K::C4 as usize, 160.0, 15.0, 1, 0.0),
+            (AIRSTRIKE, 140.0, 15.0, 6, 0.0),
+            (K::Mine as usize, 65.0, 3.0, 1, 0.0),
+            (CRUISE, 56.0, 2.5, 4, 0.0),
+            (FIRE_BOMB, 48.0, 12.0, 30, 40.0),
+            (K::ChemMine as usize, 45.0, 3.0, 1, 8.0),
+            (K::Napalm as usize, 40.0, 0.0, 1, 20.0),
+            (CLUSTER, 22.0, 12.0, 72, 0.0),
+            (CURE, 20.0, 12.0, 1, 10.0),
+            (FUEL, 55.0, 0.5, 1, 0.0),
+        ] {
+            let w = WEAPONS[row];
+            assert_eq!((w.radius, w.reload, w.magazine, w.lasts), (radius, delay, count, lasts), "row {row}");
+        }
+        assert_eq!(WEAPONS[K::Oil as usize].lasts, 12.0);
+        assert_eq!((WEAPONS[K::Mine as usize].damage, WEAPONS[K::C4 as usize].damage, WEAPONS[CRUISE].damage), (40.0, 200.0, 100.0));
     }
 }

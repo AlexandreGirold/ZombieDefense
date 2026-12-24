@@ -3,7 +3,7 @@
 //! Path finding lives in nav.rs: a shared field towards people far away, eyes and ears up close.
 
 use crate::map::{area, fill_line, fill_poly, p, point_in, Ability, Map, Terrain, CELL, P};
-use crate::tuning::Tuning;
+use crate::tuning::{self, Tuning};
 use std::rc::Rc;
 
 /// Mosh pit pull radius in metres, countdown in seconds, and how many it can trap.
@@ -17,8 +17,6 @@ pub const MAX_COVERAGE: f32 = 0.30;
 pub const MAX_LINE_WALL: f32 = 300.0;
 pub const GATE_COST: i32 = 50;
 pub const MIN_GATE_WALL: f32 = 20.0;
-/// Blast radii in metres.
-pub const C4_RADIUS: f32 = 160.0;
 pub const AIRSTRIKE_RADIUS: f32 = 140.0;
 const WALL_HP: [f32; 4] = [1200.0, 3600.0, 7200.0, 14400.0];
 const UNREACHED: u32 = u32::MAX;
@@ -59,11 +57,19 @@ pub enum Kind {
     Spikes,
     Mine,
     C4,
+    Railgun,
+    Howitzer,
+    Mlrs,
+    FireMortar,
+    GasMortar,
+    ChemMine,
+    Napalm,
+    Oil,
 }
 
 impl Kind {
     pub fn on_roof(self) -> bool {
-        matches!(self, Kind::Garrison | Kind::Mortar | Kind::Sniper | Kind::Turret)
+        !matches!(self, Kind::Spikes | Kind::Mine | Kind::C4 | Kind::ChemMine | Kind::Napalm | Kind::Oil)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -74,6 +80,23 @@ impl Kind {
             Kind::Spikes => "Spikes",
             Kind::Mine => "Mine Field",
             Kind::C4 => "C4",
+            Kind::Railgun => "Railgun",
+            Kind::Howitzer => "Howitzer",
+            Kind::Mlrs => "MLRS",
+            Kind::FireMortar => "Fire Mortar",
+            Kind::GasMortar => "Gas Mortar",
+            Kind::ChemMine => "Chemical Mine",
+            Kind::Napalm => "Napalm Drum",
+            Kind::Oil => "Oil Slick",
+        }
+    }
+
+    /// Half the field of fire of a weapon that is aimed by hand.
+    pub fn cone(self) -> Option<f32> {
+        match self {
+            Kind::Sniper => Some(15f32.to_radians()),
+            Kind::Railgun => Some(5f32.to_radians()),
+            _ => None,
         }
     }
 }
@@ -211,7 +234,25 @@ pub struct Blast {
     /// Also damages walls and bridges, by `structure` HP.
     pub heavy: bool,
     pub structure: f32,
+    pub effect: Effect,
     unit: Option<usize>,
+}
+
+/// What a blast leaves behind. Anything but `Damage` does nothing on impact and leaves a cloud.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Effect {
+    Damage,
+    /// Damage per second, seconds.
+    Fire(f32, f32),
+    Gas(f32),
+}
+
+#[derive(Clone, Copy)]
+pub struct Hazard {
+    pub at: P,
+    pub radius: f32,
+    pub left: f32,
+    pub effect: Effect,
 }
 
 #[derive(Clone, Copy)]
@@ -268,6 +309,7 @@ pub struct Game {
     pub officers: Vec<Officer>,
     pub outbreaks: Vec<P>,
     pub blasts: Vec<Blast>,
+    pub hazards: Vec<Hazard>,
     pub fx: Vec<Fx>,
     pub phase: Phase,
     pub cash: i32,
@@ -397,7 +439,7 @@ impl Game {
         g.goals = self.goals.clone();
         g.units = self.units.iter().filter(|u| !u.dead).cloned().collect();
         for u in &mut g.units {
-            (u.ammo, u.reloads, u.cooldown, u.fuse) = (magazine(u.kind, u.level), if u.kind == Kind::Turret { 0 } else { 10 }, 0.0, None);
+            (u.ammo, u.reloads, u.cooldown, u.fuse) = (magazine(&g.tune, u.kind, u.level), g.tune.weapons[u.kind as usize].outside, 0.0, None);
         }
         for i in 0..g.units.len() {
             if g.units[i].kind == Kind::Spikes {
@@ -527,6 +569,7 @@ impl Game {
             officers: Vec::new(),
             outbreaks: Vec::new(),
             blasts: Vec::new(),
+            hazards: Vec::new(),
             fx: Vec::new(),
             phase: Phase::Planning,
             cash,
@@ -605,7 +648,7 @@ impl Game {
             Ability::Explosive => {
                 let poly = &self.map.buildings[building].poly;
                 let span = |f: fn(&P) -> f32| poly.iter().map(f).fold(f32::MIN, f32::max) - poly.iter().map(f).fold(f32::MAX, f32::min);
-                return (55.0 + 4.0 * span(|q| q.x).min(span(|q| q.y))).min(350.0);
+                return (self.tune.weapons[tuning::FUEL].radius + 4.0 * span(|q| q.x).min(span(|q| q.y))).min(350.0);
             }
         };
         lo + (hi - lo) * t
@@ -1068,7 +1111,7 @@ impl Game {
     /// What a unit costs in total where it stands: surcharge, minus a Budget building's 20% off placement.
     fn price(&self, kind: Kind, pos: P, base: i32, upgrades: i32) -> i32 {
         let (full, placement) = if kind.on_roof() { (self.surcharged(pos, base + upgrades), self.surcharged(pos, base)) } else { (base, base) };
-        if kind != Kind::Spikes && self.coverage_by(Ability::Budget, pos) > 0 {
+        if !matches!(kind, Kind::Spikes | Kind::Oil) && self.coverage_by(Ability::Budget, pos) > 0 {
             full - (placement as f32 * 0.2).round() as i32
         } else {
             full
@@ -1174,7 +1217,7 @@ impl Game {
             let u = &mut self.units[i];
             u.level += 1;
             u.paid += cost;
-            u.ammo = magazine(u.kind, u.level);
+            u.ammo = magazine(&self.tune, u.kind, u.level);
             return Ok(());
         }
         let z = self.zone_at_wall(at).ok_or("Nothing to upgrade here")?;
@@ -1217,14 +1260,13 @@ impl Game {
             return Err("Already trapped");
         }
         let copies = self.units.iter().filter(|u| u.kind == kind).count() as i32;
+        let list = self.tune.weapons[kind as usize].cost as i32;
         let base = match kind {
-            Kind::Garrison => (self.map.buildings[building.unwrap()].area / 8.0).round().clamp(15.0, 225.0) as i32,
-            Kind::Mortar => 75 + copies,
-            Kind::Sniper => 50,
-            Kind::Turret => 90,
-            Kind::Spikes => 1,
-            Kind::Mine => 15,
-            Kind::C4 => 500,
+            // By roof area, up to 15 times the smallest.
+            Kind::Garrison => (self.map.buildings[building.unwrap()].area / 8.0).round().clamp(list as f32, 15.0 * list as f32) as i32,
+            Kind::Mortar => list + copies,
+            Kind::Howitzer => list + 200 * copies,
+            _ => list,
         };
         let cost = self.price(kind, pos, base, 0);
         Ok((base, cost, pos, building))
@@ -1248,8 +1290,8 @@ impl Game {
             base,
             paid: cost,
             aim,
-            ammo: magazine(kind, 0),
-            reloads: if kind == Kind::Turret { 0 } else { 10 },
+            ammo: magazine(&self.tune, kind, 0),
+            reloads: self.tune.weapons[kind as usize].outside,
             cooldown: 0.0,
             fuse: None,
             dead: false,
@@ -1384,14 +1426,14 @@ impl Game {
             return;
         }
         self.phase = Phase::Battle;
-        for u in &mut self.units {
-            let inside = self.inside[{
-                let x = ((u.pos.x / CELL) as usize).min(self.gw - 1);
-                let y = ((u.pos.y / CELL) as usize).min(self.gh - 1);
-                y * self.gw + x
-            }] > 0;
-            u.cooldown = if u.kind.on_roof() && !inside { 12.0 } else { 0.0 };
+        self.update_zones();
+        let mut units = std::mem::take(&mut self.units);
+        for u in &mut units {
+            // Again, in case the control panel changed the table since placing.
+            (u.ammo, u.reloads) = (magazine(&self.tune, u.kind, u.level), self.tune.weapons[u.kind as usize].outside);
+            u.cooldown = if u.kind.on_roof() && !self.supplied(u.pos) { self.tune.outside_delay } else { 0.0 };
         }
+        self.units = units;
         for o in self.outbreaks.clone() {
             let mut made = 0;
             // The search widens, so walling in a ring only pushes the outbreak outwards.
@@ -1488,7 +1530,7 @@ impl Game {
                 for i in 0..6 {
                     let d = i as f32 * 35.0;
                     let at = p(at.x + ux * d, at.y + uy * d);
-                    self.blasts.push(Blast { at, radius: AIRSTRIKE_RADIUS, damage: 200.0, delay: 2.0 + i as f32 * 0.15, hits_safe_zones: false, heavy: true, structure: 200.0, unit: None });
+                    self.blasts.push(Blast { at, radius: AIRSTRIKE_RADIUS, damage: 200.0, delay: 2.0 + i as f32 * 0.15, hits_safe_zones: false, heavy: true, structure: 200.0, effect: Effect::Damage, unit: None });
                 }
             }
             Card::Cruise => {
@@ -1496,7 +1538,7 @@ impl Game {
                     self.cruise_uses = 4;
                 }
                 self.cruise_uses -= 1;
-                self.blasts.push(Blast { at, radius: 28.0, damage: 100.0, delay: 2.5, hits_safe_zones: false, heavy: true, structure: 100.0, unit: None });
+                self.blasts.push(Blast { at, radius: 28.0, damage: 100.0, delay: 2.5, hits_safe_zones: false, heavy: true, structure: 100.0, effect: Effect::Damage, unit: None });
             }
         }
         if !free {
@@ -1505,15 +1547,21 @@ impl Game {
         Ok(())
     }
 
+    /// Sets off napalm drums at once and C4 once armed.
     pub fn detonate_c4(&mut self) -> Result<(), &'static str> {
-        if self.phase != Phase::Battle || self.time < 15.0 {
-            return Err("C4 arms 15 s after READY");
-        }
-        for u in self.units.iter_mut().filter(|u| u.kind == Kind::C4 && !u.dead) {
+        let armed = self.time >= self.tune.weapons[Kind::C4 as usize].reload;
+        let mut any = false;
+        for u in self.units.iter_mut().filter(|u| !u.dead && (u.kind == Kind::Napalm || u.kind == Kind::C4 && armed)) {
+            if self.phase != Phase::Battle {
+                break;
+            }
             u.dead = true;
-            self.blasts.push(Blast { at: u.pos, radius: C4_RADIUS, damage: 200.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 800.0, unit: None });
+            any = true;
+            let w = self.tune.weapons[u.kind as usize];
+            let (effect, structure) = if u.kind == Kind::C4 { (Effect::Damage, 800.0) } else { (Effect::Fire(w.damage, w.lasts), 0.0) };
+            self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, unit: None });
         }
-        Ok(())
+        if any { Ok(()) } else { Err("C4 arms 15 s after READY") }
     }
 
     /// Advance the battle by one fixed step of `DT` seconds.
@@ -1552,6 +1600,7 @@ impl Game {
         self.fire_units();
         self.fire_officers();
         self.explode();
+        self.run_hazards();
         self.bite();
         self.die_out();
         let before = self.zombies.len();
@@ -1708,6 +1757,9 @@ impl Game {
         for (i, civ) in civs.iter_mut().enumerate() {
             let i = i as u64;
             let c = self.cell(civ.pos);
+            if self.gassed(civ.pos) {
+                continue;
+            }
             let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
             // Looking around is staggered: each one checks every eighth step (0.4 s).
             if (self.tick + i) % 8 == 0 && self.scare(civ.pos).is_some() {
@@ -2049,11 +2101,17 @@ impl Game {
             if u.dead {
                 continue;
             }
+            let w = self.tune.weapons[u.kind as usize];
             if let Some(f) = u.fuse.as_mut() {
                 *f -= DT;
                 if *f <= 0.0 {
                     u.dead = true;
-                    self.blasts.push(Blast { at: u.pos, radius: 32.0, damage: 40.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, unit: Some(ui) });
+                    let effect = match u.kind {
+                        Kind::ChemMine => Effect::Gas(w.lasts),
+                        Kind::Oil => Effect::Fire(w.damage, w.lasts),
+                        _ => Effect::Damage,
+                    };
+                    self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect, unit: Some(ui) });
                 }
                 continue;
             }
@@ -2061,41 +2119,35 @@ impl Game {
             if u.cooldown > 0.0 {
                 continue;
             }
-            let height = u.building.map_or(0.0, |b| self.map.buildings[b].height);
             if u.ammo == 0 {
-                let zone = self.inside[self.cell(u.pos)];
-                let supplied = zone > 0 && !self.zones[zone as usize - 1].breached && self.zones[zone as usize - 1].people > 0;
+                let supplied = self.supplied(u.pos);
                 if u.kind == Kind::Turret || !supplied && u.reloads == 0 {
                     continue;
                 }
                 if !supplied {
                     u.reloads -= 1;
                 }
-                u.ammo = magazine(u.kind, u.level);
-                u.cooldown = 6.0 / self.bonus(Ability::Supply, u.pos, 0.3, 0.15);
+                u.ammo = magazine(&self.tune, u.kind, u.level);
+                u.cooldown = w.reload / self.bonus(Ability::Supply, u.pos, 0.3, 0.15);
                 continue;
             }
             let haste = self.bonus(Ability::CommandPost, u.pos, 0.25, 0.125);
-            let reach = self.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
+            let (min, max) = self.reach(u).unwrap_or((0.0, 0.0));
+            let max = max * self.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
+            let rate = (w.rate * haste).max(1e-3);
             match u.kind {
                 Kind::Garrison | Kind::Turret | Kind::Sniper => {
-                    let (min, max, damage, rate, cone) = match u.kind {
-                        Kind::Garrison => (0.0, garrison_range(self.map.buildings[u.building.unwrap()].area), 5.0, 20.0, None),
-                        Kind::Turret => (0.0, 75.0, 4.0, 100.0, None),
-                        _ => (50.0, sniper_range(height, u.level), 80.0, 2.5, Some(15f32.to_radians())),
-                    };
-                    let (max, rate) = (max * reach, rate * haste);
                     // Fire rates above the tick rate shoot several times per step; the remainder carries over.
                     let shots = (((DT - u.cooldown) * rate) as u32).max(1).min(u.ammo);
                     u.cooldown += shots as f32 / rate;
                     for _ in 0..shots {
-                        let Some(t) = self.find_target(u, min, max, cone, true) else {
+                        let Some(t) = self.find_target(u, min, max, u.kind.cone(), true) else {
                             u.cooldown = 0.25;
                             break;
                         };
                         let z = self.zombies[t];
                         let hp = self.max_hp(&z);
-                        let damage = if u.kind == Kind::Sniper { damage } else { self.vs_shield(&z, damage) };
+                        let damage = if u.kind == Kind::Sniper { w.damage } else { self.vs_shield(&z, w.damage) };
                         let z = &mut self.zombies[t];
                         z.damage += damage;
                         u.ammo -= 1;
@@ -2106,33 +2158,159 @@ impl Game {
                         self.fx.push(Fx::Shot(u.pos, to));
                     }
                 }
-                Kind::Mortar => {
-                    let max = (600.0 + 2.0 * height) * reach;
-                    match self.area_target(u.pos, 160.0, max) {
-                        Some(at) => {
-                            let damage = 10.0 * [1.0, 3.0, 6.0, 12.0][u.level];
-                            let delay = at.dist(u.pos) / self.tune.mortar_shell_speed.max(1.0);
-                            self.blasts.push(Blast { at, radius: 20.0, damage, delay, hits_safe_zones: false, heavy: false, structure: 0.0, unit: Some(ui) });
-                            u.cooldown = 12.0 / haste;
-                            u.ammo -= 1;
-                        }
-                        None => u.cooldown = 0.5,
+                Kind::Railgun => match self.find_target(u, min, max, u.kind.cone(), true) {
+                    Some(t) => {
+                        u.kills += self.pierce(u, self.zombies[t].pos, max, w.damage);
+                        u.cooldown = 1.0 / rate;
+                        u.ammo -= 1;
                     }
-                }
-                Kind::Mine => {
+                    None => u.cooldown = 0.25,
+                },
+                Kind::Mortar | Kind::FireMortar | Kind::GasMortar | Kind::Howitzer | Kind::Mlrs => match self.area_target(u.pos, min, max) {
+                    Some(target) => {
+                        let level = if matches!(u.kind, Kind::FireMortar | Kind::GasMortar) { 1.0 } else { [1.0, 3.0, 6.0, 12.0][u.level] };
+                        let damage = w.damage * level;
+                        let effect = match u.kind {
+                            Kind::FireMortar => Effect::Fire(damage, w.lasts),
+                            Kind::GasMortar => Effect::Gas(w.lasts),
+                            _ => Effect::Damage,
+                        };
+                        // The rocket launcher empties itself in one salvo.
+                        let salvo = if u.kind == Kind::Mlrs { u.ammo } else { 1 };
+                        let structure = if u.kind == Kind::Howitzer { damage } else { 0.0 };
+                        for i in 0..salvo {
+                            let mut at = target;
+                            if u.kind == Kind::Mlrs {
+                                let (a, r) = (self.rng.range(0.0, std::f32::consts::TAU), 18.0 * self.rng.f().sqrt());
+                                at = p(at.x + a.cos() * r, at.y + a.sin() * r);
+                            }
+                            let delay = at.dist(u.pos) / self.tune.mortar_shell_speed.max(1.0) + i as f32 / rate;
+                            self.blasts.push(Blast { at, radius: w.radius, damage, delay, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, unit: Some(ui) });
+                        }
+                        u.cooldown = if u.kind == Kind::Mlrs { salvo as f32 / rate } else { 1.0 / rate };
+                        u.ammo -= salvo;
+                    }
+                    None => u.cooldown = 0.5,
+                },
+                Kind::Mine | Kind::ChemMine => {
                     let mut near = false;
-                    self.zombies_near(u.pos, 3.0, |_, _| {
+                    self.zombies_near(u.pos, w.range, |_, _| {
                         near = true;
                         false
                     });
                     if near {
-                        u.fuse = Some(3.0);
+                        u.fuse = Some(w.reload);
                     }
                 }
-                Kind::Spikes | Kind::C4 => u.cooldown = 1e9,
+                Kind::Spikes | Kind::C4 | Kind::Napalm | Kind::Oil => u.cooldown = 1e9,
             }
         }
         self.units = units;
+    }
+
+    /// The rail bolt: hurts every zombie on the line through `target` until a building or `range`.
+    fn pierce(&mut self, u: &Unit, target: P, range: f32, damage: f32) -> u32 {
+        let d = u.pos.dist(target).max(0.1);
+        let at = |l: f32| p(u.pos.x + (target.x - u.pos.x) * l / d, u.pos.y + (target.y - u.pos.y) * l / d);
+        let mut len = d;
+        while len + 10.0 <= range && self.line_of_sight(u.pos, at(len + 10.0), u.building) {
+            len += 10.0;
+        }
+        let end = at(len);
+        let mut hit = Vec::new();
+        self.zombies_near(at(len * 0.5), len * 0.5 + 2.0, |i, _| {
+            if segment_dist(self.zombies[i].pos, u.pos, end) <= 2.0 {
+                hit.push(i);
+            }
+            true
+        });
+        let mut kills = 0;
+        for i in hit {
+            let z = self.zombies[i];
+            self.zombies[i].damage += self.vs_shield(&z, damage);
+            kills += (self.zombies[i].damage >= self.max_hp(&z)) as u32;
+        }
+        self.fx.push(Fx::Shot(u.pos, end));
+        kills
+    }
+
+    /// Inside an intact safe zone with someone living in it.
+    pub fn supplied(&self, at: P) -> bool {
+        let z = self.inside[self.cell(at)] as usize;
+        z > 0 && !self.zones[z - 1].breached && self.zones[z - 1].people > 0
+    }
+
+    /// (nearest, farthest) reach of a gun before Radio Tower bonuses; None for traps.
+    pub fn reach(&self, u: &Unit) -> Option<(f32, f32)> {
+        if !u.kind.on_roof() {
+            return None;
+        }
+        let w = &self.tune.weapons[u.kind as usize];
+        let b = u.building.map(|b| &self.map.buildings[b]);
+        let (area, height) = b.map_or((0.0, 0.0), |b| (b.area, b.height));
+        let max = match u.kind {
+            Kind::Garrison => (90.0 + area.sqrt() * 4.0).min(w.range),
+            Kind::Sniper => (w.range + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][u.level],
+            Kind::Mortar | Kind::FireMortar | Kind::GasMortar => w.range + 2.0 * height,
+            _ => w.range,
+        };
+        Some((w.min_range, max))
+    }
+
+    fn run_hazards(&mut self) {
+        for i in 0..self.zombies.len() {
+            let at = self.zombies[i].pos;
+            if self.gassed(at) {
+                self.zombies[i].stun = self.zombies[i].stun.max(0.5);
+            }
+        }
+        // Damage twice a second.
+        if self.tick % 10 == 0 && !self.hazards.is_empty() {
+            let hazards = std::mem::take(&mut self.hazards);
+            let fire = |at: P, radius: f32| Blast { at, radius, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None };
+            let mut burning = Vec::new();
+            for h in &hazards {
+                let mut hit = Vec::new();
+                self.zombies_near(h.at, h.radius, |z, _| {
+                    hit.push(z);
+                    true
+                });
+                match h.effect {
+                    Effect::Fire(dps, _) => {
+                        burning.push(fire(h.at, h.radius));
+                        hit.iter().for_each(|&z| self.zombies[z].damage += dps * 0.5);
+                        self.ignite(h.at, h.radius);
+                    }
+                    _ => {}
+                }
+            }
+            if !burning.is_empty() {
+                let mut civs = std::mem::take(&mut self.civs);
+                civs.retain(|c| !burning.iter().any(|b| self.blast_kills(b, c.pos)));
+                self.civs = civs;
+                let mut officers = std::mem::take(&mut self.officers);
+                officers.iter_mut().for_each(|o| o.dead |= burning.iter().any(|b| self.blast_kills(b, o.pos)));
+                self.officers = officers;
+            }
+            self.hazards = hazards;
+        }
+        for h in &mut self.hazards {
+            h.left -= DT;
+        }
+        self.hazards.retain(|h| h.left > 0.0);
+    }
+
+    pub fn gassed(&self, at: P) -> bool {
+        self.hazards.iter().any(|h| matches!(h.effect, Effect::Gas(_)) && h.at.dist(at) <= h.radius)
+    }
+
+    /// Light oil slicks touched by fire; it spreads at 100 m/s.
+    fn ignite(&mut self, at: P, radius: f32) {
+        for u in &mut self.units {
+            if u.kind == Kind::Oil && !u.dead && u.fuse.is_none() && u.pos.dist(at) <= radius + CELL * 0.5 {
+                u.fuse = Some(CELL / 100.0);
+            }
+        }
     }
 
     fn fire_officers(&mut self) {
@@ -2144,6 +2322,9 @@ impl Game {
                 if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b)) {
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
+            }
+            if self.gassed(o.pos) {
+                continue;
             }
             o.cooldown -= DT;
             if o.cooldown > 0.0 {
@@ -2181,6 +2362,19 @@ impl Game {
             }
             let b = self.blasts.swap_remove(i);
             self.fx.push(Fx::Boom(b.at, b.radius));
+            let cloud = match b.effect {
+                Effect::Damage => None,
+                Effect::Fire(_, t) | Effect::Gas(t) => Some(t),
+            };
+            if let Some(left) = cloud {
+                self.hazards.push(Hazard { at: b.at, radius: b.radius, left, effect: b.effect });
+                if matches!(b.effect, Effect::Fire(..)) {
+                    self.ignite(b.at, b.radius);
+                    self.light_fuel(&b);
+                }
+                continue;
+            }
+            self.ignite(b.at, b.radius);
             let mut hit = Vec::new();
             self.zombies_near(b.at, b.radius, |z, _| {
                 hit.push(z);
@@ -2205,13 +2399,18 @@ impl Game {
             if b.heavy {
                 self.damage_structures(&b);
             }
-            // Fuel buildings touched by a blast go up half a second later, zone or no zone.
-            for s in &mut self.specials {
-                let poly = &self.map.buildings[s.building].poly;
-                if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
-                    (s.destroyed, s.active) = (true, false);
-                    self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: 100.0, delay: 0.5, hits_safe_zones: false, heavy: true, structure: 100.0, unit: None });
-                }
+            self.light_fuel(&b);
+        }
+    }
+
+    /// Fuel buildings touched by a blast or fire go up half a second later, zone or no zone.
+    fn light_fuel(&mut self, b: &Blast) {
+        let w = self.tune.weapons[tuning::FUEL];
+        for s in &mut self.specials {
+            let poly = &self.map.buildings[s.building].poly;
+            if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
+                (s.destroyed, s.active) = (true, false);
+                self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: w.damage, delay: w.reload, hits_safe_zones: false, heavy: true, structure: w.damage, effect: Effect::Damage, unit: None });
             }
         }
     }
@@ -2350,19 +2549,11 @@ impl Game {
     }
 }
 
-/// Metres, before Radio Tower bonuses.
-pub fn sniper_range(height: f32, level: usize) -> f32 {
-    (400.0 + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][level]
-}
-
-pub fn magazine(kind: Kind, level: usize) -> u32 {
-    let m = [1, 3, 6, 12][level];
+pub fn magazine(tune: &Tuning, kind: Kind, level: usize) -> u32 {
+    let base = tune.weapons[kind as usize].magazine;
     match kind {
-        Kind::Garrison => 180 * m,
-        Kind::Turret => 1000 * m,
-        Kind::Sniper => 60,
-        Kind::Mortar => 40,
-        _ => 1,
+        Kind::Garrison | Kind::Turret | Kind::Railgun | Kind::FireMortar | Kind::GasMortar => base * [1, 3, 6, 12][level],
+        _ => base,
     }
 }
 
@@ -2376,10 +2567,6 @@ fn upgrade_price(kind: Kind, base: i32, level: usize) -> i32 {
 /// Flat price per wall level: half the build price.
 fn wall_upgrade_price(base: i32) -> i32 {
     (base / 2).max(1)
-}
-
-pub fn garrison_range(area: f32) -> f32 {
-    (90.0 + area.sqrt() * 4.0).min(262.5)
 }
 
 fn angle_between(a: f32, b: f32) -> f32 {
@@ -2407,6 +2594,18 @@ mod tests {
 
     fn square(x: f32, y: f32, s: f32) -> Vec<P> {
         vec![p(x, y), p(x + s, y), p(x + s, y + s), p(x, y + s)]
+    }
+
+    #[test]
+    fn safe_zone_is_walled_all_round() {
+        let mut g = Game::new(test_map(), 500, 1);
+        g.cash = 100_000;
+        // Crosses the river, so some of the outline is over water.
+        g.add_wall(square(260.0, 90.0, 80.0), true).unwrap();
+        // Middle of every edge, the closing one and the one in the water included.
+        for q in [p(300.0, 90.0), p(340.0, 130.0), p(300.0, 170.0), p(260.0, 130.0)] {
+            assert!(g.gate_cells(q).iter().any(|&c| g.wall_hp[c] > 0.0), "no wall at {} {}", q.x, q.y);
+        }
     }
 
     #[test]
@@ -2611,11 +2810,46 @@ mod tests {
     fn our_blasts_spare_only_the_sheltered() {
         let mut g = Game::new(test_map(), 0, 1);
         g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
-        let blast = |x, y| Blast { at: p(x, y), radius: 30.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, unit: None };
+        let blast = |x, y| Blast { at: p(x, y), radius: 30.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None };
         assert!(!g.blast_kills(&blast(90.0, 330.0), p(90.0, 330.0)));
         assert!(g.blast_kills(&blast(200.0, 500.0), p(200.0, 500.0)));
         g.zones[0].breached = true;
         assert!(g.blast_kills(&blast(90.0, 330.0), p(90.0, 330.0)));
+    }
+
+    #[test]
+    fn outside_guns_wait_and_new_weapons_work() {
+        let mut g = Game::new(test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.cash = 100_000;
+        g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+        g.initial_civs = 1;
+        g.add_wall(square(90.0, 90.0, 60.0), true).unwrap();
+        g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+        g.place(Kind::Napalm, p(100.0, 500.0)).unwrap();
+        g.place(Kind::Oil, p(130.0, 500.0)).unwrap();
+        g.start();
+        // The zone is empty, so it counts as outside.
+        assert_eq!((g.units[0].cooldown, g.units[0].reloads), (12.0, 10));
+        g.detonate_c4().unwrap();
+        g.spawn_zombie(p(100.0, 505.0));
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
+        for _ in 0..40 {
+            g.step();
+        }
+        assert_eq!(g.zombies.len(), 1, "napalm burns");
+        assert!(g.units[2].dead, "oil catches from the napalm");
+        g.tune.weapons[Kind::ChemMine as usize].lasts = 1.0;
+        g.units.push(Unit { kind: Kind::ChemMine, pos: p(20.0, 20.0), ..g.units[2].clone() });
+        let mine = g.units.last_mut().unwrap();
+        (mine.dead, mine.fuse, mine.cooldown) = (false, None, 0.0);
+        g.zombies[0].stun = 0.0;
+        (g.tune.zombie_speed_min, g.tune.zombie_speed_max) = (0.0, 0.0);
+        for _ in 0..70 {
+            g.step();
+        }
+        assert!(g.zombies[0].stun > 0.0, "chemical mine stuns");
     }
 
     #[test]
@@ -2786,7 +3020,7 @@ mod special_tests {
         let fire = |ability, at: P| {
             let mut g = game(ability);
             enclose(&mut g);
-            g.civs = vec![civ(500.0, 500.0)];
+            g.civs = vec![civ(100.0, 100.0), civ(500.0, 500.0)];
             g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
             g.start();
             g.spawn_zombie(at);
@@ -2798,7 +3032,7 @@ mod special_tests {
             g
         };
         let near = p(150.0, 160.0);
-        let used = |g: Game| magazine(Kind::Garrison, 0) - g.units[0].ammo;
+        let used = |g: Game| magazine(&g.tune, Kind::Garrison, 0) - g.units[0].ammo;
         let (plain, boosted) = (used(fire(Ability::Medic, near)), used(fire(Ability::CommandPost, near)));
         assert!((19..=22).contains(&plain) && (24..=28).contains(&boosted), "{plain} {boosted}");
         // garrison range here is 210 m; this zombie is about 270 m away
@@ -2819,7 +3053,7 @@ mod special_tests {
         let mut g = game(Ability::Explosive);
         g.civs = vec![civ(115.0, 200.0), civ(500.0, 500.0)];
         run(&mut g, 0.05);
-        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, unit: None });
+        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None });
         run(&mut g, 0.3);
         assert!(g.specials[0].destroyed && g.civs.len() == 2);
         run(&mut g, 0.4);
@@ -3107,14 +3341,14 @@ mod review_tests {
         begin(&mut g);
         let c = g.cell(p(150.0, 120.0));
         g.index_zombies();
-        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 100.0, unit: None });
+        g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 100.0, effect: Effect::Damage, unit: None });
         g.explode();
         assert_eq!(g.wall_hp[c], 1100.0);
         g.phase = Phase::Planning;
         g.place(Kind::C4, p(500.0, 100.0)).unwrap();
         (g.phase, g.time) = (Phase::Battle, 20.0);
         g.detonate_c4().unwrap();
-        assert_eq!((g.blasts[0].radius, g.blasts[0].damage), (C4_RADIUS, 200.0));
+        assert_eq!((g.blasts[0].radius, g.blasts[0].damage), (160.0, 200.0));
     }
 
     #[test]

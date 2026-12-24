@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{sniper_range, stage_badge, garrison_range, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{stage_badge, magazine, Card, Game, Kind, Order, Phase, Unit, GATE_COST};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
 use crate::{Action, App, Sel, Tool};
@@ -70,6 +70,21 @@ const KNOBS: &[Knob] = &[
     ("Mosh pits from stage", 1.0, 1.0, 20.0, |t| Value::Whole(&mut t.mosh_from_stage)),
     ("Cash multiplier", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.cash_multiplier)),
     ("Skill points", 1.0, 0.0, 99.0, |t| Value::Whole(&mut t.skill_points)),
+    ("Garrison damage", 1.0, 0.0, 100.0, |t| Value::Real(&mut t.weapons[Kind::Garrison as usize].damage)),
+    ("Sniper damage", 5.0, 0.0, 1000.0, |t| Value::Real(&mut t.weapons[Kind::Sniper as usize].damage)),
+    ("Turret damage", 1.0, 0.0, 100.0, |t| Value::Real(&mut t.weapons[Kind::Turret as usize].damage)),
+    ("Railgun damage", 1.0, 0.0, 500.0, |t| Value::Real(&mut t.weapons[Kind::Railgun as usize].damage)),
+    ("Mortar damage", 1.0, 0.0, 500.0, |t| Value::Real(&mut t.weapons[Kind::Mortar as usize].damage)),
+    ("Mortar blast radius (m)", 5.0, 0.0, 500.0, |t| Value::Real(&mut t.weapons[Kind::Mortar as usize].radius)),
+    ("Mortar reload (s)", 1.0, 0.0, 120.0, |t| Value::Real(&mut t.weapons[Kind::Mortar as usize].reload)),
+    ("Howitzer damage", 5.0, 0.0, 1000.0, |t| Value::Real(&mut t.weapons[Kind::Howitzer as usize].damage)),
+    ("Howitzer blast radius (m)", 10.0, 0.0, 500.0, |t| Value::Real(&mut t.weapons[Kind::Howitzer as usize].radius)),
+    ("MLRS damage", 1.0, 0.0, 500.0, |t| Value::Real(&mut t.weapons[Kind::Mlrs as usize].damage)),
+    ("MLRS reload (s)", 5.0, 0.0, 300.0, |t| Value::Real(&mut t.weapons[Kind::Mlrs as usize].reload)),
+    ("Mine damage", 5.0, 0.0, 1000.0, |t| Value::Real(&mut t.weapons[Kind::Mine as usize].damage)),
+    ("Mine blast radius (m)", 5.0, 0.0, 500.0, |t| Value::Real(&mut t.weapons[Kind::Mine as usize].radius)),
+    ("C4 blast radius (m)", 10.0, 0.0, 1000.0, |t| Value::Real(&mut t.weapons[Kind::C4 as usize].radius)),
+    ("Outside-zone gun delay (s)", 1.0, 0.0, 60.0, |t| Value::Real(&mut t.outside_delay)),
 ];
 
 pub fn turn(t: &mut Tuning, knob: usize, dir: i32) {
@@ -81,23 +96,34 @@ pub fn turn(t: &mut Tuning, knob: usize, dir: i32) {
     }
 }
 
+/// The knobs sit in two columns of this many rows.
+fn knob_rows() -> usize {
+    KNOBS.len().div_ceil(2)
+}
+
+/// Top left of knob `i`'s column and its row.
+fn knob_at(i: usize) -> (f32, usize) {
+    (panel_rect().x + (i / knob_rows()) as f32 * 520.0, i % knob_rows())
+}
+
 /// Rows close up on small screens so the bottom buttons stay in view.
 fn row_height() -> f32 {
-    ((screen_height() - 110.0) / KNOBS.len() as f32).clamp(16.0, 27.0)
+    ((screen_height() - 110.0) / knob_rows() as f32).clamp(16.0, 27.0)
 }
 
 fn panel_rect() -> Rect {
-    let h = KNOBS.len() as f32 * row_height() + 110.0;
-    Rect::new((screen_width() - 520.0) * 0.5, ((screen_height() - h) * 0.5).max(0.0), 520.0, h)
+    let h = knob_rows() as f32 * row_height() + 110.0;
+    Rect::new((screen_width() - 1040.0) * 0.5, ((screen_height() - h) * 0.5).max(0.0), 1040.0, h)
 }
 
 fn panel_buttons() -> Vec<Button> {
     let r = panel_rect();
     let mut out = Vec::new();
     for i in 0..KNOBS.len() {
-        let y = r.y + 56.0 + i as f32 * row_height();
-        out.push(button(r.x + 372.0, y, 32.0, row_height() - 3.0, " -", "", Action::Turn(i, -1), false));
-        out.push(button(r.x + 472.0, y, 32.0, row_height() - 3.0, " +", "", Action::Turn(i, 1), false));
+        let (x, row) = knob_at(i);
+        let y = r.y + 56.0 + row as f32 * row_height();
+        out.push(button(x + 372.0, y, 32.0, row_height() - 3.0, " -", "", Action::Turn(i, -1), false));
+        out.push(button(x + 472.0, y, 32.0, row_height() - 3.0, " +", "", Action::Turn(i, 1), false));
     }
     let y = r.y + r.h - 44.0;
     out.push(button(r.x + 16.0, y, 236.0, 32.0, "Reset to defaults", "", Action::ResetTuning, false));
@@ -113,13 +139,14 @@ fn control_panel(app: &App) {
     text("CONTROL PANEL - game is paused", r.x + 16.0, r.y + 32.0, 24.0, INK);
     let mut t = app.game.tune.clone();
     for (i, (label, _, _, _, get)) in KNOBS.iter().enumerate() {
-        let y = r.y + 74.0 + i as f32 * row_height();
-        text(label, r.x + 16.0, y, 18.0, INK);
+        let (x, row) = knob_at(i);
+        let y = r.y + 74.0 + row as f32 * row_height();
+        text(label, x + 16.0, y, 18.0, INK);
         let value = match get(&mut t) {
             Value::Real(v) => format!("{}", *v),
             Value::Whole(v) => v.to_string(),
         };
-        centered(&value, r.x + 438.0, y, 18.0, GOLD);
+        centered(&value, x + 438.0, y, 18.0, GOLD);
     }
 }
 
@@ -137,7 +164,7 @@ pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
     let g = &app.game;
     let at = app.cam.to_world(s);
     let height = |b: Option<usize>| b.map_or(0.0, |b| g.map.buildings[b].height);
-    let sniper = g.units.iter().position(|u| u.kind == Kind::Sniper && !u.dead && roof_screen(app, u.pos, height(u.building)).distance(s) <= view::unit_size(&app.cam).max(12.0));
+    let sniper = g.units.iter().position(|u| u.kind.cone().is_some() && !u.dead && roof_screen(app, u.pos, height(u.building)).distance(s) <= view::unit_size(&app.cam).max(12.0));
     if let Some(i) = sniper {
         return Some(Sel::Unit(i));
     }
@@ -150,36 +177,35 @@ pub fn pick_at(app: &App, s: Vec2) -> Option<Sel> {
         return Some(Sel::Special(i));
     }
     // Anywhere else on a sniper's roof.
-    g.units.iter().position(|u| u.kind == Kind::Sniper && !u.dead && u.building.is_some() && u.building == g.building_under(at)).map(Sel::Unit)
+    g.units.iter().position(|u| u.kind.cone().is_some() && !u.dead && u.building.is_some() && u.building == g.building_under(at)).map(Sel::Unit)
 }
 
 /// The 30 degree field of fire of a cone weapon.
 fn cone(app: &App, u: &Unit) {
     let g = &app.game;
-    let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
-    let r = sniper_range(height, u.level) * g.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
-    let half = 15f32.to_radians();
+    let (Some(half), Some((min, max))) = (u.kind.cone(), g.reach(u)) else { return };
+    let r = max * g.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
     let at = |i: i32, d: f32| {
         let a = u.aim - half + 2.0 * half * i as f32 / 10.0;
         p(u.pos.x + a.cos() * d, u.pos.y + a.sin() * d)
     };
     let col = Color::new(0.8, 0.9, 1.0, 0.85);
     for i in 0..10 {
-        let [a, b, c, d] = [at(i, 50.0), at(i, r), at(i + 1, r), at(i + 1, 50.0)].map(|q| app.cam.to_screen(q));
+        let [a, b, c, d] = [at(i, min), at(i, r), at(i + 1, r), at(i + 1, min)].map(|q| app.cam.to_screen(q));
         let fill = Color::new(0.75, 0.45, 1.0, 0.16);
         draw_triangle(a, b, c, fill);
         draw_triangle(a, c, d, fill);
-        for d in [50.0, r] {
+        for d in [min, r] {
             view::line(&app.cam, at(i, d), at(i + 1, d), 1.5, col);
         }
     }
     for i in [0, 10] {
-        view::line(&app.cam, at(i, 50.0), at(i, r), 1.5, col);
+        view::line(&app.cam, at(i, min), at(i, r), 1.5, col);
     }
 }
 
 fn range_of(app: &App, u: &Unit) {
-    if u.kind == Kind::Sniper {
+    if u.kind.cone().is_some() {
         cone(app, u);
     } else {
         view::range(&app.cam, &app.game, u);
@@ -265,22 +291,39 @@ pub fn buttons(app: &App) -> Vec<Button> {
     match g.phase {
         Phase::Planning => {
             let gate = format!("${GATE_COST}");
-            let columns: [Vec<(&str, &str, Tool)>; 3] = [
+            let cost = |k: Kind| format!("${}", g.tune.weapons[k as usize].cost);
+            let garrison = g.tune.weapons[Kind::Garrison as usize].cost;
+            // The later units sit in their own strip above the bar.
+            let strip = [
+                ("[T] Railgun", Kind::Railgun),
+                ("[Y] Howitzer", Kind::Howitzer),
+                ("[U] MLRS", Kind::Mlrs),
+                ("[I] Fire Mortar", Kind::FireMortar),
+                ("[O] Gas Mortar", Kind::GasMortar),
+                ("[H] Chem Mine", Kind::ChemMine),
+                ("[J] Napalm Drum", Kind::Napalm),
+                ("[L] Oil Slick", Kind::Oil),
+            ];
+            for (i, (label, kind)) in strip.into_iter().enumerate() {
+                let (a, on) = tool(Tool::Place(kind));
+                out.push(button(12.0 + (i % 4) as f32 * (COLUMN_W + 8.0), h - BOTTOM - 50.0 + (i / 4) as f32 * 23.0, COLUMN_W, 21.0, label, cost(kind), a, on));
+            }
+            let columns: [Vec<(&str, String, Tool)>; 3] = [
                 vec![
-                    ("[1] Garrison", "$15-225", Tool::Place(Kind::Garrison)),
-                    ("[2] Mortar", "$75+", Tool::Place(Kind::Mortar)),
-                    ("[3] Sniper", "$50", Tool::Place(Kind::Sniper)),
-                    ("[4] Spikes", "$1", Tool::Place(Kind::Spikes)),
-                    ("[5] Turret", "$90", Tool::Place(Kind::Turret)),
-                    ("[6] Mine Field", "$15", Tool::Place(Kind::Mine)),
-                    ("[7] C4", "$500", Tool::Place(Kind::C4)),
+                    ("[1] Garrison", format!("${garrison}-{}", 15 * garrison), Tool::Place(Kind::Garrison)),
+                    ("[2] Mortar", format!("{}+", cost(Kind::Mortar)), Tool::Place(Kind::Mortar)),
+                    ("[3] Sniper", cost(Kind::Sniper), Tool::Place(Kind::Sniper)),
+                    ("[4] Spikes", cost(Kind::Spikes), Tool::Place(Kind::Spikes)),
+                    ("[5] Turret", cost(Kind::Turret), Tool::Place(Kind::Turret)),
+                    ("[6] Mine Field", cost(Kind::Mine), Tool::Place(Kind::Mine)),
+                    ("[7] C4", cost(Kind::C4), Tool::Place(Kind::C4)),
                 ],
-                vec![("[Q] Corridor", "$/len", Tool::Corridor), ("[E] Hold", "$/rad", Tool::Hold)],
-                vec![("[B] Safe Zone", "$100+", Tool::Zone), ("[Z] Wall", "$25+", Tool::Wall), ("[G] Gate", &gate, Tool::Gate), ("[F] Upgrade", "", Tool::Upgrade), ("[X] Refund", "", Tool::Refund)],
+                vec![("[Q] Corridor", "$/len".into(), Tool::Corridor), ("[E] Hold", "$/rad".into(), Tool::Hold)],
+                vec![("[B] Safe Zone", "$100+".into(), Tool::Zone), ("[Z] Wall", "$25+".into(), Tool::Wall), ("[G] Gate", gate, Tool::Gate), ("[F] Upgrade", String::new(), Tool::Upgrade), ("[X] Refund", String::new(), Tool::Refund)],
             ];
             for (col, rows) in columns.iter().enumerate() {
                 // DEPLOY and BUILD wrap into a second sub-column after four rows.
-                for (i, &(label, note, t)) in rows.iter().enumerate() {
+                for (i, (label, note, t)) in rows.iter().cloned().enumerate() {
                     let (a, on) = tool(t);
                     let x = COLUMNS[col].1 + (i / 4) as f32 * (COLUMN_W + 8.0);
                     out.push(button(x, h - BOTTOM + 24.0 + (i % 4) as f32 * 23.0, COLUMN_W, 21.0, label, note, a, on));
@@ -301,8 +344,8 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 let cost = if c == Card::Cruise && g.cruise_uses > 0 { format!("x{}", g.cruise_uses) } else { format!("{}SP", c.cost()) };
                 out.push(button(12.0 + i as f32 * 178.0, h - 60.0, 170.0, 48.0, format!("[{key}] {name}"), cost, a, on));
             }
-            if g.units.iter().any(|u| u.kind == Kind::C4 && !u.dead) {
-                out.push(button(12.0, h - 100.0, 170.0, 34.0, "[K] Detonate C4", "", Action::Detonate, false));
+            if g.units.iter().any(|u| matches!(u.kind, Kind::C4 | Kind::Napalm) && !u.dead) {
+                out.push(button(12.0, h - 100.0, 170.0, 34.0, "[K] Detonate", "", Action::Detonate, false));
             }
             let x = w - 132.0;
             out.push(button(x, h - 218.0, 120.0, 26.0, "[C] Classes", "", Action::Classes, app.classes));
@@ -407,7 +450,7 @@ fn ghost(app: &App) {
     let mut tips: Vec<(String, Color)> = Vec::new();
     match app.tool {
         // While dragging a new sniper's direction, its cone replaces the ghost.
-        Tool::Place(Kind::Sniper) if app.aiming.is_some() => {
+        Tool::Place(k) if k.cone().is_some() && app.aiming.is_some() => {
             if let Some(u) = app.aiming.and_then(|(i, _)| g.units.get(i)) {
                 cone(app, u);
                 tips.push(("drag to set direction".into(), DIM));
@@ -427,7 +470,8 @@ fn ghost(app: &App) {
             tips.push((kind.name().to_string(), INK));
             tips.push(price(q));
             if let (Kind::Garrison, Some(b)) = (kind, building) {
-                tips.push((format!("range {:.0} m", garrison_range(g.map.buildings[b].area)), DIM));
+                let ghost = Unit { kind, pos, building: Some(b), level: 0, base: 0, paid: 0, aim: 0.0, ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
+                tips.push((format!("range {:.0} m", g.reach(&ghost).map_or(0.0, |r| r.1)), DIM));
             }
         }
         Tool::Zone | Tool::Wall => {
@@ -466,7 +510,8 @@ fn ghost(app: &App) {
                     tips.push((format!("length {length:.0} m"), INK));
                 }
             }
-            tips.push(("Enter close, Backspace undo".into(), DIM));
+            let help = if closed { "Enter close, Backspace undo" } else { "click start, then end" };
+            tips.push((help.into(), DIM));
         }
         Tool::Gate => {
             tips.push(("Gate".into(), INK));
@@ -531,7 +576,7 @@ fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
         range_of(app, u);
         tips.push((format!("{} level {}", u.kind.name(), u.level + 1), INK));
         if u.kind.on_roof() {
-            tips.push((format!("ammo {}/{}  kills {}", u.ammo, magazine(u.kind, u.level), u.kills), DIM));
+            tips.push((format!("ammo {}/{}  kills {}", u.ammo, magazine(&g.tune, u.kind, u.level), u.kills), DIM));
         }
         if u.kind.on_roof() {
             let reloads = match u.kind {
@@ -541,7 +586,7 @@ fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
             };
             tips.push((format!("reloads: {reloads}"), DIM));
         }
-        if u.kind == Kind::Sniper {
+        if u.kind.cone().is_some() {
             tips.push(("Click, then drag to aim".into(), DIM));
         }
         return;

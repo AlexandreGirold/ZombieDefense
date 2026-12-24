@@ -348,15 +348,13 @@ impl App {
     }
 
     /// The corner list closes when clicking the first one again.
-    fn finish_shape(&mut self, loop_back: bool) {
+    fn finish_shape(&mut self) {
         let closed = self.tool == Tool::Zone;
-        let mut pts = self.points.clone();
-        if !closed && loop_back {
-            pts.push(pts[0]);
-        }
-        let r = self.game.add_wall(pts, closed);
+        let r = self.game.add_wall(self.points.clone(), closed);
         if r.is_ok() {
             self.points.clear(); // kept on failure so the player can fix it
+        } else if !closed {
+            self.points.truncate(1); // keep the start, click another end
         }
         self.say(r);
     }
@@ -372,20 +370,24 @@ impl App {
             }
             Tool::Place(k) => {
                 let r = self.game.place(k, at);
-                if k == Kind::Sniper && r.is_ok() {
+                if k.cone().is_some() && r.is_ok() {
                     self.aiming = Some((self.game.units.len() - 1, self.mouse));
                 }
                 self.say(r);
-                if k == Kind::Spikes {
+                if matches!(k, Kind::Spikes | Kind::Oil) {
                     self.drag = Some(at);
                 }
             }
             Tool::Zone | Tool::Wall => {
                 let near_first = self.points.first().is_some_and(|&q| self.cam.to_screen(q).distance(self.mouse) < 10.0);
                 if near_first && self.points.len() >= 3 {
-                    self.finish_shape(true);
+                    self.finish_shape();
                 } else {
                     self.points.push(at);
+                    // A standalone wall is just its two ends.
+                    if self.tool == Tool::Wall && self.points.len() == 2 {
+                        self.finish_shape();
+                    }
                 }
             }
             Tool::Gate => {
@@ -467,7 +469,7 @@ impl App {
             let units = &self.game.units;
             // No press point: it turns at once.
             self.aiming = (0..units.len())
-                .filter(|&i| units[i].kind == Kind::Sniper && !units[i].dead)
+                .filter(|&i| units[i].kind.cone().is_some() && !units[i].dead)
                 .min_by(|&a, &b| units[a].pos.dist(at).total_cmp(&units[b].pos.dist(at)))
                 .map(|i| (i, vec2(f32::MAX, f32::MAX)));
         }
@@ -504,6 +506,14 @@ impl App {
             (K::Key5, Tool::Place(Kind::Turret)),
             (K::Key6, Tool::Place(Kind::Mine)),
             (K::Key7, Tool::Place(Kind::C4)),
+            (K::T, Tool::Place(Kind::Railgun)),
+            (K::Y, Tool::Place(Kind::Howitzer)),
+            (K::U, Tool::Place(Kind::Mlrs)),
+            (K::I, Tool::Place(Kind::FireMortar)),
+            (K::O, Tool::Place(Kind::GasMortar)),
+            (K::H, Tool::Place(Kind::ChemMine)),
+            (K::J, Tool::Place(Kind::Napalm)),
+            (K::L, Tool::Place(Kind::Oil)),
             (K::B, Tool::Zone),
             (K::Z, Tool::Wall),
             (K::G, Tool::Gate),
@@ -553,7 +563,7 @@ impl App {
             if self.game.phase == Phase::Won {
                 self.act(Action::NextStage);
             } else if !self.points.is_empty() {
-                self.finish_shape(false);
+                self.finish_shape();
             }
         }
 
@@ -563,13 +573,13 @@ impl App {
             } else if !ui::covers(self, self.mouse) {
                 self.press();
             }
-        } else if let (true, Tool::Place(Kind::Spikes), Some(a)) = (is_mouse_button_down(MouseButton::Left), self.tool, self.drag) {
+        } else if let (true, Tool::Place(k @ (Kind::Spikes | Kind::Oil)), Some(a)) = (is_mouse_button_down(MouseButton::Left), self.tool, self.drag) {
             // Paint along the drag; occupied or blocked cells are skipped silently.
             let b = self.cam.to_world(self.mouse);
             let n = (a.dist(b) / 1.5).ceil() as usize;
             for i in 1..=n {
                 let t = i as f32 / n as f32;
-                if let Err(e @ "Not enough cash") = self.game.place(Kind::Spikes, p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) {
+                if let Err(e @ "Not enough cash") = self.game.place(k, p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) {
                     self.say(Err(e));
                 }
             }

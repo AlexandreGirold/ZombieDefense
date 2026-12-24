@@ -1,7 +1,7 @@
 //! World drawing. The city is rasterised once on the CPU; everything that moves is cheap quads and lines.
 
 use crate::map::{fill_line, fill_poly, p, Map, Terrain, CELL, P};
-use crate::sim::{garrison_range, Fx, Game, Kind, Mutant, Order, Phase, Unit, PIT_RADIUS, PIT_TIME};
+use crate::sim::{Effect as Cloud, Fx, Game, Kind, Mutant, Order, Phase, Unit, PIT_RADIUS, PIT_TIME};
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
@@ -384,24 +384,10 @@ const HELD: [u8; 3] = [24, 104, 108];
 const RANGE: (u8, u8, u8) = (130, 195, 255);
 /// Cell size in metres of the range mask.
 const RANGE_CELL: f32 = 4.0;
-/// Half the sniper's field of fire.
-const CONE: f32 = 15.0 * std::f32::consts::PI / 180.0;
-
-/// (nearest, farthest) reach of a gun; None for traps.
-fn reach(g: &Game, u: &Unit) -> Option<(f32, f32)> {
-    let (area, height) = u.building.map_or((0.0, 0.0), |b| (g.map.buildings[b].area, g.map.buildings[b].height));
-    match u.kind {
-        Kind::Garrison => Some((0.0, garrison_range(area))),
-        Kind::Turret => Some((0.0, 75.0)),
-        Kind::Mortar => Some((160.0, 600.0 + 2.0 * height)),
-        Kind::Sniper => Some((50.0, (400.0 + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][u.level])),
-        _ => None,
-    }
-}
 
 /// Paint the union of every gun's reach into one mask, so overlaps never stack. Redone only when a gun changes.
 fn ranges(g: &Game, live: &mut Live) {
-    let guns: Vec<(f32, f32, &Unit)> = g.units.iter().filter(|u| !u.dead).filter_map(|u| reach(g, u).map(|(lo, hi)| (lo, hi, u))).collect();
+    let guns: Vec<(f32, f32, &Unit)> = g.units.iter().filter(|u| !u.dead).filter_map(|u| g.reach(u).map(|(lo, hi)| (lo, hi, u))).collect();
     let key: Vec<[f32; 4]> = guns.iter().map(|&(_, hi, u)| [u.pos.x, u.pos.y, hi, u.aim]).collect();
     if key == live.range_key {
         return;
@@ -409,6 +395,7 @@ fn ranges(g: &Game, live: &mut Live) {
     live.range_key = key;
     let (w, h) = (live.range.width() as usize, live.range.height() as usize);
     let mut bytes = vec![0u8; w * h * 4];
+    let mut over = vec![0u8; w * h];
     for (lo, hi, u) in guns {
         let cells = |v: f32, len: usize| ((v.max(0.0) / RANGE_CELL) as usize).min(len);
         for y in cells(u.pos.y - hi, h)..cells(u.pos.y + hi + RANGE_CELL, h) {
@@ -416,8 +403,10 @@ fn ranges(g: &Game, live: &mut Live) {
                 let (dx, dy) = ((x as f32 + 0.5) * RANGE_CELL - u.pos.x, (y as f32 + 0.5) * RANGE_CELL - u.pos.y);
                 let d = (dx * dx + dy * dy).sqrt();
                 let turned = (dy.atan2(dx) - u.aim + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-                if d >= lo && d <= hi && (u.kind != Kind::Sniper || turned.abs() <= CONE) {
-                    bytes[(y * w + x) * 4..][..4].copy_from_slice(&[RANGE.0, RANGE.1, RANGE.2, 40]);
+                if d >= lo && d <= hi && u.kind.cone().map_or(true, |c| turned.abs() <= c) {
+                    // A touch stronger per overlapping gun, up to a low cap.
+                    over[y * w + x] = (over[y * w + x] + 1).min(4);
+                    bytes[(y * w + x) * 4..][..4].copy_from_slice(&[RANGE.0, RANGE.1, RANGE.2, 26 + 9 * over[y * w + x]]);
                 }
             }
         }
@@ -557,6 +546,14 @@ pub fn unit_icon(cam: &Cam, kind: Kind, at: P, alpha: f32) {
         }
         Kind::Mine => (c(230, 50, 50), "!"),
         Kind::C4 => (c(255, 90, 170), "C"),
+        Kind::Railgun => (c(80, 230, 230), "R"),
+        Kind::Howitzer => (c(200, 110, 40), "H"),
+        Kind::Mlrs => (c(150, 190, 60), "L"),
+        Kind::FireMortar => (c(255, 80, 20), "F"),
+        Kind::GasMortar => (c(150, 230, 90), "g"),
+        Kind::ChemMine => (c(120, 200, 60), "!"),
+        Kind::Napalm => (c(255, 120, 0), "N"),
+        Kind::Oil => (c(90, 70, 50), "o"),
     };
     draw_rectangle(s.x - d * 0.5 - 1.5, s.y - d * 0.5 - 1.5, d + 3.0, d + 3.0, Color::new(0.0, 0.0, 0.0, alpha));
     draw_rectangle(s.x - d * 0.5, s.y - d * 0.5, d, d, fill);
@@ -759,32 +756,29 @@ pub fn supplied(g: &Game, u: &Unit) -> bool {
 /// Range indicator of a unit (or of the ghost about to be placed).
 pub fn range(cam: &Cam, g: &Game, u: &Unit) {
     let col = Color::new(0.8, 0.9, 1.0, 0.85);
-    let area = u.building.map_or(0.0, |b| g.map.buildings[b].area);
-    let height = u.building.map_or(0.0, |b| g.map.buildings[b].height);
+    let (min, max) = g.reach(u).unwrap_or((0.0, 0.0));
     match u.kind {
-        Kind::Garrison => tinted_range(cam, u.pos, garrison_range(area)),
-        Kind::Turret => tinted_range(cam, u.pos, 75.0),
-        Kind::Mortar => {
-            circle(cam, u.pos, 160.0, 1.0, Color::new(1.0, 0.5, 0.3, 0.7));
-            circle(cam, u.pos, 600.0 + 2.0 * height, 1.5, col);
-        }
-        Kind::Sniper => {
-            let r = (400.0 + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][u.level];
-            let half = 15f32.to_radians();
+        Kind::Garrison | Kind::Turret => tinted_range(cam, u.pos, max),
+        Kind::Sniper | Kind::Railgun => {
+            let half = u.kind.cone().unwrap_or(0.0);
             let at = |a: f32, d: f32| p(u.pos.x + a.cos() * d, u.pos.y + a.sin() * d);
             for side in [-half, half] {
-                line(cam, at(u.aim + side, 50.0), at(u.aim + side, r), 1.5, col);
+                line(cam, at(u.aim + side, min), at(u.aim + side, max), 1.5, col);
             }
-            for d in [50.0, r] {
+            for d in [min, max] {
                 for i in 0..10 {
                     let a = |i: i32| u.aim - half + 2.0 * half * i as f32 / 10.0;
                     line(cam, at(a(i), d), at(a(i + 1), d), 1.5, col);
                 }
             }
         }
-        Kind::Mine => circle(cam, u.pos, 3.0, 1.0, col),
-        Kind::C4 => circle(cam, u.pos, 80.0, 1.5, Color::new(1.0, 0.4, 0.6, 0.8)),
-        Kind::Spikes => {}
+        Kind::Mortar | Kind::Howitzer | Kind::Mlrs | Kind::FireMortar | Kind::GasMortar => {
+            circle(cam, u.pos, min, 1.0, Color::new(1.0, 0.5, 0.3, 0.7));
+            circle(cam, u.pos, max, 1.5, col);
+        }
+        Kind::Mine | Kind::ChemMine => circle(cam, u.pos, max.max(3.0), 1.0, col),
+        Kind::C4 | Kind::Napalm => circle(cam, u.pos, g.tune.weapons[u.kind as usize].radius, 1.5, Color::new(1.0, 0.4, 0.6, 0.8)),
+        Kind::Spikes | Kind::Oil => {}
     }
 }
 
@@ -901,9 +895,9 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     stretched(&range_tex, vec2(range_tex.width(), range_tex.height()) * RANGE_CELL * cam.zoom);
     let thin = Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 90);
     for u in g.units.iter().filter(|u| !u.dead) {
-        let Some((lo, hi)) = reach(g, u) else { continue };
-        if u.kind == Kind::Sniper {
-            for side in [-CONE, CONE] {
+        let Some((lo, hi)) = g.reach(u) else { continue };
+        if let Some(half) = u.kind.cone() {
+            for side in [-half, half] {
                 let at = |d: f32| p(u.pos.x + (u.aim + side).cos() * d, u.pos.y + (u.aim + side).sin() * d);
                 line(cam, at(lo), at(hi), 1.0, thin);
             }
@@ -945,9 +939,12 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     gl_use_default_material();
 
     for z in &g.zones {
-        let core = if z.breached { Color::new(1.0, 0.42, 0.45, 0.75) } else { Color::new(0.3, 0.68, 1.0, 1.0) };
+        let core = if z.breached { Color::new(1.0, 0.42, 0.45, 0.75) } else { Color::new(0.85, 1.0, 1.0, 1.0) };
         for (a, b) in Game::edges(&z.poly, z.closed) {
-            line(cam, a, b, (1.2 * cam.zoom).max(3.0), core);
+            let wide = (1.6 * cam.zoom).max(5.0);
+            line(cam, a, b, wide, core);
+            // A dark seam down the middle makes it a double line.
+            line(cam, a, b, (wide * 0.3).max(1.5), if z.breached { Color::new(0.45, 0.05, 0.15, 0.9) } else { Color::new(0.1, 0.4, 0.85, 0.95) });
         }
     }
     // Damaged cells shade from yellow to red; one health bar per damaged stretch, showing its weakest cell.
@@ -1084,16 +1081,30 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         let m = measure_text(&label, None, 32, 1.0);
         draw_text(&label, s.x - m.width * 0.5, s.y + 10.0, 32.0, WHITE);
     }
+    // Lingering fire, gas and cure clouds.
+    for h in &g.hazards {
+        let col = match h.effect {
+            Cloud::Fire(..) => Color::new(1.0, 0.45, 0.05, 0.3),
+            Cloud::Gas(_) => Color::new(0.55, 0.9, 0.3, 0.2),
+            Cloud::Damage => continue,
+        };
+        disc(cam, h.at, h.radius, col);
+    }
     for b in &g.blasts {
-        danger(cam, b.at, b.radius);
-        // Mortar shell in flight. The blast does not say who fired, so it leaves the nearest mortar.
-        if b.delay > 0.0 && !b.heavy {
-            let mortar = g.units.iter().filter(|u| u.kind == Kind::Mortar && !u.dead).min_by(|x, y| x.pos.dist(b.at).total_cmp(&y.pos.dist(b.at)));
-            if let Some(u) = mortar {
-                let t = (1.0 - b.delay / 1.5).clamp(0.0, 1.0);
-                dot(cam, p(u.pos.x + (b.at.x - u.pos.x) * t, u.pos.y + (b.at.y - u.pos.y) * t), 2.5, 5.0, WHITE);
-            }
-        }
+        let Some(from) = g.shell_origin(b).filter(|_| b.delay > 0.0) else {
+            danger(cam, b.at, b.radius);
+            continue;
+        };
+        // A shell in flight: a faint landing mark, and the round on a low arc.
+        circle(cam, b.at, b.radius, 1.0, Color::new(1.0, 0.35, 0.3, 0.45));
+        disc(cam, b.at, b.radius, Color::new(1.0, 0.2, 0.15, 0.07));
+        let dist = from.dist(b.at);
+        let flight = (dist / g.tune.mortar_shell_speed).max(0.01);
+        let at = |t: f32| cam.to_screen(p(from.x + (b.at.x - from.x) * t, from.y + (b.at.y - from.y) * t)) - vec2(0.0, 4.0 * t * (1.0 - t) * (dist * 0.15).min(45.0) * cam.zoom);
+        let t = (1.0 - b.delay / flight).clamp(0.0, 1.0);
+        let (head, tail) = (at(t), at((t - 0.05).max(0.0)));
+        draw_line(tail.x, tail.y, head.x, head.y, 2.0, Color::new(1.0, 0.8, 0.5, 0.7));
+        draw_circle(head.x, head.y, (1.2 * cam.zoom).clamp(2.5, 7.0), WHITE);
     }
     // Outbreak places are secret until the battle starts, unless the control panel says otherwise.
     if (g.phase == Phase::Planning && g.tune.show_outbreaks == 1) || (g.phase == Phase::Battle && g.time < 6.0) {
