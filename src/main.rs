@@ -170,6 +170,8 @@ pub struct App {
     pub progress: progress::Progress,
     /// What the last win opened, for the end screen.
     pub news: Vec<&'static str>,
+    /// The loadout the player last chose, kept from game to game. None: never changed.
+    pub slots: Option<sim::Slots>,
     /// Mode and mutators the next city is started with.
     pub rules: Rules,
     /// The city screen is open.
@@ -359,6 +361,7 @@ impl App {
             keys_page: None,
             progress: progress::Progress::load(),
             news: Vec::new(),
+            slots: keys::store::read(SLOTS_FILE).ok().flatten().map(|s| sim::slots_from_text(&s)),
             rules: Rules::default(),
             cities: None,
             pressed: Vec::new(),
@@ -766,6 +769,14 @@ impl App {
         (0..3).flat_map(sim::Item::all).filter(|&i| self.open(i)).collect()
     }
 
+    /// Put the saved choices into a game with no card bought yet, minus what is not earned.
+    fn apply_slots(&mut self) {
+        if let Some(slots) = self.slots.filter(|_| self.versus.is_none() && self.game.loadout.iter().all(|&n| n == 0)) {
+            self.game.equipped = slots;
+        }
+        self.drop_locked();
+    }
+
     /// Empty the slots holding something not earned, after a reset or switching "everything" off.
     fn drop_locked(&mut self) {
         for row in 0..3 {
@@ -834,7 +845,7 @@ impl App {
         (self.picker, self.grab) = (None, None);
         self.vehicle = None;
         self.cities = None;
-        self.drop_locked();
+        self.apply_slots();
         self.sync();
         if new_stage {
             self.bridge_lines = view::bridge_lines(&self.game);
@@ -1326,6 +1337,9 @@ fn paints(k: Kind) -> bool {
     k.cone().is_none()
 }
 
+/// Saved like the key bindings.
+const SLOTS_FILE: &str = "loadout";
+
 /// Built-in maps by `--map` name; [M] cycles through them.
 const MAPS: [(&str, &str, &str); 4] = [("paris", PARIS, PARIS_ELEV), ("helsinki", HELSINKI, HELSINKI_ELEV), ("kotka", KOTKA, KOTKA_ELEV), ("paris-north", NORTH, NORTH_ELEV)];
 
@@ -1383,7 +1397,10 @@ fn main() {
         if shots.is_some() || models.is_some() || growth.is_some() {
             app.progress.locked = true;
             app.progress.unlock_all = true;
-        } else if !chose_map {
+            app.slots = None;
+        } else if chose_map {
+            app.apply_slots();
+        } else {
             app.open_cities();
         }
         #[cfg(not(target_arch = "wasm32"))]

@@ -57,6 +57,24 @@ pub fn default_slots() -> Slots {
     slots
 }
 
+/// The chosen slots as saved text: one line a row, names split by commas.
+pub fn slots_to_text(slots: &Slots) -> String {
+    slots.iter().map(|row| row.map(|i| i.map_or("", Item::name)).join(",") + "\n").collect()
+}
+
+/// A missing row stays as a new player has it; a name no longer known leaves its slot empty.
+pub fn slots_from_text(s: &str) -> Slots {
+    let mut slots = default_slots();
+    for (row, line) in s.lines().take(3).enumerate() {
+        let all = Item::all(row);
+        slots[row] = [None; 7];
+        for (i, name) in line.split(',').take(ROWS[row]).enumerate() {
+            slots[row][i] = all.iter().copied().find(|a| a.name() == name).filter(|&a| !slots[row].contains(&Some(a)));
+        }
+    }
+    slots
+}
+
 impl Item {
     /// Everything that can go in a row.
     pub fn all(row: usize) -> Vec<Item> {
@@ -737,6 +755,19 @@ mod tests {
         g.start();
         g.collapse(0);
         assert_eq!(g.hazards.len(), 1);
+    }
+
+    #[test]
+    fn chosen_slots_survive_saving() {
+        let mut slots = default_slots();
+        slots[0].swap(0, 6);
+        slots[0][1] = None;
+        slots[1][2] = Some(Item::Card(Card::Vehicle(VKind::Tank)));
+        slots[2][1] = Some(Item::Perk(Perk::GasBlasts));
+        assert_eq!(slots_from_text(&slots_to_text(&slots)), slots);
+        assert_eq!(slots_from_text(""), default_slots());
+        let odd = slots_from_text("Mortar,Mortar,Gone\n");
+        assert_eq!((odd[0][0].is_some(), odd[0][1], odd[0][2]), (true, None, None));
     }
 
     #[test]

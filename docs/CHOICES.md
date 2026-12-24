@@ -55,3 +55,4 @@
 - A special building counts as enclosed when less than 5% of its outline is outside the zone (ability and live highlight).
 - All hordes appear when the battle starts. Bitten people still rise after 1.5 s.
 - Stage cash is $800 + $3,000 x people / (people + 15,000): $2,753 at 28,000 people (was $4,907). The three numbers are in the P panel; mutator multipliers apply on top.
+- The loadout slots (units, cards, perks) are remembered between stages, games and restarts (saved as "loadout"). Card uses are bought again with each stage's own skill points. Two-player rounds neither read nor write it.

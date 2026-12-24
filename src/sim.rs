@@ -4511,7 +4511,7 @@ mod height_tests {
 
 #[path = "loadout.rs"]
 mod loadout;
-pub use loadout::{starting_sp, PARA_ARRIVAL, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
+pub use loadout::{slots_from_text, slots_to_text, starting_sp, PARA_ARRIVAL, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
 #[cfg(test)]
 pub use loadout::default_slots;
 
