@@ -1231,12 +1231,8 @@ impl Game {
         self.planning()?;
         let (base, cost, pos, building) = self.quote_unit(kind, at)?;
         self.pay(cost)?;
-        // Cone weapons start out facing the closest outbreak.
-        let aim = self
-            .outbreaks
-            .iter()
-            .min_by(|a, b| a.dist(pos).total_cmp(&b.dist(pos)))
-            .map_or(0.0, |o| (o.y - pos.y).atan2(o.x - pos.x));
+        // Cone weapons start out facing away from the middle of the map.
+        let aim = (pos.y - self.map.h * 0.5).atan2(pos.x - self.map.w * 0.5);
         if kind == Kind::Spikes {
             let c = self.cell(pos);
             self.spikes[c] = true;
@@ -1345,6 +1341,26 @@ impl Game {
     }
 
     // ---------------------------------------------------------------- battle
+
+    /// New secret outbreak places, each on a street where people are, well apart from each other.
+    pub fn randomize_outbreaks(&mut self, seed: u64) {
+        if self.civs.is_empty() {
+            return;
+        }
+        let mut rng = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut picks: Vec<P> = Vec::new();
+        for i in 0..300 {
+            let q = self.civs[(rng.f() * self.civs.len() as f32) as usize % self.civs.len()].pos;
+            // The wanted spacing shrinks if the area is too small for it.
+            if picks.iter().all(|o| o.dist(q) > 200.0 - i as f32) {
+                picks.push(q);
+                if picks.len() == 3 {
+                    break;
+                }
+            }
+        }
+        self.outbreaks = picks;
+    }
 
     pub fn start(&mut self) {
         if self.phase != Phase::Planning || self.cash < 0 {
@@ -2477,6 +2493,17 @@ mod tests {
         steps(&mut g, 5.0);
         assert!(g.zombies.is_empty());
         assert_eq!(g.phase, Phase::Won);
+    }
+
+    #[test]
+    fn outbreaks_change_with_the_seed() {
+        let mut g = Game::new(test_map(), 500, 1);
+        let mut at = |seed| {
+            g.randomize_outbreaks(seed);
+            assert!(!g.outbreaks.is_empty() && g.outbreaks.iter().all(|&o| g.open_terrain(g.cell(o))));
+            g.outbreaks.iter().map(|o| (o.x as i32, o.y as i32)).collect::<Vec<_>>()
+        };
+        assert_ne!(at(2), at(3));
     }
 
     #[test]

@@ -42,6 +42,7 @@ const KNOBS: &[Knob] = &[
     ("Zombie HP per minute", 0.5, 0.0, 30.0, |t| Value::Real(&mut t.zombie_hp_per_minute)),
     ("Zombie HP maximum", 5.0, 1.0, 200.0, |t| Value::Real(&mut t.zombie_hp_max)),
     ("Bite damage to walls /s", 2.0, 0.0, 200.0, |t| Value::Real(&mut t.bite_wall_dps)),
+    ("Show outbreak places (0/1)", 1.0, 0.0, 1.0, |t| Value::Whole(&mut t.show_outbreaks)),
     ("Zombies per outbreak", 5.0, 1.0, 500.0, |t| Value::Whole(&mut t.outbreak_size)),
     ("Civilian walk speed", 1.0, 0.0, 30.0, |t| Value::Real(&mut t.civ_calm_speed)),
     ("Civilian panic speed", 1.0, 0.0, 40.0, |t| Value::Real(&mut t.civ_panic_speed)),
@@ -230,9 +231,9 @@ fn price(r: Result<i32, &'static str>) -> (String, Color) {
     }
 }
 
-/// Facing a new cone weapon would get: towards the closest outbreak.
+/// Facing a new cone weapon would get: away from the middle of the map (as in the rules).
 fn aim_at(g: &Game, from: P) -> f32 {
-    g.outbreaks.iter().min_by(|a, b| a.dist(from).total_cmp(&b.dist(from))).map_or(0.0, |o| (o.y - from.y).atan2(o.x - from.x))
+    (from.y - g.map.h * 0.5).atan2(from.x - g.map.w * 0.5)
 }
 
 /// The safe zone being drawn, with the cursor as its next corner.

@@ -110,9 +110,14 @@ pub fn start_cam(g: &Game, screen: (f32, f32)) -> Cam {
     Cam::cover(g.map.w, g.map.h, screen, main_crowd(g), stage_width.map_or(0.0, |w| screen.0 / w))
 }
 
+fn fresh_seed() -> u64 {
+    (macroquad::miniquad::date::now() * 1000.0) as u64
+}
+
 impl App {
     fn new(map: Map, custom_map: bool) -> App {
-        let game = Game::new(map.clone(), CIVILIANS, SEED);
+        let mut game = Game::new(map.clone(), CIVILIANS, SEED);
+        game.randomize_outbreaks(fresh_seed());
         App {
             cam: start_cam(&game, (screen_width(), screen_height())),
             city: view::raster(&game),
@@ -239,6 +244,7 @@ impl App {
         // The control panel's values survive retry, new plan and the next stage.
         g.tune = self.game.tune.clone();
         g.apply_tuning();
+        g.randomize_outbreaks(fresh_seed());
         let new_stage = g.stage != self.game.stage;
         g.dirty = true;
         g.fx.clear();

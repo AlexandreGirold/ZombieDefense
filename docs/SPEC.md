@@ -4,6 +4,8 @@
 >
 > **Owner decision (2026-12-24):** when 100 or fewer zombies are left and nobody has been infected for 60 seconds (both tuning values), the stragglers die out over a few seconds, stuck or not. This adds to the stalled-horde countdown.
 >
+> **Owner decision (2026-12-24):** outbreak places are random on every try and hidden during planning (a panel switch can show them); rings appear once the battle starts. This replaces the visible, layout-tied outbreak rings below.
+>
 > **Owner decision (2026-12-24):** no co-op for now. Do not build or prepare for the 4-player co-op in Part 10.
 
 make it run on linux (mint) for now 
