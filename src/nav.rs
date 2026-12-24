@@ -194,7 +194,8 @@ impl Game {
         let walk = |first: usize, part: &mut [Zombie]| {
             for (z, &speed) in part.iter_mut().zip(&speeds[first..]) {
                 if !speed.is_nan() {
-                    self.lurch(z, z.roll.to_bits() as u64, &self.prey, speed);
+                    let ordered = self.horde.as_ref().and_then(|h| h.rallies.get((z.rally as usize).wrapping_sub(1))?.as_ref());
+                    self.lurch(z, z.roll.to_bits() as u64, ordered.map_or(&self.prey, |r| &r.field), speed);
                 }
             }
         };

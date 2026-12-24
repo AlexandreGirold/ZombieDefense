@@ -12,7 +12,7 @@ pub enum Terrain {
     Rubble,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct P {
     pub x: f32,
     pub y: f32,

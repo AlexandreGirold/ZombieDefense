@@ -355,7 +355,12 @@ pub fn buttons(app: &App) -> Vec<Button> {
     let mut out = Vec::new();
     let tool = |t: Tool| (Action::Pick(t), app.tool == t);
     let k = |a: Act, what: &str| format!("[{}] {what}", app.keys.label(a));
-    out.push(button(8.0, 134.0, 118.0, 22.0, "Keys...", "", Action::Keys, false));
+    if app.versus.is_none() {
+        out.push(button(8.0, 134.0, 118.0, 22.0, "Keys...", "", Action::Keys, false));
+        if g.phase == Phase::Planning {
+            out.push(button(130.0, 134.0, 170.0, 22.0, "TWO PLAYERS", "", Action::Versus(crate::versus::VAct::Open), true));
+        }
+    }
     // The view selector, on the left under the loadout hint.
     if matches!(g.phase, Phase::Planning | Phase::Battle) {
         for (i, label) in ["Normal".into(), k(Act::View, "Buildings"), "Ground".into()].into_iter().enumerate() {
@@ -441,6 +446,9 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(q.x + 10.0, y, q.w - 20.0, 23.0, label, "", Action::Pursue(i), s.pursue));
         }
     }
+    if app.versus.is_some() {
+        out.retain(|b| !matches!(b.action, Action::Pause | Action::Speed(_) | Action::Retry | Action::NewPlan | Action::NextStage | Action::SwitchMap | Action::Panel));
+    }
     out
 }
 
@@ -460,7 +468,7 @@ pub fn covers(app: &App, s: Vec2) -> bool {
         || stats_box(w).contains(s)
         || app.game.phase == Phase::Planning && s.y > h - BOTTOM
         || matches!(app.selected, Some(Sel::Special(i)) if info_rect(app, i).contains(s))
-        || buttons(app).iter().any(|b| b.rect.contains(s))
+        || buttons(app).iter().chain(&crate::versus::buttons(app)).any(|b| b.rect.contains(s))
 }
 
 pub(crate) fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
@@ -861,6 +869,12 @@ pub fn draw(app: &App) {
         }
     }
 
+    message(app);
+}
+
+/// The red notice above the bottom panel.
+pub(crate) fn message(app: &App) {
+    let (w, h) = (screen_width(), screen_height());
     if let Some((m, when)) = app.message {
         if get_time() - when < 2.5 {
             let y = h - BOTTOM - 46.0;
@@ -871,7 +885,7 @@ pub fn draw(app: &App) {
     }
 }
 
-fn draw_button(app: &App, b: &Button) {
+pub(crate) fn draw_button(app: &App, b: &Button) {
     let g = &app.game;
     let r = b.rect;
     let ready = b.action == Action::Ready;

@@ -1,5 +1,6 @@
 //! The loadout screen [Tab]: three rows of slots, a list to fill them from, and the hint that points at it.
 
+use crate::versus::Cmd;
 use crate::sim::{Card, Deploy, Item, Kind, VKind, MAX_LEVEL, ROWS};
 use crate::ui::{panel, text, DIM, INK};
 use crate::keys::Act;
@@ -54,7 +55,10 @@ pub fn input(app: &mut App) {
             let hit = choices(app, row).into_iter().find(|c| c.1.contains(at));
             app.picker = None;
             if let Some((item, _)) = hit.filter(|_| left) {
-                let r = app.game.choose(row, i, item);
+                let r = match Item::all(row).iter().position(|&x| x == item) {
+                    Some(n) => app.run(Cmd::Choose(row, i, n)),
+                    None => Ok(()),
+                };
                 app.say(r);
             }
         }
@@ -69,7 +73,7 @@ pub fn input(app: &mut App) {
     }
     if right {
         if let Some((row, i)) = under(at) {
-            let r = app.game.unequip(row, i);
+            let r = app.run(Cmd::Unequip(row, i));
             app.say(r);
         }
     }
@@ -78,13 +82,13 @@ pub fn input(app: &mut App) {
             // Dropped on another slot of the same row: swap.
             (Some(a), Some(b)) if a != b => {
                 if a.0 == b.0 {
-                    app.game.swap_slots(a.0, a.1, b.1);
+                    let _ = app.run(Cmd::Swap(a.0, a.1, b.1));
                 }
             }
             (Some(_), Some((row, i))) => match app.game.equipped[row][i] {
                 // A card already there goes up one level; anything else opens the list.
                 Some(Item::Card(c)) => {
-                    let r = app.game.buy(c);
+                    let r = app.run(Cmd::Buy(c.index()));
                     app.say(r);
                 }
                 _ => app.picker = Some((row, i)),

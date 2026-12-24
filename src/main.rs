@@ -11,13 +11,15 @@ mod tuning;
 mod tuning_vehicles;
 mod ui;
 mod vehicle_view;
+mod versus;
 mod view;
 
 use keys::{Act, Keys};
 use macroquad::prelude::*;
 use map::{p, Ability, Map, P};
-use sim::{Card, Deploy, Item, Game, Kind, Order, Phase, DT, GATE_COST};
+use sim::{Card, Deploy, Item, Game, Kind, Phase, DT, GATE_COST};
 use view::{Cam, Effect, Trail};
+use versus::{Cmd, VAct, Versus};
 
 const PARIS: &str = include_str!("../maps/paris.map");
 const HELSINKI: &str = include_str!("../maps/helsinki.map");
@@ -82,6 +84,7 @@ pub enum Action {
     Rebind(Act),
     /// Key menu: take the AZERTY (true) or QWERTY preset.
     Preset(bool),
+    Versus(VAct),
 }
 
 /// The key menu, a page of the control panel.
@@ -161,6 +164,10 @@ pub struct App {
     /// Real seconds the last sim step took, and all the steps of the last frame.
     step_cost: f64,
     sim_time: f64,
+    /// The two-player match, if one is on.
+    pub versus: Option<Versus>,
+    /// Where chance put this round's hordes.
+    round_seed: u64,
 }
 
 pub const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
@@ -210,6 +217,12 @@ fn run_steps(due: u32, cost: &mut f64, now: impl Fn() -> f64, mut step: impl FnM
     0
 }
 
+fn mark(trail: &mut Trail, game: &Game) {
+    trail.civs = game.civs.iter().map(|c| c.pos).collect();
+    trail.zombies = game.zombies.iter().map(|z| z.pos).collect();
+    trail.officers = game.officers.iter().map(|o| o.pos).collect();
+}
+
 fn down_count(g: &Game) -> usize {
     g.bridges.iter().filter(|b| b.down).count()
 }
@@ -240,6 +253,18 @@ pub fn start_cam(g: &Game, screen: (f32, f32)) -> Cam {
 
 fn fresh_seed() -> u64 {
     (macroquad::miniquad::date::now() * 1000.0) as u64
+}
+
+/// The `--map` name of a built-in map.
+fn map_key(name: &str) -> &'static str {
+    MAPS.iter().find(|m| Map::parse(m.1).is_ok_and(|x| x.name == name)).map_or("paris", |m| m.0)
+}
+
+/// An unplanned city whose horde places follow from `seed`.
+fn fresh_game(map: Map, stage: usize, seed: u64) -> Game {
+    let mut game = Game::new_stage(map, CIVILIANS, SEED, stage);
+    game.randomize_outbreaks(seed);
+    game
 }
 
 impl App {
@@ -288,6 +313,8 @@ impl App {
             auto: AutoQuality::default(),
             step_cost: 0.0,
             sim_time: 0.0,
+            versus: None,
+            round_seed: 0,
         }
     }
 
@@ -346,7 +373,13 @@ impl App {
     }
 
     pub fn act(&mut self, a: Action) {
+        // A two-player round cannot be paused, replayed or retuned by one side.
+        if self.versus.is_some() && matches!(a, Action::Pause | Action::Speed(_) | Action::Retry | Action::NewPlan | Action::NextStage | Action::SwitchMap | Action::Panel | Action::Keys | Action::Turn(..) | Action::ResetTuning) {
+            return;
+        }
         match a {
+            Action::Versus(v) => self.versus_act(v),
+            Action::Ready if self.versus.is_some() => self.versus_act(VAct::Ready),
             Action::Pick(t) => self.pick(t),
             Action::Loadout => {
                 if self.game.phase == Phase::Planning {
@@ -374,7 +407,7 @@ impl App {
                 }
             }
             Action::RefundAll => {
-                self.game.refund_all();
+                let _ = self.run(Cmd::RefundAll);
                 self.selected = None;
                 self.points.clear();
             }
@@ -383,7 +416,7 @@ impl App {
             Action::Pause => self.paused = !self.paused,
             Action::Speed(s) => self.speed = s,
             Action::Detonate => {
-                let r = self.game.detonate_c4();
+                let r = self.run(Cmd::Detonate);
                 self.say(r);
             }
             Action::Retry => {
@@ -436,14 +469,12 @@ impl App {
             }
             Action::Ability(a) => {
                 if let Some(Sel::Special(i)) = self.selected {
-                    let r = self.game.set_ability(i, a);
+                    let r = self.run(Cmd::Ability(i, a));
                     self.say(r);
                 }
             }
             Action::Pursue(i) => {
-                if let Some(s) = self.game.specials.get_mut(i) {
-                    s.pursue = !s.pursue;
-                }
+                let _ = self.run(Cmd::Pursue(i));
             }
             Action::SwitchMap => {
                 if self.game.phase == Phase::Planning {
@@ -525,15 +556,15 @@ impl App {
     pub fn update(&mut self, dt: f32) -> u32 {
         let mut steps = 0;
         self.sim_time = 0.0;
-        if self.game.phase == Phase::Battle && !self.paused {
+        if self.versus.is_some() {
+            steps = self.versus_steps(dt);
+        } else if self.game.phase == Phase::Battle && !self.paused {
             let due = take_steps(&mut self.accum, dt.min(0.1) * self.speed);
             let start = macroquad::miniquad::date::now();
             let (game, trail) = (&mut self.game, &mut self.trail);
             steps = run_steps(due, &mut self.step_cost, macroquad::miniquad::date::now, |last| {
                 if last {
-                    trail.civs = game.civs.iter().map(|c| c.pos).collect();
-                    trail.zombies = game.zombies.iter().map(|z| z.pos).collect();
-                    trail.officers = game.officers.iter().map(|o| o.pos).collect();
+                    mark(trail, game);
                 }
                 game.step();
             });
@@ -558,10 +589,15 @@ impl App {
         steps
     }
 
+    /// Remember where everyone is, to draw them between steps.
+    fn trail_mark(&mut self) {
+        mark(&mut self.trail, &self.game);
+    }
+
     /// The corner list closes when clicking the first one again.
     fn finish_shape(&mut self) {
         let closed = self.tool == Tool::Zone;
-        let r = self.game.add_wall(self.points.clone(), closed);
+        let r = self.run(Cmd::Wall(closed, self.points.clone()));
         if r.is_ok() {
             self.points.clear(); // kept on failure so the player can fix it
         } else if !closed {
@@ -587,16 +623,18 @@ impl App {
                 }
                 match (hit, self.vehicle) {
                     (Some(i), _) => self.vehicle = Some(i),
-                    (None, Some(i)) if self.selected.is_none() => self.game.order_vehicle(i, at),
+                    (None, Some(i)) if self.selected.is_none() => {
+                        let _ = self.run(Cmd::Vehicle(i, at));
+                    }
                     _ => self.vehicle = None,
                 }
             }
             Tool::Ship => {
-                let r = self.game.place_ship(at);
+                let r = self.run(Cmd::Ship(at));
                 self.say(r);
             }
             Tool::Place(k) => {
-                let r = self.game.place(k, at);
+                let r = self.run(Cmd::Place(k, at));
                 if k.cone().is_some() && r.is_ok() {
                     self.aiming = Some((self.game.units.len() - 1, self.mouse));
                 }
@@ -619,18 +657,18 @@ impl App {
                 }
             }
             Tool::Gate => {
-                let r = self.game.add_gate(at);
+                let r = self.run(Cmd::Gate(at));
                 self.say(r);
             }
             Tool::Upgrade => {
                 self.drag = Some(at);
                 self.painted = self.game.unit_near(at).into_iter().collect();
-                let r = self.game.upgrade(at);
+                let r = self.run(Cmd::Upgrade(at));
                 self.say(r);
             }
             Tool::Refund => {
                 self.drag = Some(at);
-                let r = self.game.refund(at);
+                let r = self.run(Cmd::Refund(at));
                 self.say(r);
             }
             Tool::Corridor | Tool::Hold | Tool::Card(Card::Airstrike | Card::Paratroopers | Card::Demolition) => self.drag = Some(at),
@@ -639,7 +677,7 @@ impl App {
     }
 
     fn card(&mut self, card: Card, at: P, to: P) {
-        let r = self.game.use_card(card, at, to);
+        let r = self.run(Cmd::Card(card.index(), at, to));
         if r.is_ok() && self.game.uses_left(card) == 0 {
             self.tool = Tool::None;
         }
@@ -673,7 +711,7 @@ impl App {
         if let Some((z, i)) = self.corner.take() {
             let moved = self.game.zones.get(z).and_then(|z| z.poly.get(i)).is_some_and(|&q| self.cam.to_screen(q).distance(self.mouse) > 6.0);
             if moved {
-                let r = self.game.move_corner(z, i, self.cam.to_world(self.mouse));
+                let r = self.run(Cmd::Corner(z, i, self.cam.to_world(self.mouse)));
                 self.say(r);
             }
             return;
@@ -682,11 +720,11 @@ impl App {
         let to = self.cam.to_world(self.mouse);
         match self.tool {
             Tool::Corridor => {
-                let r = self.game.add_order(Order::Corridor, from, to, self.corridor_width);
+                let r = self.run(Cmd::Goal(false, from, to, self.corridor_width));
                 self.say(r);
             }
             Tool::Hold => {
-                let r = self.game.add_goal(Order::Hold, from, to);
+                let r = self.run(Cmd::Goal(true, from, to, sim::CORRIDOR_WIDTH));
                 self.say(r);
             }
             Tool::Card(card) => self.card(card, from, to),
@@ -727,6 +765,10 @@ impl App {
         // Pan, zoom and resize all end here.
         self.cam.clamp(self.game.map.w, self.game.map.h);
 
+        if self.versus_takes_over() {
+            return self.versus_input();
+        }
+
         // Right click puts a battle card away.
         if !shift && is_mouse_button_pressed(MouseButton::Right) && matches!(self.tool, Tool::Card(_)) {
             (self.tool, self.drag) = (Tool::None, None);
@@ -750,7 +792,9 @@ impl App {
             // A plain click (mouse not moved) keeps the direction.
             if let Some(u) = self.game.units.get(i).filter(|u| self.mouse.distance(from) > 6.0 && u.pos.dist(at) > 1.0) {
                 let angle = (at.y - u.pos.y).atan2(at.x - u.pos.x);
-                self.game.aim(i, angle);
+                if u.aim != angle {
+                    let _ = self.run(Cmd::Aim(i, angle));
+                }
                 // Once dragging, coming back over the press point still aims.
                 self.aiming = Some((i, vec2(f32::MAX, f32::MAX)));
             }
@@ -793,9 +837,8 @@ impl App {
             }
         }
         if shift && self.hit(Act::Corridor) {
-            self.game.cycle_stance(self.vehicle);
+            let _ = self.run(Cmd::Stance(self.vehicle));
             if self.vehicle.is_none() {
-                self.game.pursue = !self.game.pursue;
                 self.message = Some((if self.game.pursue { "Paratroopers: PURSUE" } else { "Paratroopers: GUARD" }, get_time()));
             }
         }
@@ -848,7 +891,9 @@ impl App {
         }
 
         if is_mouse_button_pressed(MouseButton::Left) {
-            if loadout_ui::hint(self).is_some_and(|h| h.1.contains(self.mouse)) {
+            if let Some(b) = versus::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
+                self.act(b.action);
+            } else if loadout_ui::hint(self).is_some_and(|h| h.1.contains(self.mouse)) {
                 self.hint_closed = true;
             } else if let Some(b) = ui::buttons(self).into_iter().find(|b| b.rect.contains(self.mouse)) {
                 self.act(b.action);
@@ -863,9 +908,16 @@ impl App {
                 let t = i as f32 / n as f32;
                 let q = p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
                 let r = match tool {
-                    Tool::Place(k) if paints(k) => self.game.paint_place(k, q),
-                    Tool::Upgrade => self.game.paint_upgrade(q, &mut self.painted),
-                    Tool::Refund => self.game.paint_refund(q),
+                    Tool::Place(k) if paints(k) => self.run(Cmd::PaintPlace(k, q)),
+                    // Once per unit per sweep.
+                    Tool::Upgrade => match self.game.unit_near(q).filter(|i| !self.painted.contains(i)) {
+                        Some(i) => {
+                            self.painted.push(i);
+                            self.run(Cmd::Upgrade(q))
+                        }
+                        None => Ok(()),
+                    },
+                    Tool::Refund => self.run(Cmd::PaintRefund(q)),
                     _ => Ok(()),
                 };
                 if let Err(e @ "Not enough cash") = r {
@@ -910,7 +962,15 @@ impl App {
         let time = self.game.time + if self.game.phase == Phase::Planning { get_time() as f32 } else { 0.0 };
         vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.vehicle, time);
         self.draw_corners();
-        ui::draw(self);
+        if !self.versus_takes_over() {
+            ui::draw(self);
+        } else {
+            ui::message(self);
+        }
+        self.versus_draw();
+        for b in versus::buttons(self) {
+            ui::draw_button(self, &b);
+        }
     }
 }
 
@@ -990,6 +1050,7 @@ fn main() {
         let _ = (shots, models);
         loop {
             let dt = get_frame_time().min(0.1);
+            app.versus_pump();
             app.input(dt);
             // The last frame's length included its sim steps: what is left was drawing.
             let draw = get_frame_time() - app.sim_time as f32;

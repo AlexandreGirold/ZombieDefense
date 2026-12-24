@@ -148,6 +148,9 @@ pub enum Mutant {
     Shielded,
     Swimmer,
     Giant,
+    /// The last two are only made by a zombie player.
+    Runner,
+    Screamer,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,6 +176,8 @@ pub struct Zombie {
     pub stun: f32,
     /// A swimmer or pit already moved it this step.
     moved: bool,
+    /// The zombie player's rally it is following (index plus one), 0 for none.
+    rally: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -379,6 +384,8 @@ pub struct Game {
     /// Flow field towards people that may cross water.
     swim: Vec<u32>,
     speeds: (f32, f32),
+    /// The zombie player of a two-player round.
+    pub horde: Option<horde::Horde>,
     /// Stage-1 civilian count and seed, for the next stage.
     civ_base: usize,
     seed: u64,
@@ -646,6 +653,7 @@ impl Game {
             dying_out: false,
             pits: Vec::new(),
             pit_timer: 0.0,
+            horde: None,
             stage,
             play,
             swim: vec![UNREACHED; n],
@@ -1635,12 +1643,18 @@ impl Game {
         }
         self.units = units;
         self.delay_ships();
+        if let Some(h) = &self.horde {
+            for (o, &spot) in self.outbreaks.iter_mut().zip(&h.spots) {
+                *o = spot;
+            }
+        }
         self.clear_outbreaks();
         for o in self.outbreaks.clone() {
             let mut made = 0;
             // The search widens, so walling in a ring only pushes the outbreak outwards.
             for i in 0..20_000 {
-                if made == self.tune.outbreak_size {
+                let big = self.horde.as_ref().is_some_and(|h| h.has(horde::ZPerk::BigStart));
+                if made == self.tune.outbreak_size * if big { 3 } else { 2 } / 2 {
                     break;
                 }
                 let r = 25.0 + i as f32 / 20.0;
@@ -1669,7 +1683,7 @@ impl Game {
         let roll = self.rng.f();
         let speed = self.speed_for(roll);
         let off = p(self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
-        self.zombies.push(Zombie { kind: Mutant::Plain, roll, pos, speed, off, dir: p(0.0, 0.0), prey: pos, lock: 0.0, damage: 0.0, stun: 0.0, moved: false });
+        self.zombies.push(Zombie { kind: Mutant::Plain, roll, pos, speed, off, dir: p(0.0, 0.0), prey: pos, lock: 0.0, damage: 0.0, stun: 0.0, moved: false, rally: 0 });
     }
 
     fn speed_for(&self, roll: f32) -> f32 {
@@ -1683,12 +1697,13 @@ impl Game {
     }
 
     pub fn max_hp(&self, z: &Zombie) -> f32 {
-        self.zombie_hp() * self.hp_factor(z.kind)
+        let thick = self.horde.as_ref().is_some_and(|h| h.has(horde::ZPerk::ThickHide));
+        self.zombie_hp() * self.hp_factor(z.kind) * if thick { 1.3 } else { 1.0 }
     }
 
     fn hp_factor(&self, kind: Mutant) -> f32 {
         match kind {
-            Mutant::Plain => 1.0,
+            Mutant::Plain | Mutant::Runner => 1.0,
             // 9x with the default multiplier of 3.
             Mutant::Giant => 3.0 * self.tune.mutant_hp_multiplier,
             _ => self.tune.mutant_hp_multiplier,
@@ -1768,6 +1783,7 @@ impl Game {
         self.run_explosive();
         self.index_zombies();
         self.run_specials();
+        self.run_horde();
         self.run_cards();
         self.run_vehicles();
         self.fire_units();
@@ -1935,6 +1951,11 @@ impl Game {
             if self.gassed(civ.pos) {
                 continue;
             }
+            if let Some(q) = self.horde.as_ref().and_then(|h| h.pulled(civ.pos, i)) {
+                civ.goal = 0;
+                civ.pos = self.advance(civ.pos, q, self.tune.civ_calm_speed * 2.0 * DT, |a, b| self.civ_step(a, b));
+                continue;
+            }
             let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
             // Looking around is staggered: each one checks every eighth step (0.4 s).
             if (self.tick + i) % 8 == 0 && self.scare(civ.pos).is_some() {
@@ -2068,10 +2089,16 @@ impl Game {
         (civ.goal != HELD_BACK).then(|| (next, self.tune.civ_gate_speed * (0.7 + 0.6 * civ.off.y.abs())))
     }
 
+    /// Damage one biter does to a wall in a step.
+    fn wall_bite(&self) -> f32 {
+        let gnaw = self.horde.as_ref().is_some_and(|h| h.has(horde::ZPerk::Gnaw));
+        self.tune.bite_wall_dps * DT * if gnaw { 1.75 } else { 1.0 }
+    }
+
     fn move_zombies(&mut self) {
         let mut zombies = std::mem::take(&mut self.zombies);
         let mut broke = false;
-        let mut biters = std::collections::HashMap::<usize, u8>::new();
+        let mut biters = std::collections::BTreeMap::<usize, u8>::new();
         // Speed for those free to walk this step, NaN for the rest.
         let mut walk = vec![f32::NAN; zombies.len()];
         for (z, walk) in zombies.iter_mut().zip(&mut walk) {
@@ -2088,14 +2115,18 @@ impl Game {
                 self.sense(z, seed);
             }
             let c = self.cell(z.pos);
-            let speed = if self.spikes[c] { z.speed * 0.4 } else { z.speed };
+            let frenzy = self.horde.as_ref().map_or(1.0, |h| h.frenzy(z.pos));
+            let own = if z.kind == Mutant::Runner { 1.6 } else { 1.0 };
+            let speed = z.speed * own * frenzy * if self.spikes[c] { 0.4 } else { 1.0 };
+            let ordered = self.horde.as_ref().and_then(|h| h.rallies.get((z.rally as usize).wrapping_sub(1))?.as_ref());
+            let field = ordered.map_or(&self.prey, |r| &r.field);
             // A standing wall or gate on the shortest way to the closest person gets chewed.
             if z.lock <= 0.0 {
-                if let Some(n) = self.in_the_way(c, &self.prey, |b| self.open_terrain(b)) {
+                if let Some(n) = self.in_the_way(c, field, |b| self.open_terrain(b)) {
                     let count = biters.entry(n).or_insert(0);
                     if *count < 4 {
                         *count += 1;
-                        self.wall_hp[n] -= self.tune.bite_wall_dps * DT;
+                        self.wall_hp[n] -= self.wall_bite();
                         if self.wall_hp[n] <= 0.0 {
                             self.breach(n);
                             broke = true;
@@ -2106,7 +2137,7 @@ impl Game {
                 }
             }
             // Nobody to reach: shamble slowly instead of sprinting off.
-            *walk = if self.prey[c] != UNREACHED { speed } else { speed * 0.1 };
+            *walk = if field[c] != UNREACHED { speed } else { speed * 0.1 };
         }
         self.walk_all(&mut zombies, &walk);
         self.zombies = zombies;
@@ -2233,7 +2264,7 @@ impl Game {
     /// Swimmers take over from normal movement while in water or when water is the shorter way.
     fn run_swimmers(&mut self) {
         let mut broke = false;
-        let mut biters = std::collections::HashMap::<usize, u8>::new();
+        let mut biters = std::collections::BTreeMap::<usize, u8>::new();
         for i in 0..self.zombies.len() {
             let z = self.zombies[i];
             if z.kind != Mutant::Swimmer || z.moved || z.stun > 0.0 {
@@ -2249,7 +2280,7 @@ impl Game {
                 let count = biters.entry(n).or_insert(0);
                 if *count < 4 {
                     *count += 1;
-                    self.wall_hp[n] -= self.tune.bite_wall_dps * DT;
+                    self.wall_hp[n] -= self.wall_bite();
                     if self.wall_hp[n] <= 0.0 {
                         self.breach(n);
                         broke = true;
@@ -2412,7 +2443,7 @@ impl Game {
                 continue;
             }
             u.cooldown -= DT;
-            if u.cooldown > 0.0 {
+            if u.cooldown > 0.0 || self.horde.as_ref().is_some_and(|h| h.jammed(u.pos)) {
                 continue;
             }
             if u.ammo == 0 {
@@ -2908,8 +2939,11 @@ impl Game {
         if !turned.is_empty() {
             self.last_infection = self.time;
         }
+        for i in 0..self.horde_bites(turned.len()) {
+            turned.push(turned[i % turned.len()]);
+        }
         for q in turned {
-            self.spawn_zombie(q);
+            self.infect(q);
         }
     }
 
@@ -2926,9 +2960,13 @@ impl Game {
     }
 
     fn check_end(&mut self) {
+        self.horde_verdict();
+        if self.phase != Phase::Battle {
+            return;
+        }
         if self.saved_percent() < 4.0 {
             self.phase = Phase::Lost;
-        } else if self.zombies.is_empty() || self.civs.is_empty() {
+        } else if self.zombies.is_empty() && self.horde.as_ref().map_or(true, |h| h.rising.is_empty()) || self.civs.is_empty() {
             // No civilians left in the city but enough flown out: the score is final.
             self.phase = Phase::Won;
         } else {
@@ -3872,6 +3910,9 @@ mod reshape;
 
 #[path = "nav.rs"]
 mod nav;
+
+#[path = "horde.rs"]
+pub mod horde;
 use nav::{steps, STRAIGHT};
 
 const RAYS: usize = 360;
@@ -3965,6 +4006,10 @@ pub use loadout::{starting_sp, PARA_ARRIVAL, Card, Deploy, Item, Perk, Slots, RO
 #[path = "vehicles.rs"]
 mod vehicles;
 pub use vehicles::{Stance, VKind, Vehicle, HULL};
+
+#[cfg(test)]
+#[path = "balance.rs"]
+mod balance;
 
 #[cfg(test)]
 #[path = "gap_tests.rs"]
