@@ -21,3 +21,10 @@
 - All ranges show while placing a gun or ship, or with the Ranges button; otherwise only the unit looked at.
 - A gate click up to 15 m from a place that takes one snaps to it. Zones whose sides cross are refused.
 - Every battle starts at 1x. The top line reads "CIVILIANS LEFT x% (BEHIND WALLS y%)" in planning and battle.
+
+## Stage 1 population (2026-12-24)
+
+- Stage 1 holds 60,000 people per km2 of its outline, between 10,000 (Helsinki) and 28,000 (the other maps); it was 6,000 everywhere. At 28,000 the stage gives $4,907 and 5 SP (was $2,714 and 2 SP).
+- Later stages grow with their land but level off towards 45,000 so they step fast enough: stage 3 is Helsinki 23,348 (was 22,644), Paris 42,205 (was 55,007), Paris North 43,369 (was 96,859).
+- Measured over five outbreak layouts, one core of a cloud machine, undefended. Average step ms before -> after: stage 1 0.7-1.1 -> 1.1-4.0; stage 3 Helsinki 2.8 -> 2.9, Paris 9.3 -> 6.9, Paris North 23.0 -> 12.9.
+- Seconds until half is lost, stage 1 before -> after: Helsinki 12-17 -> 12-15, Kotka 27-30 -> 24-26, Paris 23-28 -> 19-23, Paris North 24-27 -> 22-23.

@@ -448,26 +448,34 @@ fn bench_stage3() {
     println!("stage 3: {} civs at start, {} steps, avg {avg:.2} ms, p99 {:.2} ms, {} zombies at end", g.initial_civs, steps.len(), steps[steps.len() * 99 / 100], g.zombies.len());
 }
 
-/// Seconds until half the city is lost with no defences, over five outbreak layouts.
+/// Every map: step time on stages 1 and 3 and seconds until half is lost undefended, `BASE` people on stage 1.
 #[test]
 #[ignore]
 fn bench_half() {
-    for map in ["maps/helsinki.map", "maps/paris.map"] {
-        let map_ = Map::parse(&std::fs::read_to_string(map).unwrap()).unwrap();
-        for stage in if map.contains("paris") { 1..=1 } else { 1..=2 } {
-            let t: Vec<f32> = (1..=5)
-                .map(|seed| {
-                    let mut g = Game::new_stage(map_.clone(), 6_000, 7, stage);
-                    g.randomize_outbreaks(seed);
-                    g.start();
-                    while g.phase == Phase::Battle && g.saved_percent() > 50.0 && g.time < 600.0 {
-                        g.step();
-                        g.fx.clear();
-                    }
-                    g.time.round()
-                })
-                .collect();
-            println!("{map} stage {stage}: half lost at {t:?} s");
+    for name in ["helsinki", "kotka", "paris", "paris-north"] {
+        let read = |ext: &str| std::fs::read_to_string(format!("maps/{name}.{ext}")).unwrap();
+        let mut map = Map::parse(&read("map")).unwrap();
+        map.add_elev(&read("elev")).unwrap();
+        for stage in [1, 3] {
+            if stage > map.stages.len() + 1 {
+                continue;
+            }
+            let base = std::env::var("BASE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| crate::sim::civ_base(&map));
+            let (mut half, mut total, mut steps) = (Vec::new(), 0.0, 0);
+            let mut start = (0, 0, 0, 0.0);
+            for seed in 1..=5 {
+                let mut g = Game::new_stage(map.clone(), base, 7, stage);
+                g.randomize_outbreaks(seed);
+                start = (g.initial_civs, g.cash, g.sp, g.walkable_land / 1e6);
+                g.start();
+                while g.phase == Phase::Battle && g.saved_percent() > 50.0 && g.time < 600.0 {
+                    total += ms(|| g.step());
+                    steps += 1;
+                    g.fx.clear();
+                }
+                half.push(g.time.round());
+            }
+            println!("{name} stage {stage}: {:.2} km2, {} people, ${}, {} SP, avg {:.2} ms, half lost at {half:?} s", start.3, start.0, start.1, start.2, total / steps as f64);
         }
     }
 }
