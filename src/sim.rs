@@ -258,6 +258,13 @@ pub struct Blast {
     pub from: Option<(P, f32)>,
 }
 
+impl Blast {
+    /// Fired by a gun, mine or vehicle on its own, not called in by the player.
+    fn automatic(&self) -> bool {
+        self.unit.is_some() || self.from.is_some()
+    }
+}
+
 /// What a blast leaves behind. Anything but `Damage` does nothing on impact and leaves a cloud.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Effect {
@@ -271,6 +278,8 @@ pub enum Effect {
 
 #[derive(Clone, Copy)]
 pub struct Hazard {
+    /// Lit by our own automatic weapons.
+    pub wild: bool,
     pub at: P,
     pub radius: f32,
     pub left: f32,
@@ -393,6 +402,13 @@ pub struct Game {
     /// Stage-1 civilian count and seed, for the next stage.
     civ_base: usize,
     seed: u64,
+    pub rules: Rules,
+    pub locked: Locks,
+    /// Adaptive: the whole crowd, of which `civs` started as the first part.
+    reserve: Vec<Civ>,
+    /// The crowd the cash grant was worked out from.
+    budget_civs: usize,
+    recharging: [f32; 19],
     /// What `refund_all` returns to, and the tuned parts of it.
     base_cash: i32,
     granted_cash: i32,
@@ -412,8 +428,8 @@ pub fn starting_cash(civs: usize) -> i32 {
     (1000.0 + 6000.0 * civs as f64 / (civs as f64 + 15000.0)).round() as i32
 }
 
-fn grant(civs: usize, tune: &Tuning) -> i32 {
-    (starting_cash(civs) as f32 * tune.cash_multiplier.max(0.0)).round() as i32
+fn grant(civs: usize, tune: &Tuning, rules: &Rules) -> i32 {
+    (starting_cash(civs) as f32 * tune.cash_multiplier.max(0.0) * rules.cash()).round() as i32
 }
 
 pub const BADGES: [&str; 8] = ["None", "Bronze", "Silver", "Gold", "Diamond", "Sapphire", "Emerald", "Ruby"];
@@ -443,7 +459,12 @@ impl Game {
 
     /// `civs` is the stage-1 population; later stages grow with their land area.
     pub fn new_stage(map: Map, civs: usize, seed: u64, stage: usize) -> Game {
-        Game::build(Arc::new(map), civs, seed, stage, Tuning::default())
+        Game::ruled(map, civs, seed, stage, Rules::default())
+    }
+
+    /// A stage under a difficulty mode and mutators.
+    pub fn ruled(map: Map, civs: usize, seed: u64, stage: usize, rules: Rules) -> Game {
+        Game::build(Arc::new(map), civs, seed, stage, Tuning::default(), rules)
     }
 
     /// The map's `A` polygons, then the whole map.
@@ -478,7 +499,7 @@ impl Game {
         if self.stage >= self.stage_count() {
             return None;
         }
-        let mut g = Game::build(self.map.clone(), self.civ_base, self.seed, self.stage + 1, self.tune.clone());
+        let mut g = Game::build(self.map.clone(), self.civ_base, self.seed, self.stage + 1, self.tune.clone(), self.rules);
         g.cash += self.cash;
         // Skill points are a fresh pool each stage, at least one more than the last; the slots stay.
         let base = g.sp_base.max(self.sp_base + 1);
@@ -510,6 +531,9 @@ impl Game {
             g.specials[i].radius = g.special_radius(g.specials[i].ability, g.specials[i].building);
         }
         g.rebuild_walls();
+        if g.ultra() {
+            g.locked = Locks { zones: g.zones.len(), gates: g.gates.len(), goals: g.goals.len(), units: g.units.len(), vehicles: g.vehicles.len() };
+        }
         g.base_cash = g.cash
             + g.units.iter().map(|u| u.paid).sum::<i32>()
             + g.vehicles.iter().map(|v| v.paid).sum::<i32>()
@@ -521,7 +545,7 @@ impl Game {
 
     /// Call after changing `tune.cash_multiplier` or `tune.skill_points`; other fields apply on their own.
     pub fn apply_tuning(&mut self) {
-        let cash = grant(self.initial_civs, &self.tune);
+        let cash = grant(self.budget_civs, &self.tune, &self.rules);
         self.cash += cash - self.granted_cash;
         self.base_cash += cash - self.granted_cash;
         self.granted_cash = cash;
@@ -529,7 +553,7 @@ impl Game {
         self.granted_sp = self.tune.skill_points;
     }
 
-    fn build(map: Arc<Map>, civ_base: usize, seed: u64, stage: usize, tune: Tuning) -> Game {
+    fn build(map: Arc<Map>, civ_base: usize, seed: u64, stage: usize, tune: Tuning, rules: Rules) -> Game {
         let stage = stage.clamp(1, map.stages.len() + 1);
         let gw = (map.w / CELL).ceil() as usize;
         let gh = (map.h / CELL).ceil() as usize;
@@ -599,7 +623,8 @@ impl Game {
         let r = land(&play) as f64 / land(&mask(1)).max(1) as f64;
         let civs = (civ_base as f64 * r / (1.0 + (r - 1.0) * (civ_base as f64 / MAX_CIVILIANS).min(1.0))).round() as usize;
         let walkable_land = land(&play) as f32 * CELL * CELL;
-        let cash = grant(civs, &tune);
+        let (crowd, civs) = (civs, (civs as f32 * rules.crowd()).round() as usize);
+        let cash = grant(civs, &tune, &rules);
         let mut g = Game {
             building_dmg: vec![0.0; map.buildings.len()],
             ruins: Vec::new(),
@@ -674,14 +699,28 @@ impl Game {
             speeds: (tune.zombie_speed_min, tune.zombie_speed_max),
             civ_base,
             seed,
+            rules,
+            locked: Locks::default(),
+            reserve: Vec::new(),
+            budget_civs: civs,
+            recharging: [0.0; 19],
             base_cash: cash,
             granted_cash: cash,
             granted_sp: tune.skill_points,
             tune,
         };
-        g.populate(civs);
+        g.populate(crowd);
+        if rules.mode == Mode::Adaptive {
+            g.reserve = g.civs.clone();
+            g.civs.truncate(civs);
+            g.initial_civs = civs;
+        }
         g.init_specials();
-        g.sp_base = starting_sp(g.initial_civs);
+        if rules.has(Mutator::Landmark) {
+            g.add_landmarks();
+        }
+        let extra = if rules.has(Mutator::NoZones) { 1.25 } else { 1.0 };
+        g.sp_base = (starting_sp(g.initial_civs) as f32 * extra).round() as u32;
         g.sp = g.sp_base + g.tune.skill_points;
         g
     }
@@ -1149,6 +1188,9 @@ impl Game {
 
     pub fn add_wall(&mut self, poly: Vec<P>, closed: bool) -> Result<(), &'static str> {
         self.planning()?;
+        if closed && self.rules.has(Mutator::NoZones) {
+            return Err("No safe zones under this mutator");
+        }
         if poly.len() < if closed { 3 } else { 2 } {
             return Err("Need more corners");
         }
@@ -1246,11 +1288,12 @@ impl Game {
     fn price(&self, kind: Kind, pos: P, base: i32, upgrades: i32) -> i32 {
         let (full, placement) = if kind.on_roof() { (self.surcharged(pos, base + upgrades), self.surcharged(pos, base)) } else { (base, base) };
         let full = if self.coverage_by(Ability::Budget, pos) > 0 { full - (placement as f32 * 0.2).round() as i32 } else { full };
-        if kind.on_roof() && self.roof_has(self.building_under(pos), Ability::Discount) {
+        let full = if kind.on_roof() && self.roof_has(self.building_under(pos), Ability::Discount) {
             (full as f32 * 0.4).round() as i32
         } else {
             full
-        }
+        };
+        if self.rules.has(Mutator::Recharging) { (full as f32 * 1.4).round() as i32 } else { full }
     }
 
     /// Walls moved: charge or return the surcharge. Cash may go negative until READY.
@@ -1409,7 +1452,9 @@ impl Game {
     /// Why pressing Ready now is probably a mistake.
     pub fn ready_warning(&self) -> Option<&'static str> {
         let mut closed = self.zones.iter().filter(|z| z.closed).peekable();
-        if closed.peek().is_none() {
+        if self.rules.has(Mutator::NoZones) {
+            None
+        } else if closed.peek().is_none() {
             Some("No safe zone, so nobody can be saved. Press Ready again to start anyway.")
         } else if closed.any(|z| !self.gates.iter().any(|&g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g, a, b) <= 2.0 * CELL))) {
             Some("A zone has no gate, so nobody can get in. Press Ready again to start anyway.")
@@ -1484,6 +1529,9 @@ impl Game {
         }
         let copies = self.units.iter().filter(|u| u.kind == kind).count() as i32;
         let list = self.tune.weapons[kind as usize].cost as i32;
+        if kind.on_roof() && self.rules.has(Mutator::InsideWalls) && self.inside[self.cell(pos)] == 0 {
+            return Err("Guns only inside safe zones");
+        }
         let base = match kind {
             // By roof area, up to 15 times the smallest.
             Kind::Garrison => (list as f32 + 2.25 * self.map.buildings[building.unwrap()].area.sqrt()).min(15.0 * list as f32).round() as i32,
@@ -1592,7 +1640,11 @@ impl Game {
     /// Refund whatever is under the cursor: unit, gate, order, then wall.
     pub fn refund(&mut self, at: P) -> Result<(), &'static str> {
         self.planning()?;
+        let l = self.locked;
         if let Some(i) = self.unit_near(at) {
+            if i < l.units {
+                return Err(LOCKED);
+            }
             let u = self.units.remove(i);
             if u.kind == Kind::Spikes {
                 let c = self.cell(u.pos);
@@ -1600,14 +1652,26 @@ impl Game {
             }
             self.cash += u.paid;
         } else if let Some(i) = self.vehicle_at(at, 75.0) {
+            if i < l.vehicles {
+                return Err(LOCKED);
+            }
             self.cash += self.vehicles.remove(i).paid;
         } else if let Some(i) = self.gates.iter().position(|g| g.dist(at) < 10.0) {
+            if i < l.gates {
+                return Err(LOCKED);
+            }
             self.gates.remove(i);
             self.cash += GATE_COST;
             self.rebuild_walls();
         } else if let Some(i) = self.goals.iter().position(|g| g.from.dist(at) < 15.0 || g.to.dist(at) < 15.0) {
+            if i < l.goals {
+                return Err(LOCKED);
+            }
             self.cash += self.goals.remove(i).paid;
         } else if let Some(z) = self.zone_at_wall(at) {
+            if z < l.zones {
+                return Err(LOCKED);
+            }
             let zone = self.zones.remove(z);
             self.cash += zone.paid;
             self.reprice_zones();
@@ -1641,6 +1705,9 @@ impl Game {
         if self.phase != Phase::Planning {
             return;
         }
+        if self.ultra() {
+            return self.refund_unlocked();
+        }
         self.sell_all();
         self.units.clear();
         self.vehicles.clear();
@@ -1666,7 +1733,7 @@ impl Game {
         let span = |v: fn(&P) -> f32| outline.iter().map(v).fold(f32::MIN, f32::max) - outline.iter().map(v).fold(f32::MAX, f32::min);
         let margin = self.tune.outbreak_edge_margin * span(|q| q.x).min(span(|q| q.y));
         let inland = |q: P| Self::edges(&outline, true).all(|(a, b)| segment_dist(q, a, b) >= margin);
-        let mut spots: Vec<P> = self.civs.iter().map(|c| c.pos).filter(|&q| inland(q)).collect();
+        let mut spots: Vec<P> = if self.rules.has(Mutator::FromEdges) { self.edge_spots() } else { self.civs.iter().map(|c| c.pos).filter(|&q| inland(q)).collect() };
         if spots.is_empty() {
             spots = self.civs.iter().map(|c| c.pos).collect();
         }
@@ -1705,13 +1772,17 @@ impl Game {
         let clear = |g: &Game, q: P, gap: f32| {
             g.inside[g.cell(q)] == 0 && g.zones.iter().filter(|z| z.closed).all(|z| Self::edges(&z.poly, true).all(|(a, b)| segment_dist(q, a, b) >= gap))
         };
+        let mut from: Vec<P> = if self.rules.has(Mutator::FromEdges) { self.edge_spots() } else { Vec::new() };
+        if from.is_empty() {
+            from = self.civs.iter().map(|c| c.pos).collect();
+        }
         for i in 0..self.outbreaks.len() {
             if clear(self, self.outbreaks[i], OUTBREAK_GAP) {
                 continue;
             }
             // Relax the distance only when the stage has no room for it.
             for gap in [OUTBREAK_GAP, OUTBREAK_GAP / 3.0, 0.0] {
-                let spots: Vec<P> = self.civs.iter().map(|c| c.pos).filter(|&q| clear(self, q, gap)).collect();
+                let spots: Vec<P> = from.iter().copied().filter(|&q| clear(self, q, gap)).collect();
                 if spots.is_empty() {
                     continue;
                 }
@@ -1727,7 +1798,7 @@ impl Game {
     }
 
     pub fn start(&mut self) {
-        if self.phase != Phase::Planning || self.cash < 0 {
+        if self.phase != Phase::Planning || self.cash < 0 || self.rule_block().is_some() {
             return;
         }
         if self.has(Perk::WeakBridges) {
@@ -1745,7 +1816,8 @@ impl Game {
         self.delay_ships();
         self.clear_outbreaks();
         let first = self.stage == 1;
-        let size = if first { (self.tune.outbreak_size as f32 * FIRST_STAGE_HORDE).ceil() as u32 } else { self.tune.outbreak_size };
+        let full = (self.tune.outbreak_size as f32 * self.rules.horde()).round();
+        let size = if first { (full * FIRST_STAGE_HORDE).ceil() as u32 } else { full as u32 };
         for (k, o) in self.outbreaks.clone().into_iter().enumerate() {
             let wait = if first { k.min(2) as f32 * FIRST_STAGE_GAP } else { 0.0 };
             let mut made = 0;
@@ -1804,7 +1876,8 @@ impl Game {
     /// HP of a plain zombie right now; see `max_hp` for mutants.
     pub fn zombie_hp(&self) -> f32 {
         let t = &self.tune;
-        (1.0 + ((self.time - t.zombie_hp_delay).max(0.0) / 60.0) * t.zombie_hp_per_minute).min(t.zombie_hp_max).max(1.0)
+        let hp = (1.0 + ((self.time - t.zombie_hp_delay).max(0.0) / 60.0) * t.zombie_hp_per_minute).min(t.zombie_hp_max).max(1.0);
+        if self.rules.has(Mutator::Tough) { (hp * 5.0).min(40.0) } else { hp }
     }
 
     pub fn max_hp(&self, z: &Zombie) -> f32 {
@@ -1865,6 +1938,7 @@ impl Game {
         self.time += DT;
         self.tick += 1;
         self.sweep_fields();
+        self.recharge_step();
         if self.tick % 10 == 6 {
             self.update_zones();
         }
@@ -1962,7 +2036,7 @@ impl Game {
 
     /// The one friendly-fire rule, for every area weapon: it kills people outside intact safe zones.
     pub fn blast_kills(&self, b: &Blast, q: P) -> bool {
-        q.dist(b.at) <= b.radius && (b.hits_safe_zones || !self.sheltered(q))
+        q.dist(b.at) <= b.radius && (b.hits_safe_zones || !self.sheltered(q) || self.ultra() && b.automatic())
     }
 
     /// Where an area weapon should fire: a thick crowd, preferably near a safe zone, with some luck
@@ -2372,7 +2446,7 @@ impl Game {
     /// Shares are fractions; whatever is left under 1 stays plain.
     fn mutation(&mut self) -> Mutant {
         let t = &self.tune;
-        let shares = [(Mutant::Explosive, t.explosive_share), (Mutant::Shielded, t.shielded_share), (Mutant::Swimmer, t.swimmer_share)];
+        let shares = [(Mutant::Explosive, t.explosive_share), (Mutant::Shielded, t.shielded_share), (Mutant::Swimmer, t.swimmer_share * if self.rules.has(Mutator::Swimmers) { 3.0 } else { 1.0 })];
         let mut roll = self.rng.f() * shares.iter().map(|s| s.1.max(0.0)).sum::<f32>().max(1.0);
         for (kind, share) in shares {
             if roll < share.max(0.0) {
@@ -2775,7 +2849,7 @@ impl Game {
                 });
                 match h.effect {
                     Effect::Fire(dps, _) => {
-                        burning.push(fire(h.at, h.radius));
+                        burning.push(Blast { from: h.wild.then_some((h.at, 0.0)), ..fire(h.at, h.radius) });
                         hit.iter().for_each(|&z| self.zombies[z].damage += dps * 0.5);
                         self.ignite(h.at, h.radius);
                     }
@@ -2904,7 +2978,7 @@ impl Game {
                 Effect::Fire(_, t) | Effect::Gas(t) | Effect::Cure(t) => Some(t),
             };
             if let Some(left) = cloud {
-                self.hazards.push(Hazard { at: b.at, radius: b.radius, left, effect: b.effect });
+                self.hazards.push(Hazard { at: b.at, radius: b.radius, left, effect: b.effect, wild: b.automatic() });
                 if matches!(b.effect, Effect::Fire(..)) {
                     self.ignite(b.at, b.radius);
                     self.light_fuel(&b);
@@ -2913,7 +2987,7 @@ impl Game {
             }
             self.ignite(b.at, b.radius);
             if self.has(Perk::GasBlasts) && !b.hits_safe_zones {
-                self.hazards.push(Hazard { at: b.at, radius: b.radius, left: 6.0, effect: Effect::Gas(6.0) });
+                self.hazards.push(Hazard { wild: false, at: b.at, radius: b.radius, left: 6.0, effect: Effect::Gas(6.0) });
             }
             let mut hit = Vec::new();
             self.zombies_near(b.at, b.radius, |z, _| {
@@ -2938,8 +3012,13 @@ impl Game {
             self.officers = officers;
             if b.heavy {
                 self.damage_structures(&b);
-            } else if b.structure > 0.0 && self.damage_bridges(&b) {
-                self.walls_changed();
+            } else {
+                if b.structure > 0.0 && self.damage_bridges(&b) {
+                    self.walls_changed();
+                }
+                if self.ultra() && b.automatic() {
+                    self.wear_held(&b);
+                }
             }
             self.light_fuel(&b);
         }
@@ -2954,7 +3033,7 @@ impl Game {
             if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
                 (s.destroyed, s.active) = (true, false);
                 if gas {
-                    self.hazards.push(Hazard { at: s.pos, radius: s.radius, left: 8.0, effect: Effect::Gas(8.0) });
+                    self.hazards.push(Hazard { wild: false, at: s.pos, radius: s.radius, left: 8.0, effect: Effect::Gas(8.0) });
                 }
                 self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: w.damage, delay: w.reload, hits_safe_zones: false, heavy: true, structure: w.damage, effect: Effect::Damage, unit: None, from: None });
             }
@@ -3002,7 +3081,7 @@ impl Game {
         self.bridges[i].hp = 0.0;
         let cells = &self.bridges[i].cells;
         if self.has(Perk::CollapseGas) && !cells.is_empty() {
-            self.hazards.push(Hazard { at: self.center(cells[cells.len() / 2]), radius: 60.0, left: 8.0, effect: Effect::Gas(8.0) });
+            self.hazards.push(Hazard { wild: false, at: self.center(cells[cells.len() / 2]), radius: 60.0, left: 8.0, effect: Effect::Gas(8.0) });
         }
         for c in self.bridges[i].cells.clone() {
             // Cells shared with a standing bridge stay up.
@@ -3049,6 +3128,7 @@ impl Game {
         });
         self.civs = civs;
         let mut officers = std::mem::take(&mut self.officers);
+        let mut blown = Vec::new();
         for o in &mut officers {
             if !o.dead && self.bitten(o.pos) {
                 if !o.medic_used && self.coverage_by(Ability::Medic, o.pos) > 0 {
@@ -3067,6 +3147,9 @@ impl Game {
                 }
                 o.dead = true;
                 if self.has(Perk::ExplodingOfficers) {
+                    if self.ultra() {
+                        blown.push(o.pos);
+                    }
                     let mut hit = Vec::new();
                     self.zombies_near(o.pos, 10.0, |i, _| {
                         hit.push(i);
@@ -3080,6 +3163,7 @@ impl Game {
             }
         }
         self.officers = officers;
+        blown.into_iter().for_each(|at| self.kill_friends(at, 10.0));
         if !turned.is_empty() {
             self.last_infection = self.time;
         }
@@ -4082,6 +4166,9 @@ mod bench {
 
 #[path = "reshape.rs"]
 mod reshape;
+#[path = "modes.rs"]
+mod modes;
+pub use modes::{Locks, Mode, Mutator, Rules, LOCKED};
 
 #[path = "nav.rs"]
 mod nav;
@@ -4666,7 +4753,7 @@ mod behaviour_tests {
         // Kept alive out of the way: with no zombies left the battle is over.
         g.zombies[0].pos = p(20.0, 20.0);
         let at = p(g.civs[0].pos.x + 30.0, 300.0);
-        g.hazards.push(Hazard { at, radius: 10.0, left: 5.0, effect: Effect::Fire(1.0, 5.0) });
+        g.hazards.push(Hazard { wild: false, at, radius: 10.0, left: 5.0, effect: Effect::Fire(1.0, 5.0) });
         let from = g.civs[0].pos.x;
         run(&mut g, 2.0);
         assert!(g.civs[0].panic > 0.0 && g.civs[0].pos.x < from - 8.0);

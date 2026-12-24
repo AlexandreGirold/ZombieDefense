@@ -481,7 +481,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 let name = if c == Card::Demolition { "Demolition" } else { c.name() };
                 out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, k(crate::loadout_ui::SLOTS[i], name), match c {
                     Card::Vehicle(k) if g.rearming(k).is_some() => format!("x{} {:.0}s", g.uses_left(c), g.rearming(k).unwrap().ceil()),
-                    _ => format!("x{}", g.uses_left(c)),
+                    _ => format!("x{}{}", g.uses_left(c), g.recharge_in(c).map_or(String::new(), |t| format!(" +{t:.0}s"))),
                 }, a, on));
             }
             if g.units.iter().any(|u| matches!(u.kind, Kind::C4 | Kind::Napalm) && !u.dead) {
@@ -495,12 +495,16 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, format!("{} {what}", app.keys.label(a)), "", Action::Speed(s), app.speed == s));
             }
             out.push(button(x, h - 46.0, 120.0, 34.0, k(Act::Ready, if app.paused { "Resume" } else { "Pause" }), "", Action::Pause, app.paused));
-            out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, "Retry"), "", Action::Retry, false));
+            out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, if g.rules.mode.wipes() { "Restart" } else { "Retry" }), "", Action::Retry, false));
         }
         Phase::Won | Phase::Lost => {
             let y = end_rect().y + 440.0;
-            out.push(button(w * 0.5 - 210.0, y, 200.0, 40.0, k(Act::Retry, "Retry"), "", Action::Retry, true));
-            out.push(button(w * 0.5 + 10.0, y, 200.0, 40.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
+            if g.rules.mode.wipes() {
+                out.push(button(w * 0.5 - 210.0, y, 420.0, 40.0, k(Act::Retry, "Restart run at stage 1"), "", Action::Retry, true));
+            } else {
+                out.push(button(w * 0.5 - 210.0, y, 200.0, 40.0, k(Act::Retry, "Retry"), "", Action::Retry, true));
+                out.push(button(w * 0.5 + 10.0, y, 200.0, 40.0, k(Act::NewPlan, "New plan"), "", Action::NewPlan, false));
+            }
             if g.phase == Phase::Won && g.stage < g.stage_count() {
                 out.push(button(w * 0.5 - 210.0, y + 48.0, 420.0, 40.0, k(Act::Confirm, "Next stage"), "", Action::NextStage, true));
             }
@@ -988,6 +992,11 @@ pub fn draw(app: &App) {
     };
     let pan = [Act::Up, Act::Left, Act::Down, Act::Right].map(|a| app.keys.label(a)).join("");
     let help = format!("wheel zoom, {pan} pan, {}", app.keys.label(Act::Cancel));
+    let rules = g.rules.label();
+    if !rules.is_empty() {
+        panel(Rect::new(0.0, 46.0, width(&rules, 16.0) + 20.0, 22.0));
+        text(&rules, 10.0, 62.0, 16.0, GOLD);
+    }
     panel(Rect::new(0.0, 0.0, width(&status, 18.0).max(width(&help, 16.0)) + 20.0, 44.0));
     text(&status, 10.0, 18.0, 18.0, INK);
     text(&help, 10.0, 36.0, 16.0, DIM);

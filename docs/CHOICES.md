@@ -35,3 +35,16 @@
 - "Unlock everything" is ON by default: all perks and all stages. OFF: a stage needs the ones before it, and perks unlock in pairs per city (first after stage 1, second after all stages): Helsinki Extra Safe Zones, Quick Deploy; Kotka Weak Bridges, Hotter Fire; Paris Gas Blasts, Exploding Officers; Paris North Flammable Gas, Collapse Gas. Kotka has a single stage, so winning it opens both of its perks.
 - Saved: the best score of each won stage (the badge follows from it) and the switch; `~/.config/zombiedefense/progress.conf`, or localStorage `lastblock.progress` on the web. Unknown lines are kept; a save that cannot be read is never overwritten until Reset progress (which keeps the switch).
 - Starting a later stage from the city screen starts it fresh: walls, units and unspent cash carry over only through "Next stage". Custom maps record nothing.
+
+## Difficulty modes and mutators
+
+- Picked on the city screen; they apply to the next stage you start there. Mutators combine with each other and with any mode. Mutated wins are saved as "Free Play" and clear and unlock nothing.
+- Hardcore and Ultra open after clearing every stage of any city (or with "Unlock everything"). They start at stage 1 only; Retry, New plan or a loss restarts there. Leaving for the city screen drops the run; runs are not saved.
+- Adaptive: each loss in a row takes 20% off the crowd (down to 20%), each win in a row adds 20% to the horde (up to 200%), counted per city and saved. A retry keeps the plan's cash and SP; a new plan is paid for the thinner crowd.
+- Ultra: our automatic weapons' blasts and fires also kill people inside safe zones and wear down held roofs; helicopter fire kills people within 3 m of its target; gunship shells hurt walls; exploding officers kill people within 10 m. Called strikes, C4 and napalm behave as in Normal. Upgrading a locked unit or wall is still allowed.
+- From the Edges: one horde per usual outbreak, rising just inside the stage border.
+- Inside the Walls: applies to roof guns (traps and battleships are free); Ready is refused while a gun is outside.
+- Landmark City: the map's special buildings are topped up to 4 per km2 with the biggest other footprints.
+- Recharging Arsenal: each spent card use returns after 60 s; "unit cost" is placed units and battleships.
+- Tough Horde: the usual health ramp times 5, at most 40.
+- Not built: map editor, Lua, community features.
