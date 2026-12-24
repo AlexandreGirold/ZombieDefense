@@ -63,6 +63,8 @@ pub enum Action {
     NextStage,
     /// Choose the selected special building's ability.
     Ability(Ability),
+    /// Police station: guard walls or pursue.
+    Pursue(usize),
     Loadout,
     Buy(Card),
     Sell(Card),
@@ -299,6 +301,11 @@ impl App {
                     self.say(r);
                 }
             }
+            Action::Pursue(i) => {
+                if let Some(s) = self.game.specials.get_mut(i) {
+                    s.pursue = !s.pursue;
+                }
+            }
             Action::SwitchMap => {
                 if self.game.phase == Phase::Planning {
                     let now = MAPS.iter().position(|m| Map::parse(m.1).is_ok_and(|x| x.name == self.map.name)).unwrap_or(0);
@@ -440,7 +447,7 @@ impl App {
                     self.aiming = Some((self.game.units.len() - 1, self.mouse));
                 }
                 self.say(r);
-                if matches!(k, Kind::Spikes | Kind::Oil) {
+                if paints(k) {
                     self.drag = Some(at);
                 }
             }
@@ -673,7 +680,7 @@ impl App {
             } else if !ui::covers(self, self.mouse) {
                 self.press();
             }
-        } else if let (true, Tool::Place(k @ (Kind::Spikes | Kind::Oil)), Some(a)) = (is_mouse_button_down(MouseButton::Left), self.tool, self.drag) {
+        } else if let (true, Tool::Place(k), Some(a)) = (is_mouse_button_down(MouseButton::Left), self.tool, self.drag) {
             // Paint along the drag; occupied or blocked cells are skipped silently.
             let b = self.cam.to_world(self.mouse);
             let n = (a.dist(b) / 1.5).ceil() as usize;
@@ -725,6 +732,11 @@ impl App {
         vehicle_view::draw(&self.fleet, &self.cam, &self.game, self.vehicle, time);
         ui::draw(self);
     }
+}
+
+/// Held down and swept, these go on everything they pass; cone guns drag to aim instead.
+fn paints(k: Kind) -> bool {
+    k.on_roof() && k.cone().is_none() || matches!(k, Kind::Spikes | Kind::Oil)
 }
 
 /// Built-in maps by `--map` name; [M] cycles through them.

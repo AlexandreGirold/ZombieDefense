@@ -567,7 +567,7 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
     };
     let polygon = |prefix: String, pts: Vec<Pt>| item(prefix, &clip_poly(pts, w, h), h, false);
     let outline = |prefix: String, refs: &[i64]| polygon(prefix, ring(xy(refs), w, h));
-    let prefix = |kind: char, t: &Tags, id: i64| match kind {
+    let prefix = |kind: char, t: &Tags, _id: i64| match kind {
         'B' => format!("B {}", building_height(t)),
         k => k.to_string(),
     };

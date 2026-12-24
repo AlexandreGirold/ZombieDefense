@@ -221,10 +221,14 @@ fn effect(a: Ability) -> [&'static str; 2] {
     match a {
         Ability::Broadcast => ["Calls outside civilians calmly to your", "gates, overriding panic."],
         Ability::RadioTower => ["Units in radius get +50% firing range", "(+25% per extra tower)."],
-        Ability::Police => ["Sends out an officer every 2 s (max 100)", "to guard attacked walls."],
+        Ability::Police => ["Sends out an officer every 2 s (max 100)", "to guard walls or pursue."],
+        Ability::Militia => ["When its zone is breached, arms 35% of", "nearby civilians (no longer saved)."],
+        Ability::Speed => ["The gun on this roof fires 60% faster.", "Needs no safe zone."],
+        Ability::Range => ["The gun on this roof reaches 40% further.", "Needs no safe zone."],
+        Ability::Discount => ["The gun on this roof and its upgrades", "cost 60% less. Needs no safe zone."],
         Ability::Supply => ["Units in radius reload 30% faster", "(+15% per extra Supply)."],
         Ability::CommandPost => ["Guns in radius fire 25% faster", "(+12.5% per extra post)."],
-        Ability::Budget => ["Placing units in radius costs 20% less", "(not Spikes)."],
+        Ability::Budget => ["Placing units in radius costs 20% less", "(traps and battleships too)."],
         Ability::Repair => ["Heals standing safe zone walls in radius,", "40 HP/s (+20 per extra Repair)."],
         Ability::Medic => ["Officers in radius survive their", "first zombie bite."],
         Ability::Airlift => ["Flies 5 civilians per second out of the", "zone; they count as saved."],
@@ -243,7 +247,9 @@ fn choices(app: &App, i: usize) -> Vec<Ability> {
 /// Below the stats box, on the right.
 fn info_rect(app: &App, i: usize) -> Rect {
     let n = choices(app, i).len() as f32;
-    Rect::new(screen_width() - 312.0, 162.0, 300.0, 160.0 + if n > 0.0 { n * 26.0 + 8.0 } else { 0.0 })
+    let police = (app.game.specials[i].ability == Ability::Police) as u8 as f32;
+    let rows = n + police;
+    Rect::new(screen_width() - 312.0, 162.0, 300.0, 160.0 + if rows > 0.0 { rows * 26.0 + 8.0 } else { 0.0 })
 }
 
 fn selection(app: &App) {
@@ -389,6 +395,12 @@ pub fn buttons(app: &App) -> Vec<Button> {
         let q = info_rect(app, i);
         for (k, a) in choices(app, i).into_iter().enumerate() {
             out.push(button(q.x + 10.0, q.y + 160.0 + k as f32 * 26.0, q.w - 20.0, 23.0, a.name(), "", Action::Ability(a), app.game.specials[i].ability == a));
+        }
+        let s = &app.game.specials[i];
+        if s.ability == Ability::Police {
+            let y = q.y + 160.0 + choices(app, i).len() as f32 * 26.0;
+            let label = if s.pursue { "Orders: PURSUE" } else { "Orders: GUARD WALLS" };
+            out.push(button(q.x + 10.0, y, q.w - 20.0, 23.0, label, "", Action::Pursue(i), s.pursue));
         }
     }
     out

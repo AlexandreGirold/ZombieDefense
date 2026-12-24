@@ -238,15 +238,8 @@ impl Game {
             Card::Nuke => self.blasts.push(Blast { hits_safe_zones: true, heavy: true, structure: 40_000.0, ..blast(at, w.reload) }),
             Card::Rally => self.rallies.push((at, 10.0)),
             Card::CallToArms => {
-                let near: Vec<usize> = (0..self.civs.len()).filter(|&i| self.civs[i].pos.dist(at) <= CALL_RADIUS).collect();
-                if near.is_empty() {
+                if self.arm_civilians(at, CALL_RADIUS, 0.05) == 0 {
                     return Err("Nobody there to arm");
-                }
-                let n = (near.len() / 20).max(1);
-                // From the back, so the indices still to remove stay put.
-                for &i in near.iter().rev().take(n) {
-                    let c = self.civs.swap_remove(i);
-                    self.officers.push(Officer { pos: c.pos, cooldown: 1.0, dead: false, station: MILITIA, medic_used: false });
                 }
             }
         }
@@ -261,11 +254,20 @@ impl Game {
             r.1 > 0.0
         });
         // A field towards the horde, for paratroopers who go after it.
-        if self.pursue && self.tick % 20 == 13 && self.officers.iter().any(|o| o.station == 0) {
+        if self.tick % 20 == 13 && self.officers.iter().any(|o| self.hunts(o.station)) {
             let mut field = std::mem::take(&mut self.to_horde);
             let sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.walkable(c)).collect();
             self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.walkable(b));
             self.to_horde = field;
+        }
+    }
+
+    /// Do officers of this station go after the horde? 0 is paratroopers, others police stations.
+    pub(super) fn hunts(&self, station: u16) -> bool {
+        match station {
+            0 => self.pursue,
+            MILITIA => false,
+            n => self.specials[n as usize - 1].pursue,
         }
     }
 

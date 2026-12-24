@@ -42,7 +42,7 @@ pub struct Line {
     pub pts: Vec<P>,
 }
 
-/// Special building abilities (SPEC Part 6). Militia and the roof abilities are not implemented.
+/// Special building abilities (docs/ABILITIES.csv).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ability {
     Broadcast,
@@ -56,25 +56,33 @@ pub enum Ability {
     Airlift,
     Evacuate,
     Explosive,
+    Militia,
+    Speed,
+    Range,
+    Discount,
 }
 
 impl Ability {
-    pub const ALL: [Ability; 11] = {
+    /// Works for the gun on its own roof, walls or not.
+    pub fn roof(self) -> bool {
+        matches!(self, Ability::Speed | Ability::Range | Ability::Discount)
+    }
+    pub const ALL: [Ability; 15] = {
         use Ability::*;
-        [Broadcast, RadioTower, Police, Supply, CommandPost, Budget, Repair, Medic, Airlift, Evacuate, Explosive]
+        [Broadcast, RadioTower, Police, Supply, CommandPost, Budget, Repair, Medic, Airlift, Evacuate, Explosive, Militia, Speed, Range, Discount]
     };
     /// Token used on `S` lines of a map file.
     pub fn key(self) -> &'static str {
-        ["broadcast", "radio", "police", "supply", "command", "budget", "repair", "medic", "airlift", "evacuate", "explosive"][self as usize]
+        ["broadcast", "radio", "police", "supply", "command", "budget", "repair", "medic", "airlift", "evacuate", "explosive", "militia", "speed", "range", "discount"][self as usize]
     }
     pub fn name(self) -> &'static str {
-        ["Broadcast", "Radio Tower", "Police", "Supply", "Command Post", "Budget", "Repair", "Medic", "Airlift", "Evacuate", "Explosive"][self as usize]
+        ["Broadcast", "Radio Tower", "Police", "Supply", "Command Post", "Budget", "Repair", "Medic", "Airlift", "Evacuate", "Explosive", "Militia", "Speed (Roof)", "Range (Roof)", "Reduced Cost (Roof)"][self as usize]
     }
     pub fn class(self) -> &'static str {
         match self {
-            Ability::Broadcast | Ability::RadioTower | Ability::Police => "Civic",
-            Ability::Supply | Ability::CommandPost => "Armory",
-            Ability::Budget | Ability::Repair => "Trade",
+            Ability::Broadcast | Ability::RadioTower | Ability::Police | Ability::Militia => "Civic",
+            Ability::Supply | Ability::CommandPost | Ability::Speed | Ability::Range => "Armory",
+            Ability::Budget | Ability::Repair | Ability::Discount => "Trade",
             Ability::Medic => "Medic",
             Ability::Airlift => "Airlift",
             Ability::Evacuate => "Evacuate",

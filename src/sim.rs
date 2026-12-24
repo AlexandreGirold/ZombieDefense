@@ -197,6 +197,8 @@ pub struct Special {
     /// Wholly inside an intact zone (Explosive: not yet blown up).
     pub active: bool,
     pub destroyed: bool,
+    /// Police: hunt the horde instead of guarding walls.
+    pub pursue: bool,
     timer: f32,
 }
 
@@ -452,7 +454,7 @@ impl Game {
         // Chosen abilities carry over (before rebuild_walls, which applies them).
         for s in &mut g.specials {
             if let Some(old) = self.specials.iter().find(|o| o.building == s.building) {
-                s.ability = old.ability;
+                (s.ability, s.pursue) = (old.ability, old.pursue);
             }
         }
         for i in 0..g.specials.len() {
@@ -639,8 +641,8 @@ impl Game {
             }
             *n += 1;
             let radius = self.special_radius(ability, building);
-            let active = ability == Ability::Explosive;
-            self.specials.push(Special { building, ability, pos: b.center, radius, active, destroyed: false, timer: 0.0 });
+            let active = ability == Ability::Explosive || ability.roof();
+            self.specials.push(Special { building, ability, pos: b.center, radius, active, destroyed: false, pursue: false, timer: 0.0 });
         }
     }
 
@@ -653,7 +655,8 @@ impl Game {
             Ability::Budget => (300.0, 750.0),
             Ability::Repair | Ability::Airlift | Ability::Evacuate => (200.0, 500.0),
             Ability::Medic => (400.0, 1000.0),
-            Ability::Police => (0.0, 0.0),
+            Ability::Police | Ability::Speed | Ability::Range | Ability::Discount => (0.0, 0.0),
+            Ability::Militia => (250.0, 625.0),
             Ability::Explosive => {
                 let poly = &self.map.buildings[building].poly;
                 let span = |f: fn(&P) -> f32| poly.iter().map(f).fold(f32::MIN, f32::max) - poly.iter().map(f).fold(f32::MAX, f32::min);
@@ -677,7 +680,13 @@ impl Game {
         Ok(())
     }
 
+    /// Is there a working `ability` building under this roof?
+    pub fn roof_has(&self, building: Option<usize>, ability: Ability) -> bool {
+        building.is_some_and(|b| self.specials.iter().any(|s| s.active && s.building == b && s.ability == ability))
+    }
+
     fn update_specials(&mut self) {
+        let mut arming = Vec::new();
         for s in &mut self.specials {
             let poly = &self.map.buildings[s.building].poly;
             // 100% of the footprint: every corner and every 3 m of every edge.
@@ -690,8 +699,31 @@ impl Game {
                     })
                 })
             };
-            s.active = !s.destroyed && (s.ability == Ability::Explosive || self.zones.iter().any(|z| z.closed && !z.breached && enclosed(z)));
+            let was = s.active;
+            s.active = !s.destroyed && (s.ability == Ability::Explosive || s.ability.roof() || self.zones.iter().any(|z| z.closed && !z.breached && enclosed(z)));
+            // Its zone has just been broken into.
+            if s.ability == Ability::Militia && was && !s.active && !s.destroyed && self.phase == Phase::Battle {
+                arming.push((s.pos, s.radius));
+            }
         }
+        for (at, radius) in arming {
+            self.arm_civilians(at, radius, 0.35);
+        }
+    }
+
+    /// Turns `share` of the people within `radius` into militia; they leave the saved count. Returns how many.
+    pub fn arm_civilians(&mut self, at: P, radius: f32, share: f32) -> usize {
+        let near: Vec<usize> = (0..self.civs.len()).filter(|&i| self.civs[i].pos.dist(at) <= radius).collect();
+        if near.is_empty() {
+            return 0;
+        }
+        let n = ((near.len() as f32 * share).round() as usize).max(1);
+        // From the back, so the indices still to remove stay put.
+        for &i in near.iter().rev().take(n) {
+            let c = self.civs.swap_remove(i);
+            self.officers.push(Officer { pos: c.pos, cooldown: 1.0, dead: false, station: loadout::MILITIA, medic_used: false });
+        }
+        n
     }
 
     /// How many active `ability` buildings reach `at`.
@@ -1120,8 +1152,9 @@ impl Game {
     /// What a unit costs in total where it stands: surcharge, minus a Budget building's 20% off placement.
     fn price(&self, kind: Kind, pos: P, base: i32, upgrades: i32) -> i32 {
         let (full, placement) = if kind.on_roof() { (self.surcharged(pos, base + upgrades), self.surcharged(pos, base)) } else { (base, base) };
-        if !matches!(kind, Kind::Spikes | Kind::Oil) && self.coverage_by(Ability::Budget, pos) > 0 {
-            full - (placement as f32 * 0.2).round() as i32
+        let full = if self.coverage_by(Ability::Budget, pos) > 0 { full - (placement as f32 * 0.2).round() as i32 } else { full };
+        if kind.on_roof() && self.roof_has(self.building_under(pos), Ability::Discount) {
+            (full as f32 * 0.4).round() as i32
         } else {
             full
         }
@@ -1272,7 +1305,7 @@ impl Game {
         let list = self.tune.weapons[kind as usize].cost as i32;
         let base = match kind {
             // By roof area, up to 15 times the smallest.
-            Kind::Garrison => (self.map.buildings[building.unwrap()].area / 8.0).round().clamp(list as f32, 15.0 * list as f32) as i32,
+            Kind::Garrison => (list as f32 + 2.25 * self.map.buildings[building.unwrap()].area.sqrt()).min(15.0 * list as f32).round() as i32,
             Kind::Mortar => list + copies,
             Kind::Howitzer => list + 200 * copies,
             _ => list,
@@ -2106,7 +2139,8 @@ impl Game {
                 u.cooldown = w.reload / self.bonus(Ability::Supply, u.pos, 0.3, 0.15);
                 continue;
             }
-            let haste = self.bonus(Ability::CommandPost, u.pos, 0.25, 0.125) * self.rallied(u.pos);
+            let speed = if self.roof_has(u.building, Ability::Speed) { 1.6 } else { 1.0 };
+            let haste = speed * self.bonus(Ability::CommandPost, u.pos, 0.25, 0.125) * self.rallied(u.pos);
             let (min, max) = self.reach(u).unwrap_or((0.0, 0.0));
             let max = max * self.bonus(Ability::RadioTower, u.pos, 0.5, 0.25);
             let rate = (w.rate * haste).max(1e-3);
@@ -2159,7 +2193,8 @@ impl Game {
                                 let (a, r) = (self.rng.range(0.0, std::f32::consts::TAU), 18.0 * self.rng.f().sqrt());
                                 at = p(at.x + a.cos() * r, at.y + a.sin() * r);
                             }
-                            let delay = at.dist(u.pos) / self.tune.mortar_shell_speed.max(1.0) + i as f32 / rate;
+                            let flight = if u.kind == Kind::Howitzer { 4.0 } else { at.dist(u.pos) / self.tune.mortar_shell_speed.max(1.0) };
+                            let delay = flight + i as f32 / rate;
                             self.blasts.push(Blast { at, radius: w.radius, damage, delay, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, unit: Some(ui), from: None });
                         }
                         u.cooldown = if u.kind == Kind::Mlrs { salvo as f32 / rate } else { 1.0 / rate };
@@ -2236,13 +2271,15 @@ impl Game {
         let w = &self.tune.weapons[u.kind as usize];
         let b = u.building.map(|b| &self.map.buildings[b]);
         let (area, height) = b.map_or((0.0, 0.0), |b| (b.area, b.height));
-        let max = match u.kind {
-            Kind::Garrison => (90.0 + area.sqrt() * 4.0).min(w.range),
-            Kind::Sniper => (w.range + 4.7 * height) * [1.0, 1.73, 2.45, 3.46][u.level],
-            Kind::Mortar | Kind::FireMortar | Kind::GasMortar => w.range + 2.0 * height,
-            _ => w.range,
+        let (min, max) = match u.kind {
+            Kind::Garrison => (0.0, (30.0 + 2.625 * area.sqrt()).min(w.range)),
+            // Height reaches further, and widens the blind spot.
+            Kind::Sniper => (w.min_range + height.min(450.0), (w.range + 4.7 * height.min(450.0)) * [1.0, 1.73, 2.45, 3.46][u.level]),
+            Kind::Mortar | Kind::FireMortar | Kind::GasMortar | Kind::Mlrs => (w.min_range, w.range + 2.0 * height.min(150.0)),
+            _ => (w.min_range, w.range),
         };
-        Some((w.min_range, max))
+        let boost = if self.roof_has(u.building, Ability::Range) { 1.4 } else { 1.0 };
+        Some((min, max * boost))
     }
 
     fn run_hazards(&mut self) {
@@ -2324,13 +2361,13 @@ impl Game {
         for o in &mut officers {
             let c = self.cell(o.pos);
             // Police walk to the nearest wall under attack and stop about 12 m short of it.
-            if o.station > 0 && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 * STRAIGHT {
+            if o.station > 0 && !self.hunts(o.station) && self.to_attack[c] != UNREACHED && self.to_attack[c] > 4 * STRAIGHT {
                 if let Some(n) = self.downhill(c, &self.to_attack, false, |_, b| self.walkable(b)) {
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
             }
             // Pursuing paratroopers close in to about 40 m.
-            if o.station == 0 && self.pursue && self.to_horde.len() > c && self.to_horde[c] != UNREACHED && self.to_horde[c] > steps(40.0) {
+            if self.hunts(o.station) && self.to_horde.len() > c && self.to_horde[c] != UNREACHED && self.to_horde[c] > steps(40.0) {
                 if let Some(n) = self.downhill(c, &self.to_horde, false, |_, b| self.walkable(b)) {
                     o.pos = self.advance(o.pos, self.center(n), 13.0 * DT, |_, b| self.walkable(b));
                 }
@@ -2676,7 +2713,7 @@ mod tests {
         g.start();
         g.collapse(0);
         for i in 0..30 {
-            g.spawn_zombie(p(150.0 + i as f32, 160.0));
+            g.spawn_zombie(p(135.0 + i as f32, 125.0));
         }
         for _ in 0..1200 {
             g.step();
@@ -2885,8 +2922,45 @@ mod tests {
 }
 
 #[cfg(test)]
+mod rooftop_tests {
+    use super::*;
+
+    fn gun(kind: Kind, building: usize) -> Unit {
+        Unit { kind, pos: p(0.0, 0.0), building: Some(building), level: 0, base: 0, paid: 0, aim: 0.0, ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 }
+    }
+
+    #[test]
+    fn prices_and_reach_by_width_and_height() {
+        // A 20 m wide roof 30 m high, and a 100 m wide one 600 m high.
+        let map = Map::parse("zmap 1\nsize 900 900\nB 30 100 100 120 100 120 120 100 120\nB 600 300 300 400 300 400 400 300 400\n").unwrap();
+        let mut g = Game::new(map, 0, 1);
+        // Outside costs a fifth more.
+        assert_eq!(g.quote_unit(Kind::Garrison, p(110.0, 110.0)).unwrap().0, 60);
+        assert_eq!(g.quote_unit(Kind::Garrison, p(350.0, 350.0)).unwrap().0, 225);
+        assert_eq!(g.quote_unit(Kind::Garrison, p(350.0, 350.0)).unwrap().1, 270);
+        assert_eq!(g.reach(&gun(Kind::Garrison, 0)).unwrap().1, 82.5);
+        assert_eq!(g.reach(&gun(Kind::Garrison, 1)).unwrap().1, 262.5);
+        assert_eq!(g.reach(&gun(Kind::Sniper, 0)).unwrap(), (80.0, 541.0));
+        assert_eq!(g.reach(&gun(Kind::Sniper, 1)).unwrap(), (500.0, 2515.0));
+        assert_eq!(g.reach(&gun(Kind::Mlrs, 1)).unwrap(), (200.0, 1200.0));
+        for kind in [Kind::Turret, Kind::Railgun, Kind::Howitzer] {
+            assert_eq!(g.reach(&gun(kind, 1)).unwrap().1, g.tune.weapons[kind as usize].range);
+        }
+        g.cash = 10_000;
+        g.place(Kind::Howitzer, p(110.0, 110.0)).unwrap();
+        assert_eq!(g.quote_unit(Kind::Howitzer, p(350.0, 350.0)).unwrap().0, 600);
+    }
+}
+
+#[cfg(test)]
 mod special_tests {
     use super::*;
+
+    #[test]
+    fn all_fifteen_abilities_are_offered_by_class() {
+        let of = |class| Ability::ALL.iter().filter(|a| a.class() == class).count();
+        assert_eq!(["Civic", "Armory", "Trade", "Medic", "Airlift", "Evacuate", "Fuel"].map(of), [4, 4, 3, 1, 1, 1, 1]);
+    }
 
     /// The test map with its building (100..130) made special.
     fn game(ability: Ability) -> Game {
@@ -2952,6 +3026,69 @@ mod special_tests {
         let m = Map::parse("zmap 1\nname T\nsize 600 600\nB 9 10 10 20 10 20 20\nB 9 100 100 160 100 160 160\nB 9 200 200 230 200 230 230\nS medic 0\nS police 1\nS budget 2\n").unwrap();
         let g = Game::new(m, 0, 1);
         assert_eq!(g.specials.iter().map(|s| s.building).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    /// A gun on the special roof, walls or not.
+    fn roof_gun(g: &mut Game, kind: Kind) -> Unit {
+        g.cash = 10_000;
+        g.place(kind, p(115.0, 115.0)).unwrap();
+        g.units[0].clone()
+    }
+
+    #[test]
+    fn roof_range_and_reduced_cost_need_no_walls() {
+        let mut plain = game(Ability::Speed);
+        let base = roof_gun(&mut plain, Kind::Sniper);
+        let reach = plain.reach(&base).unwrap().1;
+        let mut g = game(Ability::Range);
+        let u = roof_gun(&mut g, Kind::Sniper);
+        assert!((g.reach(&u).unwrap().1 - 1.4 * reach).abs() < 0.1);
+        let mut g = game(Ability::Discount);
+        let u = roof_gun(&mut g, Kind::Sniper);
+        assert_eq!(u.paid, (base.paid as f32 * 0.4).round() as i32);
+        g.upgrade(u.pos).unwrap();
+        // 50 + 100 at +20%, less 60%.
+        assert_eq!(g.units[0].paid, 72);
+    }
+
+    #[test]
+    fn speed_fires_faster() {
+        let shots = |ability| {
+            let mut g = game(ability);
+            roof_gun(&mut g, Kind::Garrison);
+            g.tune.outside_delay = 0.0;
+            g.civs = vec![civ(500.0, 500.0)];
+            run(&mut g, DT);
+            g.spawn_zombie(p(150.0, 115.0));
+            g.zombies.iter_mut().for_each(|z| (z.stun, z.damage) = (1e9, -1e9));
+            let full = g.units[0].ammo;
+            run(&mut g, 2.0);
+            full - g.units[0].ammo
+        };
+        let (slow, fast) = (shots(Ability::Range), shots(Ability::Speed));
+        assert!((fast as f32 / slow as f32 - 1.6).abs() < 0.1, "{slow} {fast}");
+    }
+
+    #[test]
+    fn militia_arms_a_third_when_its_zone_is_breached() {
+        let mut g = game(Ability::Militia);
+        enclose(&mut g);
+        g.civs = (0..100).map(|i| civ(70.0 + (i % 10) as f32, 140.0 + (i / 10) as f32)).collect();
+        run(&mut g, DT);
+        assert!(g.officers.is_empty());
+        let wall = (0..g.wall_hp.len()).find(|&c| g.wall_hp[c] > 0.0).unwrap();
+        g.breach(wall);
+        g.walls_changed();
+        assert_eq!((g.officers.len(), g.civs.len()), (35, 65));
+    }
+
+    #[test]
+    fn police_can_be_told_to_pursue() {
+        let mut g = game(Ability::Police);
+        enclose(&mut g);
+        assert!(!g.hunts(1));
+        g.specials[0].pursue = true;
+        assert!(g.hunts(1));
     }
 
     #[test]
@@ -3052,8 +3189,8 @@ mod special_tests {
         let used = |g: Game| magazine(&g.tune, Kind::Garrison, 0) - g.units[0].ammo;
         let (plain, boosted) = (used(fire(Ability::Medic, near)), used(fire(Ability::CommandPost, near)));
         assert!((19..=22).contains(&plain) && (24..=28).contains(&boosted), "{plain} {boosted}");
-        // garrison range here is 210 m; this zombie is about 270 m away
-        let far = p(115.0, 385.0);
+        // garrison range here is 109 m; this zombie is about 135 m away
+        let far = p(115.0, 250.0);
         assert_eq!(used(fire(Ability::Medic, far)), 0);
         assert!(used(fire(Ability::RadioTower, far)) > 0);
         for (ability, wait) in [(Ability::Medic, 6.0), (Ability::Supply, 6.0 / 1.3)] {

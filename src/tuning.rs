@@ -233,7 +233,7 @@ pub const WEAPONS: [Weapon; 23] = [
     w(500, 200.0, 160.0, 1, 15.0, 0, 0.0, 0.0, 0.0, 0.0),          // C4 (reload: arming time)
     w(100, 10.0, 0.0, 1, 12.0, 10, 1.0, 0.0, 420.0, 0.0),          // Railgun
     w(400, 50.0, 140.0, 2, 30.0, 3, 4.0 / 60.0, 500.0, 6500.0, 0.0), // Howitzer
-    w(200, 10.0, 22.0, 12, 60.0, 2, 4.0, 160.0, 1200.0, 0.0),      // MLRS
+    w(200, 10.0, 22.0, 12, 60.0, 2, 4.0, 200.0, 900.0, 0.0),       // MLRS
     w(120, 10.0, 20.0, 4, 20.0, 3, 5.0 / 60.0, 160.0, 600.0, 8.0), // Fire Mortar
     w(90, 0.0, 50.0, 4, 20.0, 3, 5.0 / 60.0, 160.0, 600.0, 6.0),   // Gas Mortar
     w(10, 0.0, 45.0, 1, 3.0, 0, 0.0, 0.0, 3.0, 8.0),               // Chemical Mine
@@ -285,6 +285,21 @@ mod tests {
         ] {
             let w = WEAPONS[row];
             assert_eq!((w.radius, w.reload, w.magazine, w.lasts), (radius, delay, count, lasts), "row {row}");
+        }
+        // docs/ROOFTOP_WEAPONS.md: price, damage, shots per second, blind spot, reach.
+        for (k, cost, damage, rate, min, max) in [
+            (K::Garrison, 15, 5.0, 20.0, 0.0, 262.5),
+            (K::Sniper, 50, 80.0, 2.5, 50.0, 400.0),
+            (K::Mortar, 75, 10.0, 5.0 / 60.0, 160.0, 600.0),
+            (K::Turret, 90, 4.0, 100.0, 0.0, 75.0),
+            (K::GasMortar, 90, 0.0, 5.0 / 60.0, 160.0, 600.0),
+            (K::Railgun, 100, 10.0, 1.0, 0.0, 420.0),
+            (K::FireMortar, 120, 10.0, 5.0 / 60.0, 160.0, 600.0),
+            (K::Mlrs, 200, 10.0, 4.0, 200.0, 900.0),
+            (K::Howitzer, 400, 50.0, 4.0 / 60.0, 500.0, 6500.0),
+        ] {
+            let w = WEAPONS[k as usize];
+            assert_eq!((w.cost, w.damage, w.rate, w.min_range, w.range), (cost, damage, rate, min, max), "{}", k.name());
         }
         assert_eq!(WEAPONS[K::Oil as usize].lasts, 12.0);
         assert_eq!((WEAPONS[K::Mine as usize].damage, WEAPONS[K::C4 as usize].damage, WEAPONS[CRUISE].damage), (40.0, 200.0, 100.0));
