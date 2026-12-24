@@ -15,6 +15,11 @@ const PIT_PULL: usize = 150;
 pub const DT: f32 = 0.05;
 /// `Civ::goal` of someone on the run from a broken zone to another one.
 const EVACUATING: u16 = u16::MAX;
+/// Ran into a wall while fleeing: make for the nearest gate, whatever is that way.
+const TO_GATE: u16 = u16::MAX - 1;
+/// Stage 1 opens gently: each horde is this share of `outbreak_size`, and they rise this far apart.
+const FIRST_STAGE_HORDE: f32 = 0.4;
+const FIRST_STAGE_GAP: f32 = 5.0;
 /// Walkable m² below which a stage gets a single outbreak (Helsinki stage 1).
 const SMALL_STAGE: f32 = 250_000.0;
 pub const MAX_ZONES: usize = 4;
@@ -326,6 +331,8 @@ pub struct Game {
     pub officers: Vec<Officer>,
     pub vehicles: Vec<Vehicle>,
     pub outbreaks: Vec<P>,
+    /// The fallen (bitten, or a later horde) and when they stand up.
+    pub rising: Vec<(f32, P)>,
     pub blasts: Vec<Blast>,
     pub hazards: Vec<Hazard>,
     pub fx: Vec<Fx>,
@@ -609,6 +616,7 @@ impl Game {
             officers: Vec::new(),
             vehicles: Vec::new(),
             outbreaks: Vec::new(),
+            rising: Vec::new(),
             blasts: Vec::new(),
             hazards: Vec::new(),
             fx: Vec::new(),
@@ -1134,6 +1142,9 @@ impl Game {
         // Corners past the edge land on it.
         let poly: Vec<P> = poly.into_iter().map(|q| self.into_stage(q)).collect();
         let (cost, land, length) = self.quote_wall(&poly, closed);
+        if closed && sides_cross(&poly) {
+            return Err("The sides cross");
+        }
         if closed {
             if self.zone_count() >= self.max_zones() && !self.touches_zone(&poly) {
                 return Err("No safe zone slot left");
@@ -1301,11 +1312,40 @@ impl Game {
         Ok(())
     }
 
+    /// Every spot along the walls that takes a gate.
+    pub fn gate_spots(&self) -> Vec<P> {
+        let mut out = Vec::new();
+        for (a, b) in self.zones.iter().flat_map(|z| Self::edges(&z.poly, z.closed)) {
+            let n = (a.dist(b) / CELL).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let t = i as f32 / n as f32;
+                if let Ok(c) = self.gate_spot(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) {
+                    out.push(self.center(c));
+                }
+            }
+        }
+        out
+    }
+
+    /// Where a gate clicked at `at` goes: there, or the nearest spot within 15 m that takes one.
+    pub fn gate_snap(&self, at: P) -> P {
+        match self.gate_spot(at) {
+            Ok(_) | Err("There is already a gate here") => at,
+            Err(_) => self.gate_spots().into_iter().filter(|q| q.dist(at) <= 15.0).min_by(|a, b| a.dist(at).total_cmp(&b.dist(at))).unwrap_or(at),
+        }
+    }
+
     /// The wall cell a gate clicked at `at` would sit on, or why there can't be one.
     pub fn gate_spot(&self, at: P) -> Result<usize, &'static str> {
         let cells = self.gate_cells(at);
         let Some(&c) = cells.iter().min_by(|a, b| self.center(**a).dist(at).total_cmp(&self.center(**b).dist(at))) else {
-            return Err("Click on a wall");
+            // The line may be there with no wall built, where a building or rubble stands.
+            let on_line = self.zones.iter().flat_map(|z| Self::edges(&z.poly, z.closed)).any(|(a, b)| segment_dist(at, a, b) <= CELL * 1.5);
+            return Err(match self.terrain[self.cell(at)] {
+                Terrain::Building if on_line => "This part runs through a building",
+                Terrain::Rubble if on_line => "This part runs through rubble",
+                _ => "Click on a wall",
+            });
         };
         if self.gate[c] {
             return Err("There is already a gate here");
@@ -1691,22 +1731,39 @@ impl Game {
         self.units = units;
         self.delay_ships();
         self.clear_outbreaks();
-        for o in self.outbreaks.clone() {
+        let first = self.stage == 1;
+        let size = if first { (self.tune.outbreak_size as f32 * FIRST_STAGE_HORDE).ceil() as u32 } else { self.tune.outbreak_size };
+        for (k, o) in self.outbreaks.clone().into_iter().enumerate() {
+            let wait = if first { k.min(2) as f32 * FIRST_STAGE_GAP } else { 0.0 };
             let mut made = 0;
             // The search widens, so walling in a ring only pushes the outbreak outwards.
             for i in 0..20_000 {
-                if made == self.tune.outbreak_size {
+                if made == size {
                     break;
                 }
                 let r = 25.0 + i as f32 / 20.0;
                 let q = p(o.x + self.rng.range(-r, r), o.y + self.rng.range(-r, r));
                 let c = self.cell(q);
                 if self.walkable(c) && self.inside[c] == 0 {
-                    self.spawn_zombie(q);
+                    if wait > 0.0 {
+                        self.rising.push((wait, q));
+                    } else {
+                        self.spawn_zombie(q);
+                    }
                     made += 1;
                 }
             }
         }
+    }
+
+    fn rise(&mut self) {
+        let mut up = Vec::new();
+        let now = self.time + 1e-3;
+        self.rising.retain(|&(due, q)| due > now || {
+            up.push(q);
+            false
+        });
+        up.into_iter().for_each(|q| self.spawn_zombie(q));
     }
 
     pub fn spawn_zombie(&mut self, pos: P) {
@@ -1994,10 +2051,15 @@ impl Game {
             }
             let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
             // Looking around is staggered: each one checks every eighth step (0.4 s).
-            if (self.tick + i) % 8 == 0 && self.scare(civ.pos).is_some() {
-                // A moment of shock the first time (panic above 4 means not moving yet).
-                let shock = if civ.panic == 0.0 { civ.off.x.abs() * self.tune.civ_reaction } else { 0.0 };
-                civ.panic = civ.panic.max(4.0 + shock);
+            if (self.tick + i) % 8 == 0 {
+                if self.scare(civ.pos).is_some() {
+                    // A moment of shock the first time (panic above 4 means not moving yet).
+                    let shock = if civ.panic == 0.0 { civ.off.x.abs() * self.tune.civ_reaction } else { 0.0 };
+                    civ.panic = civ.panic.max(4.0 + shock);
+                } else if civ.panic == 0.0 {
+                    // While calm, `dir` is the way away from danger sensed further off, or nothing.
+                    civ.dir = if sheltered { p(0.0, 0.0) } else { self.wary(civ.pos) };
+                }
             }
             civ.panic = (civ.panic - DT).max(0.0);
             // Their zone is broken into: they make for another, not all at once, and a few the wrong way.
@@ -2034,7 +2096,7 @@ impl Game {
             } else if !sheltered && self.to_gate[c] != UNREACHED && panicked {
                 let next = self.downhill(c, &self.to_gate, false, step);
                 // Do not run towards the zombies to reach a gate.
-                let threat = if next.is_some() { self.scare(civ.pos) } else { None };
+                let threat = if next.is_some() && civ.goal != TO_GATE { self.scare(civ.pos) } else { None };
                 target = next.filter(|&n| {
                     threat.map_or(true, |z| {
                         let q = self.center(n);
@@ -2043,24 +2105,30 @@ impl Game {
                 });
             }
             if target.is_none() && panicked {
-                if civ.panic <= 4.0 {
-                    self.flee(civ, i, speed);
+                if civ.panic <= 4.0 && self.flee(civ, i, speed) && !sheltered && self.to_gate[c] != UNREACHED && civ.goal != EVACUATING {
+                    civ.goal = TO_GATE;
                 }
                 continue;
             }
             if panicked {
                 // Panic breaks the formation.
-                if civ.goal != EVACUATING {
+                if civ.goal != EVACUATING && (civ.goal != TO_GATE || sheltered) {
                     civ.goal = 0;
                 }
             } else if target.is_none() {
+                if civ.goal == TO_GATE {
+                    civ.goal = 0;
+                }
                 target = self.ordered(civ, c, sheltered);
                 match target {
                     Some(_) if self.goals.get((civ.goal as usize).wrapping_sub(1)).is_some_and(|g| g.order == Order::Corridor) => speed = self.tune.civ_panic_speed,
                     Some(_) => {}
                     None if self.goals.iter().any(|g| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius) => continue,
                     // A gate close by is worth walking to; everyone else just strolls.
-                    None if !sheltered && self.to_gate[c] <= steps(60.0) => target = self.downhill(c, &self.to_gate, false, step),
+                    None if !sheltered && self.to_gate[c] <= steps(60.0) => {
+                        // Not if that leads towards the danger.
+                        target = self.downhill(c, &self.to_gate, false, step).filter(|&n| (self.center(n).x - civ.pos.x) * civ.dir.x + (self.center(n).y - civ.pos.y) * civ.dir.y >= 0.0);
+                    }
                     None => {}
                 }
                 if target.is_none() {
@@ -2069,7 +2137,13 @@ impl Game {
                         self.settle(civ, i, c, speed);
                         continue;
                     }
-                    self.wander(civ, i, speed * 0.7);
+                    let next = self.clamp(p(civ.pos.x + civ.dir.x * speed * DT, civ.pos.y + civ.dir.y * speed * DT));
+                    let n = self.cell(next);
+                    if !sheltered && (civ.dir.x != 0.0 || civ.dir.y != 0.0) && (n == c || self.civ_step(c, n)) {
+                        civ.pos = next;
+                    } else {
+                        self.wander(civ, i, speed * 0.7);
+                    }
                     continue;
                 }
             }
@@ -2932,6 +3006,9 @@ impl Game {
         let mut civs = std::mem::take(&mut self.civs);
         civs.retain(|c| self.terrain[self.cell(c.pos)] != Terrain::Water);
         self.civs = civs;
+        let mut rising = std::mem::take(&mut self.rising);
+        rising.retain(|r| self.terrain[self.cell(r.1)] != Terrain::Water);
+        self.rising = rising;
         let mut officers = std::mem::take(&mut self.officers);
         officers.retain(|o| self.terrain[self.cell(o.pos)] != Terrain::Water);
         self.officers = officers;
@@ -2992,9 +3069,16 @@ impl Game {
         if !turned.is_empty() {
             self.last_infection = self.time;
         }
-        for q in turned {
-            self.spawn_zombie(q);
-        }
+        let due = self.time + self.tune.turn_delay;
+        self.rising.extend(turned.into_iter().map(|q| (due, q)));
+        self.rise();
+    }
+
+    /// Seconds until the last stragglers drop, once that is worth showing: not during the opening.
+    pub fn dying_in(&self) -> Option<u32> {
+        let quiet = self.time - self.last_infection;
+        let few = !self.zombies.is_empty() && self.zombies.len() <= self.tune.die_out_count as usize;
+        (self.phase == Phase::Battle && few && self.rising.is_empty() && self.time >= 30.0 && quiet >= 5.0).then(|| (self.tune.die_out_wait - quiet).max(0.0).ceil() as u32)
     }
 
     fn die_out(&mut self) {
@@ -3012,12 +3096,12 @@ impl Game {
     fn check_end(&mut self) {
         if self.saved_percent() < 4.0 {
             self.phase = Phase::Lost;
-        } else if self.zombies.is_empty() || self.civs.is_empty() {
+        } else if self.zombies.is_empty() && self.rising.is_empty() || self.civs.is_empty() {
             // No civilians left in the city but enough flown out: the score is final.
             self.phase = Phase::Won;
         } else {
             // Horde cut off from everyone (blown bridges): count down and call it.
-            let stuck = self.tick > 20 && self.zombies.iter().all(|z| {
+            let stuck = self.tick > 20 && self.rising.is_empty() && self.zombies.iter().all(|z| {
                 let c = self.cell(z.pos);
                 self.prey[c] == UNREACHED && (z.kind != Mutant::Swimmer || self.swim[c] == UNREACHED)
             });
@@ -3058,6 +3142,19 @@ fn wall_upgrade_price(base: i32) -> i32 {
 fn angle_between(a: f32, b: f32) -> f32 {
     let d = (a - b).rem_euclid(std::f32::consts::TAU);
     d.min(std::f32::consts::TAU - d)
+}
+
+pub fn sides_cross(poly: &[P]) -> bool {
+    let turn = |a: P, b: P, c: P| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let n = poly.len();
+    let side = |i: usize| (poly[i], poly[(i + 1) % n]);
+    // Neighbouring sides share a corner and cannot cross.
+    (0..n).any(|i| {
+        (i + 2..n).filter(|&j| i > 0 || j < n - 1).any(|j| {
+            let ((a, b), (c, d)) = (side(i), side(j));
+            turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0
+        })
+    })
 }
 
 pub fn segment_dist(q: P, a: P, b: P) -> f32 {
@@ -4122,6 +4219,8 @@ mod stage_and_tuning_tests {
         assert_eq!((g.cash, g.sp), (cash * 2, 9));
         g.refund_all();
         assert_eq!(g.cash, cash * 2);
+        // Stage 1 opens smaller, so the full size is checked on a later one.
+        g.stage = 2;
         g.start();
         assert_eq!(g.zombies.len(), 4 * g.outbreaks.len());
         (g.tune.zombie_speed_min, g.tune.zombie_speed_max) = (5.0, 5.0);
@@ -4486,5 +4585,132 @@ mod horde_bench {
             steps += 1;
         }
         println!("paris stage {}: {count} hordes, {} people at start, avg {:.2} ms, worst {worst:.1} ms over {steps} steps", g.stage, g.initial_civs, total / steps as f64);
+    }
+}
+
+#[cfg(test)]
+mod behaviour_tests {
+    use super::*;
+
+    fn civ(x: f32, y: f32) -> Civ {
+        Civ { pos: p(x, y), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }
+    }
+
+    /// An empty test map with one civilian far off and no die-out.
+    fn quiet() -> Game {
+        let mut g = Game::new(tests::test_map(), 0, 3);
+        g.outbreaks.clear();
+        (g.tune.die_out_count, g.cash) = (0, 100_000);
+        g.civs = vec![civ(500.0, 500.0)];
+        g.initial_civs = 1;
+        g
+    }
+
+    fn run(g: &mut Game, secs: f32) {
+        for _ in 0..(secs / DT) as usize {
+            g.step();
+        }
+    }
+
+    #[test]
+    fn the_bitten_fall_and_rise_later() {
+        let mut g = quiet();
+        g.civs.push(civ(100.0, 500.0));
+        g.initial_civs = 2;
+        g.start();
+        g.tune.zombie_speed_min = 0.0;
+        g.tune.zombie_speed_max = 0.0;
+        g.spawn_zombie(p(100.0, 500.0));
+        run(&mut g, 0.1);
+        assert_eq!((g.civs.len(), g.zombies.len(), g.rising.len()), (1, 1, 1));
+        run(&mut g, 1.5);
+        assert_eq!((g.zombies.len(), g.rising.len()), (2, 0));
+    }
+
+    #[test]
+    fn stage_one_hordes_come_one_after_another() {
+        let mut g = quiet();
+        g.outbreaks = vec![p(100.0, 100.0), p(100.0, 500.0), p(200.0, 300.0)];
+        g.start();
+        let horde = (g.tune.outbreak_size as f32 * FIRST_STAGE_HORDE).ceil() as usize;
+        assert_eq!((g.zombies.len(), g.rising.len()), (horde, 2 * horde));
+        run(&mut g, 5.1);
+        assert_eq!(g.rising.len(), horde);
+        run(&mut g, 5.0);
+        assert!(g.rising.is_empty());
+    }
+
+    #[test]
+    fn danger_further_off_is_walked_away_from_and_fire_panics() {
+        let mut g = quiet();
+        g.civs = vec![civ(100.0, 300.0)];
+        g.start();
+        g.spawn_zombie(p(160.0, 300.0));
+        g.zombies[0].stun = 1e9;
+        run(&mut g, 4.0);
+        assert!(g.civs[0].pos.x < 95.0 && g.civs[0].panic == 0.0, "{}", g.civs[0].pos.x);
+        // Kept alive out of the way: with no zombies left the battle is over.
+        g.zombies[0].pos = p(20.0, 20.0);
+        let at = p(g.civs[0].pos.x + 30.0, 300.0);
+        g.hazards.push(Hazard { at, radius: 10.0, left: 5.0, effect: Effect::Fire(1.0, 5.0) });
+        let from = g.civs[0].pos.x;
+        run(&mut g, 2.0);
+        assert!(g.civs[0].panic > 0.0 && g.civs[0].pos.x < from - 8.0);
+    }
+
+    /// Fleeing into their own zone's wall, people make for its gate.
+    #[test]
+    fn a_wall_in_the_way_sends_the_fleeing_to_a_gate() {
+        let mut g = quiet();
+        g.add_wall(vec![p(130.0, 250.0), p(230.0, 250.0), p(230.0, 350.0), p(130.0, 350.0)], true).unwrap();
+        g.add_gate(p(180.0, 350.0)).unwrap();
+        g.civs = vec![civ(120.0, 300.0)];
+        g.start();
+        // West of them, so they run east, into the wall.
+        g.spawn_zombie(p(95.0, 300.0));
+        g.zombies[0].stun = 1e9;
+        run(&mut g, 20.0);
+        assert!(g.sheltered(g.civs[0].pos), "{:?}", (g.civs[0].pos.x, g.civs[0].pos.y));
+    }
+
+    #[test]
+    fn people_walking_in_at_a_gate_move_on_inside() {
+        let mut g = quiet();
+        g.add_wall(vec![p(420.0, 250.0), p(540.0, 250.0), p(540.0, 350.0), p(420.0, 350.0)], true).unwrap();
+        g.add_gate(p(420.0, 300.0)).unwrap();
+        g.civs = (0..100).map(|i| Civ { off: p(i as f32 / 100.0 - 0.5, 0.0), ..civ(380.0 + (i % 10) as f32, 295.0 + (i / 10) as f32) }).collect();
+        g.initial_civs = 100;
+        g.start();
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies[0].stun = 1e9;
+        run(&mut g, 60.0);
+        let inside = g.civs.iter().filter(|c| g.sheltered(c.pos)).count();
+        let near = g.civs.iter().filter(|c| g.sheltered(c.pos) && c.pos.dist(p(420.0, 300.0)) < 9.0).count();
+        assert!(inside == 100 && near < 25, "{inside} in, {near} by the gate");
+    }
+
+    #[test]
+    fn gates_say_why_not_and_snap_and_zones_may_not_cross() {
+        let mut g = quiet();
+        assert_eq!(g.add_wall(vec![p(10.0, 10.0), p(100.0, 100.0), p(100.0, 10.0), p(10.0, 100.0)], true), Err("The sides cross"));
+        // The test map's building is 100..130 square; this wall's west side runs through it.
+        g.add_wall(vec![p(115.0, 40.0), p(215.0, 40.0), p(215.0, 190.0), p(115.0, 190.0)], true).unwrap();
+        assert_eq!(g.gate_spot(p(115.0, 115.0)), Err("This part runs through a building"));
+        let at = p(115.0, 130.0);
+        let snapped = g.gate_snap(at);
+        assert!(g.gate_spot(at).is_err() && g.gate_spot(snapped).is_ok() && snapped.dist(at) <= 15.0);
+    }
+
+    #[test]
+    fn the_die_out_counts_down() {
+        let mut g = quiet();
+        g.tune.die_out_count = 100;
+        g.start();
+        g.spawn_zombie(p(20.0, 20.0));
+        g.zombies[0].stun = 1e9;
+        run(&mut g, 10.0);
+        assert_eq!(g.dying_in(), None, "not during the opening");
+        run(&mut g, 30.0);
+        assert!(matches!(g.dying_in(), Some(19..=21)), "{:?}", g.dying_in());
     }
 }

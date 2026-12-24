@@ -68,6 +68,7 @@ const KNOBS: &[Knob] = &[
     ("Mosh pit every (s, 0 off)", 5.0, 0.0, 300.0, |t| Value::Real(&mut t.mosh_interval)),
     ("Wall warning at health", 0.05, 0.05, 0.9, |t| Value::Real(&mut t.wall_warning)),
     ("Die out at zombies left", 10.0, 0.0, 500.0, |t| Value::Whole(&mut t.die_out_count)),
+    ("Bitten rise after (s)", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.turn_delay)),
     ("Die out after quiet (s)", 10.0, 10.0, 600.0, |t| Value::Real(&mut t.die_out_wait)),
     ("Mosh pits from stage", 1.0, 1.0, 20.0, |t| Value::Whole(&mut t.mosh_from_stage)),
     ("Cash multiplier", 0.25, 0.0, 10.0, |t| Value::Real(&mut t.cash_multiplier)),
@@ -458,6 +459,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 }
             }
             out.push(button(w - 372.0, h - BOTTOM + 24.0, 128.0, 22.0, k(Act::Classes, "Classes"), "", Action::Classes, app.classes));
+            out.push(button(w - 372.0, h - BOTTOM + 70.0, 128.0, 22.0, "Ranges", "", Action::Ranges, app.ranges));
             out.push(button(w - 372.0, h - BOTTOM + 47.0, 128.0, 22.0, k(Act::Panel, "Control"), "", Action::Panel, false));
             let x = w - 232.0;
             out.push(button(x, h - BOTTOM + 18.0, 220.0, 28.0, k(Act::Ready, "READY"), "", Action::Ready, true));
@@ -483,6 +485,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
             }
             let x = w - 132.0;
             out.push(button(x, h - 218.0, 120.0, 26.0, k(Act::Classes, "Classes"), "", Action::Classes, app.classes));
+            out.push(button(x, h - 274.0, 120.0, 26.0, "Ranges", "", Action::Ranges, app.ranges));
             out.push(button(x, h - 246.0, 120.0, 26.0, k(Act::Panel, "Control"), "", Action::Panel, false));
             for (i, (a, what, s)) in [(Act::Speed1, "1/2x", 0.5), (Act::Speed2, "1x", 1.0), (Act::Speed3, "2x", 2.0), (Act::Speed4, "4x", 4.0), (Act::Speed5, "8x", 8.0)].into_iter().enumerate() {
                 out.push(button(x, h - 190.0 + i as f32 * 28.0, 120.0, 26.0, format!("{} {what}", app.keys.label(a)), "", Action::Speed(s), app.speed == s));
@@ -755,6 +758,11 @@ fn ghost(app: &App) {
             tips.push((help, DIM));
         }
         Tool::Gate => {
+            for q in g.gate_spots() {
+                let s = cam.to_screen(q);
+                draw_circle(s.x, s.y, 3.0, Color::new(0.2, 1.0, 0.35, 1.0));
+            }
+            view::circle(cam, g.gate_snap(at), 5.0, 2.0, WHITE);
             tips.push(("Gate".into(), INK));
             tips.push(price(app.gate_quote(at)));
         }
@@ -934,22 +942,16 @@ pub fn draw(app: &App) {
     let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, g.max_coverage() * 100.0);
     centered(&cov, w * 0.5, 20.0, 20.0, INK);
     let zones = g.zone_count();
-    let (safe, color) = if g.phase != Phase::Planning {
-        (format!("CIVILIANS SAFE: {:.1}% - NEED 4% - ZONES {zones}/{}", g.saved_percent(), g.max_zones()), INK)
-    } else {
-        // Behind walls now, and with the zone being drawn.
-        let drawn = drawn_zone(app);
-        let behind = |q: &P| g.inside[g.cell(*q)] > 0;
-        let percent = |n: usize| 100.0 * n as f32 / g.initial_civs.max(1) as f32;
-        let now = percent(g.civs.iter().filter(|c| behind(&c.pos)).count());
-        match drawn {
-            Some(poly) => {
-                let after = percent(g.civs.iter().filter(|c| behind(&c.pos) || point_in(&poly, c.pos)).count());
-                (format!("CIVILIANS SAFE: {now:.0}% -> {after:.0}%"), Color::new(0.45, 1.0, 0.55, 1.0))
-            }
-            None => (format!("CIVILIANS SAFE: {now:.0}% - NEED 4% - ZONES {zones}/{}", g.max_zones()), INK),
-        }
+    // The same words in planning and battle: who is left, and who of them is behind walls.
+    let drawn = if g.phase == Phase::Planning { drawn_zone(app) } else { None };
+    let percent = |n: usize| 100.0 * n as f32 / g.initial_civs.max(1) as f32;
+    let now = percent(g.civs.iter().filter(|c| g.sheltered(c.pos)).count());
+    let (walls, color) = match drawn {
+        Some(poly) => (format!("{now:.0}% -> {:.0}%", percent(g.civs.iter().filter(|c| g.sheltered(c.pos) || point_in(&poly, c.pos)).count())), Color::new(0.45, 1.0, 0.55, 1.0)),
+        None => (format!("{now:.0}%"), INK),
     };
+    // Rounded down, so a loss never reads as meeting the need.
+    let safe = format!("CIVILIANS LEFT {:.0}% (BEHIND WALLS {walls}) - NEED 4% - ZONES {zones}/{}", g.saved_percent().floor(), g.max_zones());
     centered(&safe, w * 0.5, 40.0, 20.0, color);
 
     let stats = stats_box(w);
@@ -996,8 +998,9 @@ pub fn draw(app: &App) {
         }
     }
 
-    if g.dying_out && g.phase == Phase::Battle {
-        centered("The last zombies are dying out", w * 0.5, 74.0, 24.0, GREEN);
+    if let Some(left) = g.dying_in() {
+        let line = if left == 0 { "The last zombies are dying out".into() } else { format!("Last zombies die out in {left} s") };
+        centered(&line, w * 0.5, 74.0, 24.0, GREEN);
     }
 
     if matches!(g.phase, Phase::Won | Phase::Lost) {

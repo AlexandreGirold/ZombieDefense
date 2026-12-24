@@ -34,6 +34,8 @@ pub struct Tuning {
     pub zombie_hp_max: f32,
     pub bite_wall_dps: f32,
     pub outbreak_size: u32,
+    /// Seconds a bitten person lies before rising as a zombie.
+    pub turn_delay: f32,
     /// Stragglers die out once this few are left and nobody has been bitten for `die_out_wait` seconds. 0 turns it off.
     pub die_out_count: u32,
     pub die_out_wait: f32,
@@ -117,6 +119,7 @@ impl Default for Tuning {
             zombie_hp_max: 30.0,
             bite_wall_dps: 12.0,
             outbreak_size: 25,
+            turn_delay: 1.5,
             die_out_count: 100,
             die_out_wait: 60.0,
             show_outbreaks: 0,

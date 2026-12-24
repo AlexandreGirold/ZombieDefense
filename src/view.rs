@@ -1125,7 +1125,7 @@ pub struct Effect {
 }
 
 /// Everything that changes rarely: city, bodies, buildings, stain, zones, gun reach, glows, terrain view.
-fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, h: &Handles, held: &[usize], tinted: &HashMap<usize, [u8; 3]>) {
+fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: &Handles, held: &[usize], tinted: &HashMap<usize, [u8; 3]>) {
     let o = cam.to_screen(p(0.0, 0.0));
     let stretched = |t: &Texture2D, size: Vec2| draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
     let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
@@ -1170,22 +1170,24 @@ fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, h: &Handles, held: &[u
         }
     }
     fill.flush();
-    if cam.quality > 0 {
-        stretched(&h.range, vec2(h.range.width(), h.range.height()) * RANGE_CELL * cam.zoom);
-    }
-    let thin = Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 90);
-    for u in g.units.iter().filter(|u| !u.dead) {
-        let Some((lo, hi)) = g.reach(u) else { continue };
-        if let Some(half) = u.kind.cone() {
-            for side in [-half, half] {
-                let at = |d: f32| p(u.pos.x + (u.aim + side).cos() * d, u.pos.y + (u.aim + side).sin() * d);
-                line(cam, at(lo), at(hi), 1.0, thin);
-            }
-            continue;
+    if show_ranges {
+        if cam.quality > 0 {
+            stretched(&h.range, vec2(h.range.width(), h.range.height()) * RANGE_CELL * cam.zoom);
         }
-        circle(cam, u.pos, hi, 1.0, thin);
-        if lo > 0.0 {
-            circle(cam, u.pos, lo, 1.0, thin);
+        let thin = Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 90);
+        for u in g.units.iter().filter(|u| !u.dead) {
+            let Some((lo, hi)) = g.reach(u) else { continue };
+            if let Some(half) = u.kind.cone() {
+                for side in [-half, half] {
+                    let at = |d: f32| p(u.pos.x + (u.aim + side).cos() * d, u.pos.y + (u.aim + side).sin() * d);
+                    line(cam, at(lo), at(hi), 1.0, thin);
+                }
+                continue;
+            }
+            circle(cam, u.pos, hi, 1.0, thin);
+            if lo > 0.0 {
+                circle(cam, u.pos, lo, 1.0, thin);
+            }
         }
     }
     if view > 0 {
@@ -1229,10 +1231,10 @@ struct Handles {
 }
 
 /// Changes whenever the cached layer must be drawn again (battle history aside).
-fn layer_key(cam: &Cam, g: &Game, view: u8, range_key: &[[f32; 4]]) -> u64 {
+fn layer_key(cam: &Cam, g: &Game, view: u8, show_ranges: bool, range_key: &[[f32; 4]]) -> u64 {
     let mut h = DefaultHasher::new();
     let floats = [cam.center.x, cam.center.y, cam.zoom, cam.screen.0, cam.screen.1];
-    (floats.map(f32::to_bits), cam.quality, view, g.stage, g.ruins.len()).hash(&mut h);
+    (floats.map(f32::to_bits), cam.quality, view, show_ranges, g.stage, g.ruins.len()).hash(&mut h);
     for u in &g.units {
         (u.building, u.dead, cone_aim(u).to_bits(), u.pos.x.to_bits(), u.level).hash(&mut h);
     }
@@ -1247,7 +1249,7 @@ fn layer_key(cam: &Cam, g: &Game, view: u8, range_key: &[[f32; 4]]) -> u64 {
     h.finish()
 }
 
-pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
+pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, show_ranges: bool, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
     // Special buildings keep their class colour; buildings a unit sits in are dark teal.
     let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
     let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
@@ -1276,7 +1278,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, wal
             range: gfx.live.range.clone(),
             bodies: gfx.live.bodies.clone(),
         };
-        Some((h, layer_key(cam, g, view, &gfx.live.range_key)))
+        Some((h, layer_key(cam, g, view, show_ranges, &gfx.live.range_key)))
     }) else {
         return;
     };
@@ -1309,7 +1311,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, wal
             }
         }
     });
-    let ground = || layer(cam, g, city, view, &h, &held, &tinted);
+    let ground = || layer(cam, g, city, view, show_ranges, &h, &held, &tinted);
     match rt {
         None => ground(),
         Some(rt) => {
@@ -1403,6 +1405,11 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, wal
             Mutant::Giant => (Color::from_rgba(255, 60, 40, 255), 3.0),
         };
         put(trail.at(&trail.zombies, i, z.pos), 1.7 * size, 3.4 * size, color);
+    }
+    for &(due, q) in &g.rising {
+        if due - g.time <= g.tune.turn_delay {
+            dot(cam, q, 2.2, 3.0, Color::new(0.75, 0.35, 0.8, 1.0));
+        }
     }
     for (i, of) in g.officers.iter().enumerate() {
         put(trail.at(&trail.officers, i, of.pos), 2.2, 4.0, Color::new(0.35, 0.6, 1.0, 1.0));
@@ -1566,9 +1573,9 @@ mod tests {
             let mut g = Game::new(map.clone(), 0, 1);
             g.cash = 10_000;
             g.place(kind, p(115.0, 115.0)).unwrap();
-            let before = layer_key(&cam, &g, 0, &[]);
+            let before = layer_key(&cam, &g, 0, false, &[]);
             g.units[0].aim += 1.0;
-            assert_eq!(layer_key(&cam, &g, 0, &[]) == before, same, "{kind:?}");
+            assert_eq!(layer_key(&cam, &g, 0, false, &[]) == before, same, "{kind:?}");
         }
     }
 

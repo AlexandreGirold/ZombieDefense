@@ -323,6 +323,13 @@ impl Game {
             (x, y, n) = (x + (civ.pos.x - z.x) * w, y + (civ.pos.y - z.y) * w, n + 1);
             n < 32
         });
+        for h in self.fires(civ.pos) {
+            // A fire pushes like a zombie at its edge.
+            let (dx, dy) = (civ.pos.x - h.at.x, civ.pos.y - h.at.y);
+            let d = (dx.hypot(dy) - h.radius).max(1.0);
+            let w = 1.0 / ((d * d + 4.0) * dx.hypot(dy).max(1.0)) * d;
+            (x, y, n) = (x + dx * w, y + dy * w, n + 1);
+        }
         if n == 0 && (civ.dir.x != 0.0 || civ.dir.y != 0.0) {
             return civ.dir;
         }
@@ -344,7 +351,9 @@ impl Game {
     }
 
     /// One panicked step.
-    pub(super) fn flee(&self, civ: &mut Civ, i: u64, speed: f32) {
+    /// True if a standing wall was in the way.
+    pub(super) fn flee(&self, civ: &mut Civ, i: u64, speed: f32) -> bool {
+        let mut walled = false;
         let c = self.cell(civ.pos);
         if (self.tick + i) % 8 == 0 || civ.dir.x == 0.0 && civ.dir.y == 0.0 {
             civ.dir = self.escape(civ, i);
@@ -357,8 +366,9 @@ impl Game {
             let n = self.cell(next);
             if next.dist(civ.pos) > 0.01 && (n == c || self.civ_step(c, n)) {
                 civ.pos = next;
-                return;
+                return walled;
             }
+            walled |= self.wall_hp[n] > 0.0;
             // Blocked: think again, then try anything.
             civ.dir = if attempt == 0 {
                 self.escape(civ, i ^ self.tick)
@@ -367,10 +377,30 @@ impl Game {
                 p(a.cos(), a.sin())
             };
         }
+        walled
     }
 
-    /// Is a zombie close enough, and in view, to set off panic? Returns where.
+    /// The way away from a zombie within twice the panic radius, seen or not; zero if there is none.
+    pub(super) fn wary(&self, at: P) -> P {
+        let mut away = p(0.0, 0.0);
+        self.zombies_near(at, 2.0 * self.tune.civ_panic_radius, |i, _| {
+            let z = self.zombies[i].pos;
+            away = unit(at.x - z.x, at.y - z.y);
+            false
+        });
+        away
+    }
+
+    /// Burning ground whose edge is within the panic radius.
+    fn fires(&self, at: P) -> impl Iterator<Item = &Hazard> {
+        self.hazards.iter().filter(move |h| matches!(h.effect, Effect::Fire(..)) && h.at.dist(at) <= h.radius + self.tune.civ_panic_radius)
+    }
+
+    /// Is a zombie close enough, and in view, or a fire close enough, to set off panic? Returns where.
     pub(super) fn scare(&self, at: P) -> Option<P> {
+        if let Some(h) = self.fires(at).next() {
+            return Some(h.at);
+        }
         let (mut seen, mut looks) = (None, 0);
         self.zombies_near(at, self.tune.civ_panic_radius, |i, _| {
             let z = self.zombies[i].pos;

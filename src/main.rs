@@ -61,6 +61,7 @@ pub enum Action {
     NewPlan,
     SwitchMap,
     Classes,
+    Ranges,
     View(u8),
     Panel,
     /// Control panel: knob index and direction.
@@ -143,6 +144,8 @@ pub struct App {
     pub custom_map: bool,
     /// [C]: colour the special buildings by class.
     pub classes: bool,
+    /// Every unit's range at once; otherwise only while placing, or the unit looked at.
+    pub ranges: bool,
     /// [V]: 0 normal, 1 building height, 2 ground elevation.
     pub view: u8,
     /// The control panel is open; holds whether the battle was already paused.
@@ -285,6 +288,7 @@ impl App {
             message: None,
             custom_map,
             classes: false,
+            ranges: false,
             view: 0,
             panel: None,
             keys: Keys::load(),
@@ -406,6 +410,7 @@ impl App {
                     self.snapshot = Some(self.game.clone());
                     self.game.start();
                     self.paused = false;
+                    self.speed = 1.0;
                     self.accum = 0.0;
                 }
             }
@@ -415,6 +420,7 @@ impl App {
                 self.points.clear();
             }
             Action::Classes => self.classes = !self.classes,
+            Action::Ranges => self.ranges = !self.ranges,
             Action::View(v) => self.view = v,
             Action::Pause => self.paused = !self.paused,
             Action::Speed(s) => self.speed = s,
@@ -519,6 +525,7 @@ impl App {
         self.trail = Trail::default();
         self.tool = Tool::None;
         self.points.clear();
+        self.speed = 1.0;
         self.drag = None;
         self.aiming = None;
         self.corner = None;
@@ -655,7 +662,7 @@ impl App {
                 }
             }
             Tool::Gate => {
-                let r = self.game.add_gate(at);
+                let r = self.game.add_gate(self.game.gate_snap(at));
                 self.say(r);
             }
             Tool::Upgrade => {
@@ -926,7 +933,7 @@ impl App {
 
     pub fn gate_quote(&self, at: P) -> Result<i32, &'static str> {
         let g = &self.game;
-        g.gate_spot(at)?;
+        g.gate_spot(g.gate_snap(at))?;
         if g.cash < GATE_COST {
             Err("Not enough cash")
         } else {
@@ -936,7 +943,8 @@ impl App {
 
     pub fn draw(&self) {
         clear_background(Color::from_rgba(12, 12, 18, 255));
-        view::world(&self.cam, &self.game, &self.fleet, &self.city, self.view, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
+        let ranges = self.ranges || matches!(self.tool, Tool::Place(_) | Tool::Ship);
+        view::world(&self.cam, &self.game, &self.fleet, &self.city, self.view, ranges, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
         if self.view > 0 {
             view::legend(&self.cam, &self.game, self.view);
         }
