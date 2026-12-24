@@ -28,11 +28,12 @@ pub enum Clip {
     Plane,
     Rotor,
     Click,
+    Rise,
 }
 
-const CLIPS: [Clip; 15] = {
+const CLIPS: [Clip; 16] = {
     use Clip::*;
-    [Rifle, Sniper, Gun, Rail, Pistol, Launch, Boom, BigBoom, Thud, Alarm, Scream, Growl, Plane, Rotor, Click]
+    [Rifle, Sniper, Gun, Rail, Pistol, Launch, Boom, BigBoom, Thud, Alarm, Scream, Growl, Plane, Rotor, Click, Rise]
 };
 
 impl Clip {
@@ -54,6 +55,7 @@ impl Clip {
             Clip::Plane => (1.2, 1.0, 0.3),
             Clip::Rotor => (1.2, 1.0, 0.35),
             Clip::Click => (0.03, 0.03, 0.4),
+            Clip::Rise => (2.8, 0.5, 0.45),
         }
     }
 
@@ -107,6 +109,12 @@ impl Clip {
                     }
                     Clip::Plane => lp((osc(92.0) * 2.0 - 1.0) + noise() * 0.5, 0.07) * swell * 1.8,
                     Clip::Rotor => lp(noise(), 0.1) * (0.5 + 0.5 * sine((t * 11.0).fract())).powi(3) * swell * 3.5,
+                    // Wind that brightens, over a slowly climbing hum: the city limits growing.
+                    Clip::Rise => {
+                        let up = t / len;
+                        let hum = sine(osc(70.0 + 70.0 * up));
+                        (lp(noise(), 0.02 + 0.10 * up) * 1.6 + hum * 0.35) * (up * 3.0).min(1.0) * ((1.0 - up) * 3.0).min(1.0)
+                    }
                     Clip::Click => sine(osc(1100.0)) * decay(150.0),
                 };
                 x.clamp(-1.0, 1.0)
@@ -177,6 +185,11 @@ impl Sounds {
 
     pub fn click(&mut self) {
         self.play(Clip::Click, 1.0);
+    }
+
+    /// The city limits grow.
+    pub fn rise(&mut self) {
+        self.play(Clip::Rise, 1.0);
     }
 
     /// Takes a voice if the sound is due and there is room.

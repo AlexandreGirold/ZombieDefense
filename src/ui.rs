@@ -644,7 +644,7 @@ pub(crate) fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
     draw_text(s, x, y, size, color);
 }
 
-fn width(s: &str, size: f32) -> f32 {
+pub fn width(s: &str, size: f32) -> f32 {
     measure_text(s, None, size as u16, 1.0).width
 }
 

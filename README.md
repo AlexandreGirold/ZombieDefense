@@ -25,6 +25,8 @@ Built-in maps: `paris` (default), `paris-north`, `helsinki`, `kotka`; `--map` al
 
 Pictures and drawing cost of the vehicle models (`src/models.rs`): `./run.sh --models DIR`
 
+Pictures and frame times of the growth from stage to stage: `./run.sh --map helsinki --growth DIR`
+
 ## Test
 
     cargo test --release
