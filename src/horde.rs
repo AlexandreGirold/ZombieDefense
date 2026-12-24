@@ -6,7 +6,7 @@ use crate::map::{p, P};
 
 pub const ROUND_SECONDS: f32 = 300.0;
 /// The defender must still have this share of the civilians when the clock runs out.
-pub const SAVE_GOAL: f32 = 50.0;
+pub const SAVE_GOAL: f32 = 40.0;
 pub const WARNING: f32 = 3.0;
 const EFFECT: f32 = 8.0;
 pub const FEWEST_STARTING: u32 = 40;
@@ -164,7 +164,7 @@ pub fn versus_tune(t: &mut crate::tuning::Tuning) {
     (t.zombie_speed_min, t.zombie_speed_max) = (3.0, 7.0);
     t.outbreak_size = 8;
     // A longer lie-down than in single player keeps a packed district from turning at once.
-    t.turn_delay = 10.0;
+    t.turn_delay = 14.0;
 }
 
 impl Game {

@@ -276,7 +276,8 @@ fn map_key(name: &str) -> &'static str {
 
 /// An unplanned city whose horde places follow from `seed`.
 fn fresh_game(map: Map, stage: usize, seed: u64) -> Game {
-    let mut game = Game::new_stage(map, CIVILIANS, SEED, stage);
+    let civs = sim::civ_base(&map);
+    let mut game = Game::new_stage(map, civs, SEED, stage);
     game.randomize_outbreaks(seed);
     game
 }

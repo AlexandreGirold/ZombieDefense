@@ -25,6 +25,15 @@ Built-in maps: `paris` (default), `paris-north`, `helsinki`, `kotka`; `--map` al
 
 Pictures and drawing cost of the vehicle models (`src/models.rs`): `./run.sh --models DIR`
 
+## Two players
+
+One player defends, the other runs the zombies, each on their own computer on the same network.
+
+    ./build-web.sh
+    python3 tools/host.py          # or: python3 tools/host.py path/to/last-block.html
+
+Open the address it prints on the host computer, give the second address (with its code) to the other player, and both press TWO PLAYERS. This needs the host program: the published browser page cannot connect two computers. Rules and numbers: `docs/TWO_PLAYER.md`.
+
 ## Test
 
     cargo test --release

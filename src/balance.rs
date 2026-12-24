@@ -101,8 +101,8 @@ fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool)
 fn balance() {
     for map in ["paris", "helsinki", "kotka"] {
         println!("{map}");
-        for seed in [1, 2, 3, 4] {
-            for (d, z) in [(false, false), (true, false), (true, true)] {
+        for seed in [1, 2] {
+            for (d, z) in [(false, false), (true, true)] {
                 play(map, seed, d, z);
             }
         }

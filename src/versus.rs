@@ -632,7 +632,7 @@ impl App {
             return;
         }
         link::close();
-        let game = Game::new_stage(self.map.clone(), crate::CIVILIANS, crate::SEED, self.game.stage);
+        let game = Game::new_stage(self.map.clone(), crate::sim::civ_base(&self.map), crate::SEED, self.game.stage);
         self.restore(game);
     }
 
