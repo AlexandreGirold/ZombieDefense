@@ -280,11 +280,18 @@ pub struct Versus {
     pub tool: ZTool,
     drag: Option<P>,
     desync: bool,
+    /// Clock only: the last tick the other side said it reached.
+    peer_at: u64,
+    /// Seconds since the battle last moved on this screen.
+    quiet: f32,
 }
+
+/// The clock stops this far ahead of the other side (10 s), so a lost connection costs neither player.
+const MAX_LEAD: u64 = 200;
 
 impl Versus {
     fn new() -> Versus {
-        Versus { seat: 0, peer: false, stage: Stage::Lobby, round: 0, defender: 1, ready: false, peer_ready: false, log: Vec::new(), peer_plan: Vec::new(), perks: Vec::new(), spots: Vec::new(), peer_zplan: Default::default(), queue: VecDeque::new(), out: Vec::new(), results: Vec::new(), tool: ZTool::Rally, drag: None, desync: false }
+        Versus { seat: 0, peer: false, stage: Stage::Lobby, round: 0, defender: 1, ready: false, peer_ready: false, log: Vec::new(), peer_plan: Vec::new(), perks: Vec::new(), spots: Vec::new(), peer_zplan: Default::default(), queue: VecDeque::new(), out: Vec::new(), results: Vec::new(), tool: ZTool::Rally, drag: None, desync: false, peer_at: 0, quiet: 0.0 }
     }
 
     pub fn defending(&self) -> bool {
@@ -504,6 +511,7 @@ impl App {
                     }
                 }
             }
+            "at" if v.seat == 1 => v.peer_at = rest.parse().unwrap_or(v.peer_at),
             "next" if v.seat == 1 && v.stage == Stage::Over => {
                 let d = 3 - v.defender;
                 self.new_round(d);
@@ -578,7 +586,7 @@ impl App {
         }
         let mut steps = 0;
         if v.seat == 1 {
-            let due = crate::take_steps(&mut self.accum, dt.min(0.1));
+            let due = crate::take_steps(&mut self.accum, dt.min(0.1)).min((v.peer_at + MAX_LEAD).saturating_sub(self.game.tick) as u32);
             let mut unsent = 0;
             for _ in 0..due {
                 if self.game.phase != Phase::Battle {
@@ -600,7 +608,7 @@ impl App {
             }
             self.trail.alpha = self.accum / DT;
         } else {
-            let start = macroquad::miniquad::date::now();
+            let (start, before) = (macroquad::miniquad::date::now(), self.game.tick / 40);
             while let Some(e) = self.versus.as_mut().and_then(|v| v.queue.pop_front()) {
                 match e {
                     Event::Order(c) => {
@@ -630,6 +638,13 @@ impl App {
                 }
             }
             self.trail.alpha = 1.0;
+            // Tell the clock how far this side got, so it does not run away.
+            if let Some(v) = self.versus.as_mut().filter(|_| self.game.tick / 40 != before) {
+                v.out.push(format!("at {}", self.game.tick));
+            }
+        }
+        if let Some(v) = &mut self.versus {
+            v.quiet = if steps == 0 { v.quiet + dt } else { 0.0 };
         }
         if matches!(self.game.phase, Phase::Won | Phase::Lost) {
             let (saved, time, held) = (self.game.saved_percent(), self.game.time, self.game.phase == Phase::Won);
@@ -852,7 +867,7 @@ impl App {
                 panel(Rect::new(w * 0.5 - 330.0, h * 0.5 - 170.0, 660.0, 340.0));
                 let lines = [
                     ("TWO PLAYERS".to_string(), 44.0, green),
-                    (if v.seat == 0 { "Connecting...".into() } else if !v.peer { "Waiting for the other player to open the same address".into() } else if v.seat == 1 { "Both here. Pick your side for round 1.".into() } else { "Both here. The host picks the sides.".into() }, 22.0, INK),
+                    (if v.seat == 0 { "Connecting...".into() } else if !v.peer { "Waiting for the other player to open the same address".into() } else if v.seat == 1 { "Both here. Pick your side for round 1.".into() } else { "Both here. The other player picks the sides.".into() }, 22.0, INK),
                     (format!("Two rounds of {} minutes, then you swap sides.", ROUND_SECONDS as u32 / 60), 18.0, DIM),
                     (format!("The defender wins a round if {SAVE_GOAL:.0}% of the people are safe or alive at the end"), 18.0, DIM),
                     ("(or the horde is wiped out). The zombies win as soon as it falls below that.".to_string(), 18.0, DIM),
@@ -875,6 +890,9 @@ impl App {
                 let mut lines = vec![(format!("{}:{:02}   safe {:.0}% (goal {SAVE_GOAL:.0}%)   {role}", left / 60, left % 60, self.game.saved_percent()), INK)];
                 if let Some(h) = self.game.horde.as_ref().filter(|_| zombie) {
                     lines.push((format!("Brains {}   zombies {}", h.brains, self.game.zombies.len()), gold));
+                }
+                if v.quiet > 2.0 {
+                    lines.push(("Waiting for the other player's computer...".into(), gold));
                 }
                 if v.desync {
                     lines.push(("The two games have drifted apart: reload both pages".into(), RED));
