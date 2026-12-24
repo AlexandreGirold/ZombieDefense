@@ -55,9 +55,6 @@ const KNOBS: &[Knob] = &[
     ("Civilian panic speed", 1.0, 0.0, 40.0, |t| Value::Real(&mut t.civ_panic_speed)),
     ("Civilian panic radius (m)", 5.0, 0.0, 200.0, |t| Value::Real(&mut t.civ_panic_radius)),
     ("Civilian reaction (s)", 0.1, 0.0, 5.0, |t| Value::Real(&mut t.civ_reaction)),
-    ("Walk to gate on own (m)", 25.0, 0.0, 500.0, |t| Value::Real(&mut t.civ_gate_reach)),
-    ("Speed to gate on own", 0.5, 0.0, 30.0, |t| Value::Real(&mut t.civ_gate_speed)),
-    ("Latest set-off (s)", 5.0, 0.0, 120.0, |t| Value::Real(&mut t.civ_set_off)),
     ("Zombie sight (m)", 5.0, 0.0, 200.0, |t| Value::Real(&mut t.zombie_sight)),
     ("Zombie wander", 0.05, 0.0, 2.0, |t| Value::Real(&mut t.zombie_wander)),
     ("Gate detour cost (m)", 10.0, 0.0, 1000.0, |t| Value::Real(&mut t.zombie_gate_cost)),
@@ -312,6 +309,16 @@ fn info_rect(app: &App, i: usize) -> Rect {
 
 fn selection(app: &App) {
     let g = &app.game;
+    // A working Broadcast shows its reach; one that is partly walled in says why it is off.
+    for (i, s) in g.specials.iter().enumerate().filter(|(_, s)| s.ability == Ability::Broadcast) {
+        if s.active {
+            let (r, gr, b) = s.ability.color();
+            view::circle(&app.cam, s.pos, s.radius, 2.0, Color::from_rgba(r, gr, b, 150));
+        } else if let Some(why) = g.special_off(i).filter(|w| w.starts_with("Off")) {
+            let at = app.cam.to_screen(s.pos);
+            text(&format!("Broadcast {why}"), at.x - 120.0, at.y, 18.0, Color::new(1.0, 0.6, 0.4, 1.0));
+        }
+    }
     match app.selected {
         Some(Sel::Unit(i)) => {
             if let Some(u) = g.units.get(i).filter(|u| !u.dead) {
@@ -338,12 +345,9 @@ fn selection(app: &App) {
             for (k, line) in effect(s.ability).iter().enumerate() {
                 text(line, x, q.y + 94.0 + k as f32 * 18.0, 16.0, INK);
             }
-            let (state, col) = match (s.destroyed, s.active) {
-                (true, _) => ("Destroyed", DIM),
-                (_, true) => ("Active", Color::new(0.45, 1.0, 0.55, 1.0)),
-                _ => ("Needs Safezone", Color::new(1.0, 0.6, 0.4, 1.0)),
-            };
-            text(state, x, q.y + 144.0, 20.0, col);
+            let why = g.special_off(i);
+            let col = if why.is_none() { Color::new(0.45, 1.0, 0.55, 1.0) } else { Color::new(1.0, 0.6, 0.4, 1.0) };
+            text(why.as_deref().unwrap_or("Active"), x, q.y + 144.0, 16.0, col);
         }
         None => {}
     }
@@ -720,13 +724,12 @@ fn hover_info(app: &App, at: P, tips: &mut Vec<(String, Color)>) {
         return;
     }
     let under = g.building_under(at);
-    if let Some(s) = g.specials.iter().find(|s| Some(s.building) == under) {
+    if let Some((i, s)) = g.specials.iter().enumerate().find(|(_, s)| Some(s.building) == under) {
         let (r, gr, b) = s.ability.color();
         tips.push((format!("{} ({})", s.ability.name(), s.ability.class()), Color::from_rgba(r, gr, b, 255)));
-        tips.push(match (s.destroyed, s.active) {
-            (true, _) => ("Destroyed".into(), DIM),
-            (_, true) => ("Active".into(), Color::new(0.45, 1.0, 0.55, 1.0)),
-            _ => ("Needs a safe zone around the whole building".into(), Color::new(1.0, 0.6, 0.4, 1.0)),
+        tips.push(match g.special_off(i) {
+            None => ("Active".into(), Color::new(0.45, 1.0, 0.55, 1.0)),
+            Some(why) => (why, Color::new(1.0, 0.6, 0.4, 1.0)),
         });
         if s.radius > 0.0 {
             view::circle(&app.cam, s.pos, s.radius, 1.5, Color::from_rgba(r, gr, b, 200));

@@ -595,50 +595,28 @@ mod tests {
         assert!(hp(&g, true) < gate && hp(&g, false) == wall);
     }
 
-    /// A crowd against a zone's west wall with the only gate on the far side walks round to it.
     #[test]
-    fn people_walk_round_to_a_gate_without_orders() {
+    fn people_flee_a_breached_zone_to_another() {
         let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
         g.outbreaks.clear();
-        g.add_wall(vec![p(420.0, 250.0), p(500.0, 250.0), p(500.0, 350.0), p(420.0, 350.0)], true).unwrap();
-        g.add_gate(p(500.0, 300.0)).unwrap();
-        g.civs = (0..60).map(|i| Civ { pos: p(400.0 + (i % 6) as f32 * 2.0, 280.0 + (i / 6) as f32 * 4.0), off: p((i as f32 / 60.0) - 0.5, ((i * 7 % 60) as f32 / 60.0) - 0.5), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
-        g.initial_civs = 60;
-        (g.tune.die_out_count, g.tune.civ_gate_reach) = (0, 300.0);
+        for x in [60.0, 420.0] {
+            g.add_wall(vec![p(x, 270.0), p(x + 60.0, 270.0), p(x + 60.0, 330.0), p(x, 330.0)], true).unwrap();
+        }
+        g.add_gate(p(120.0, 300.0)).unwrap();
+        g.add_gate(p(420.0, 300.0)).unwrap();
+        g.civs = (0..30).map(|i| Civ { pos: p(75.0 + (i % 6) as f32 * 5.0, 285.0 + (i / 6) as f32 * 6.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }).collect();
+        g.initial_civs = 30;
+        g.tune.die_out_count = 0;
         g.start();
-        // A zombie stuck far away keeps the round going.
         g.spawn_zombie(p(20.0, 20.0));
         g.zombies[0].stun = 1e9;
-        let inside = |g: &Game| g.civs.iter().filter(|c| g.inside[g.cell(c.pos)] > 0).count();
-        for _ in 0..(20.0 / DT) as usize {
+        let c = g.cell(p(60.0, 300.0));
+        g.breach(c);
+        g.walls_changed();
+        for _ in 0..(60.0 / DT) as usize {
             g.step();
         }
-        // They set off one by one.
-        assert!(inside(&g) < 60);
-        for _ in 0..(70.0 / DT) as usize {
-            g.step();
-        }
-        assert_eq!(inside(&g), 60);
-    }
-
-    #[test]
-    fn people_do_not_walk_into_the_horde_to_reach_a_gate() {
-        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
-        g.outbreaks.clear();
-        g.add_wall(vec![p(420.0, 270.0), p(480.0, 270.0), p(480.0, 330.0), p(420.0, 330.0)], true).unwrap();
-        g.add_gate(p(420.0, 300.0)).unwrap();
-        g.civs = vec![Civ { pos: p(340.0, 300.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
-        g.initial_civs = 1;
-        (g.tune.civ_calm_speed, g.tune.civ_panic_radius) = (0.0, 0.0);
-        g.start();
-        // Between them and the gate, on the road.
-        for i in 0..5 {
-            g.spawn_zombie(p(385.0, 296.0 + i as f32 * 2.0));
-        }
-        g.zombies.iter_mut().for_each(|z| z.stun = 1e9);
-        for _ in 0..(10.0 / DT) as usize {
-            g.step();
-        }
-        assert!(g.civs[0].pos.x < 350.0, "{}", g.civs[0].pos.x);
+        let there = g.civs.iter().filter(|c| c.pos.x > 420.0 && g.inside[g.cell(c.pos)] > 0).count();
+        assert!(there >= 27, "{there} of 30");
     }
 }

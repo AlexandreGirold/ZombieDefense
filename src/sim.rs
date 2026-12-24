@@ -13,8 +13,8 @@ pub const PIT_TIME: f32 = 10.0;
 const PIT_PULL: usize = 150;
 
 pub const DT: f32 = 0.05;
-/// `Civ::goal` while the way to safety is cut by zombies.
-const HELD_BACK: u16 = u16::MAX;
+/// `Civ::goal` of someone on the run from a broken zone to another one.
+const EVACUATING: u16 = u16::MAX;
 /// Walkable m² below which a stage gets a single outbreak (Helsinki stage 1).
 const SMALL_STAGE: f32 = 250_000.0;
 pub const MAX_ZONES: usize = 4;
@@ -179,7 +179,7 @@ pub struct Zombie {
 pub struct Civ {
     pub pos: P,
     off: P,
-    /// The order they follow (index into `goals` plus one), 0 for none, or `HELD_BACK`.
+    /// The order they follow (index into `goals` plus one), 0 for none, or `EVACUATING`.
     goal: u16,
     /// Where they are running.
     dir: P,
@@ -748,6 +748,33 @@ impl Game {
         }
     }
 
+    /// Why special building `i` is not working, in words for the player.
+    pub fn special_off(&self, i: usize) -> Option<String> {
+        let s = &self.specials[i];
+        if s.active {
+            return None;
+        }
+        if s.destroyed {
+            return Some("Destroyed".into());
+        }
+        let poly = &self.map.buildings[s.building].poly;
+        // The share of its outline inside the safe zone that holds most of it.
+        let points: Vec<P> = Self::edges(poly, true)
+            .flat_map(|(a, b)| {
+                let steps = (a.dist(b) / CELL).ceil().max(1.0) as usize;
+                (0..steps).map(move |k| p(a.x + (b.x - a.x) * k as f32 / steps as f32, a.y + (b.y - a.y) * k as f32 / steps as f32))
+            })
+            .collect();
+        let most = |breached| self.zones.iter().filter(|z| z.closed && z.breached == breached).map(|z| points.iter().filter(|&&q| point_in(&z.poly, q)).count()).max().unwrap_or(0);
+        Some(if most(false) == points.len() || most(true) == points.len() {
+            "Off: its safe zone is breached".into()
+        } else if most(false) > 0 {
+            format!("Off: {}% of this building is outside your walls", (100 - 100 * most(false) / points.len()).max(1))
+        } else {
+            "Needs a safe zone around the whole building".into()
+        })
+    }
+
     /// Turns `share` of the people within `radius` into militia; they leave the saved count. Returns how many.
     pub fn arm_civilians(&mut self, at: P, radius: f32, share: f32) -> usize {
         let near: Vec<usize> = (0..self.civs.len()).filter(|&i| self.civs[i].pos.dist(at) <= radius).collect();
@@ -896,7 +923,7 @@ impl Game {
 
     /// Civilians may also enter gates, but never leave a zone through one.
     fn civ_step(&self, from: usize, to: usize) -> bool {
-        self.walkable(to) || (self.gate[to] && self.may_enter(from, to)) || self.gate[from] && self.open_terrain(to) && self.wall_hp[to] <= 0.0
+        self.walkable(to) || (self.gate[to] && (self.may_enter(from, to) || self.zones[self.wall_zone[to] as usize].breached)) || self.gate[from] && self.open_terrain(to) && self.wall_hp[to] <= 0.0
     }
 
     fn may_enter(&self, from: usize, gate: usize) -> bool {
@@ -1234,16 +1261,21 @@ impl Game {
         self.update_specials();
         // Broadcast calls people from much further than they would walk on their own.
         let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
-        let reach = if broadcast { UNREACHED - 1 } else { steps(self.tune.civ_gate_reach.max(500.0)) };
+        let reach = if broadcast { UNREACHED - 1 } else { steps(500.0) };
         let mut field = std::mem::take(&mut self.to_gate);
-        let sources: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0 && self.zones[self.wall_zone[c] as usize].closed).collect();
+        let sources: Vec<usize> = (0..self.gate.len())
+            .filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0)
+            .filter(|&c| self.zones.get(self.wall_zone[c] as usize).is_some_and(|z| z.closed && !z.breached))
+            .collect();
         // Walking away from the gate, i.e. towards the outside: the reverse of an entering step.
         // Breached interiors count as outside, so people there can fall back to an inner gate.
         let open = |g: &Game, a: usize, b: usize| {
             let z = g.inside[b] as usize;
             z == 0 || g.zones[z - 1].breached && !(g.gate[a] && z == g.wall_zone[a] as usize + 1)
         };
-        self.flood(&mut field, sources.into_iter(), reach, |g, a, b| g.walkable(b) && open(g, a, b) || g.gate[b] && g.gate[a]);
+        // A broken zone's gates let people out again.
+        let exit = |g: &Game, c: usize| g.gate[c] && g.zones[g.wall_zone[c] as usize].breached;
+        self.flood(&mut field, sources.into_iter(), reach, |g, a, b| g.walkable(b) && open(g, a, b) || g.gate[b] && g.gate[a] || exit(g, b) || exit(g, a) && g.open_terrain(b) && g.wall_hp[b] <= 0.0);
         self.to_gate = field;
         for i in 0..self.goals.len() {
             let g = &self.goals[i];
@@ -1941,12 +1973,28 @@ impl Game {
                 civ.panic = civ.panic.max(4.0 + shock);
             }
             civ.panic = (civ.panic - DT).max(0.0);
+            // Their zone is broken into: they make for another, not all at once, and a few the wrong way.
+            let broken = self.inside[c] > 0 && !sheltered && self.to_gate[c] != UNREACHED;
+            if broken && (self.tick + i) % 20 == 0 && nav::noise(i, self.tick / 20) < 0.35 {
+                civ.goal = EVACUATING;
+            }
+            if civ.goal == EVACUATING {
+                if sheltered || self.to_gate[c] == UNREACHED {
+                    civ.goal = 0;
+                } else {
+                    civ.panic = civ.panic.max(4.0);
+                }
+            }
             let panicked = civ.panic > 0.0;
             let step = |a: usize, b: usize| self.civ_step(a, b);
             let mut target = None;
             // Some are quicker than others: with the default speeds about one in eight can outrun a slow zombie.
             let mut speed = if panicked { self.tune.civ_panic_speed * (0.85 + 0.26 * civ.off.y.abs()) } else { self.tune.civ_calm_speed };
-            if self.gate[c] {
+            if broken && panicked && nav::noise(i ^ 0x77, self.tick / 60) < 0.08 {
+                self.flee(civ, i, speed);
+                continue;
+            }
+            if self.gate[c] && !self.zones[self.wall_zone[c] as usize].breached {
                 // In the gateway: finish coming in.
                 self.neighbors(c, step, |n| {
                     if self.inside[n] == self.wall_zone[c] + 1 && !self.gate[n] {
@@ -1975,20 +2023,22 @@ impl Game {
             }
             if panicked {
                 // Panic breaks the formation.
-                civ.goal = 0;
+                if civ.goal != EVACUATING {
+                    civ.goal = 0;
+                }
             } else if target.is_none() {
                 target = self.ordered(civ, c, sheltered);
                 match target {
                     Some(_) if self.goals.get((civ.goal as usize).wrapping_sub(1)).is_some_and(|g| g.order == Order::Corridor) => speed = self.tune.civ_panic_speed,
                     Some(_) => {}
                     None if self.goals.iter().any(|g| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius) => continue,
-                    None => match self.make_for_gate(civ, i, c, sheltered) {
-                        Some((n, pace)) => (target, speed) = (Some(n), pace),
-                        None => {
-                            self.wander(civ, i, speed * 0.5);
-                            continue;
-                        }
-                    },
+                    // A gate close by is worth walking to; everyone else just strolls.
+                    None if !sheltered && self.to_gate[c] <= steps(60.0) => target = self.downhill(c, &self.to_gate, false, step),
+                    None => {}
+                }
+                if target.is_none() {
+                    self.wander(civ, i, speed * 0.7);
+                    continue;
                 }
             }
             if let Some(n) = target {
@@ -2010,7 +2060,7 @@ impl Game {
             Order::Corridor => q.dist(g.to) <= 6.0,
             Order::Hold => q.dist(g.from) <= g.radius,
         };
-        if civ.goal == 0 || civ.goal == HELD_BACK {
+        if civ.goal == 0 {
             let takes = |g: &Goal| {
                 may(g)
                     && !arrived(g, civ.pos)
@@ -2030,40 +2080,6 @@ impl Game {
             return None;
         }
         next
-    }
-
-    /// Without any order people still head for the nearest open gate, each in their own time, unless
-    /// the way there runs into the horde. Returns the next cell and their pace.
-    fn make_for_gate(&self, civ: &mut Civ, i: u64, c: usize, sheltered: bool) -> Option<(usize, f32)> {
-        let far = self.to_gate[c];
-        if sheltered || far == UNREACHED {
-            return None;
-        }
-        let near = far <= steps(60.0);
-        if !near {
-            let delay = civ.off.x.abs() * self.tune.civ_set_off;
-            // Now and then they stop and look about.
-            let hesitating = nav::noise(i, (self.tick + i * 13) / 50) < 0.15;
-            if far > steps(self.tune.civ_gate_reach) || self.time < delay || hesitating {
-                return None;
-            }
-        }
-        let step = |a: usize, b: usize| self.civ_step(a, b);
-        let next = self.downhill(c, &self.to_gate, false, step)?;
-        // A look down the road every second or so.
-        if (self.tick + i) % 16 == 0 {
-            let mut ahead = next;
-            for _ in 0..15 {
-                ahead = self.downhill(ahead, &self.to_gate, false, step).unwrap_or(ahead);
-            }
-            let mut horde = 0;
-            self.zombies_near(self.center(ahead), 25.0, |_, _| {
-                horde += 1;
-                horde < 3
-            });
-            civ.goal = if horde >= 3 { HELD_BACK } else { 0 };
-        }
-        (civ.goal != HELD_BACK).then(|| (next, self.tune.civ_gate_speed * (0.7 + 0.6 * civ.off.y.abs())))
     }
 
     fn move_zombies(&mut self) {
@@ -4206,6 +4222,8 @@ mod review_tests {
         // West wall stands in the river, so it can only be bitten from the water.
         g.add_wall(vec![p(318.0, 400.0), p(390.0, 400.0), p(390.0, 460.0), p(318.0, 460.0)], true).unwrap();
         g.civs = vec![civ(350.0, 430.0)];
+        // They stay put, so the west wall is the way in.
+        g.tune.civ_calm_speed = 0.0;
         g.start();
         g.collapse(0);
         g.spawn_zombie(p(200.0, 430.0));

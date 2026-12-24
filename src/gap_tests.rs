@@ -7,7 +7,7 @@ fn still() -> Game {
     let mut g = Game::new(test_map(), 0, 3);
     g.outbreaks.clear();
     (g.tune.zombie_speed_min, g.tune.zombie_speed_max, g.tune.die_out_count) = (0.0, 0.0, 0);
-    g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0 }];
+    g.civs = vec![Civ { pos: p(500.0, 500.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
     g.initial_civs = 1;
     g
 }
