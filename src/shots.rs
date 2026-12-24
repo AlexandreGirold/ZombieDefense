@@ -96,6 +96,31 @@ fn plan(g: &mut Game) -> Result<P, String> {
     Ok(c)
 }
 
+/// Median frame time of the same frozen scene, held still and while panning.
+async fn bench(app: &mut App, label: &str) {
+    let cam = app.cam;
+    let mut out = String::new();
+    for quality in [2, 1, 0] {
+        let mut ms = [0.0; 2];
+        for (pan, ms) in ms.iter_mut().enumerate() {
+            let mut frames = Vec::new();
+            app.cam = crate::view::Cam { quality, ..cam };
+            for i in 0..30 {
+                app.cam.center.x = cam.center.x + (pan * (i % 2)) as f32;
+                let t = Instant::now();
+                app.draw();
+                next_frame().await;
+                frames.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            frames.sort_by(f64::total_cmp);
+            *ms = frames[frames.len() / 2];
+        }
+        out += &format!("  {} {:.1} (panning {:.1})", crate::QUALITY[quality as usize], ms[0], ms[1]);
+    }
+    app.cam = cam;
+    println!("bench {label}, ms:{out}");
+}
+
 async fn shot(app: &mut App, dir: &str, name: &str) -> Result<(), String> {
     // export_png panics on a bad path, so check the file is writable first.
     let path = format!("{dir}/{name}.png");
@@ -109,6 +134,8 @@ async fn shot(app: &mut App, dir: &str, name: &str) -> Result<(), String> {
 pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
     next_frame().await;
+    // The same outbreaks every run, so timings compare.
+    app.game.randomize_outbreaks(7);
     app.update(0.0);
     // The font atlas fills on first use; the first frames have garbled text.
     for _ in 0..3 {
@@ -180,6 +207,22 @@ pub async fn run(app: &mut App, dir: &str) -> Result<(), String> {
             let name = pending.remove(0).1;
             println!("{name}: t={:.0}s zombies {} civilians {}", app.game.time, app.game.zombies.len(), app.game.civs.len());
             shot(app, dir, name).await?;
+            if name == "early" {
+                let (cam, view) = (app.cam, app.view);
+                for (label, zoom, v) in [("near", cam.zoom, 0), ("close", 7.0, 0), ("overview", 0.0, 0), ("terrain", cam.zoom, 2), ("heights", cam.zoom, 1)] {
+                    app.cam = if zoom == 0.0 { overview } else { Cam { center: zone, zoom, ..cam } };
+                    app.view = v;
+                    bench(app, label).await;
+                    for quality in [2, 1, 0] {
+                        app.cam.quality = quality;
+                        app.draw();
+                        next_frame().await;
+                        shot(app, dir, &format!("q{quality}_{label}")).await?;
+                    }
+                    app.cam.quality = 2;
+                }
+                (app.cam, app.view) = (cam, view);
+            }
             last = Instant::now();
         }
     }

@@ -70,6 +70,8 @@ pub enum Action {
     Sell(Card),
     /// Control panel: the other page.
     Page,
+    /// Control panel: next graphics quality.
+    Quality,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,6 +124,20 @@ pub struct App {
     /// Vehicle taking orders.
     pub vehicle: Option<usize>,
     fleet: models::Fleet,
+    /// Seconds of slow frames piled up towards dropping the quality.
+    slow: f32,
+}
+
+pub const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
+
+/// Count slow frames (under 25 fps) against fast ones; true after 3 s more slow than fast.
+fn too_slow(slow: &mut f32, dt: f32) -> bool {
+    *slow = (*slow + if dt > 0.04 { dt } else { -dt }).max(0.0);
+    let drop = *slow > 3.0;
+    if drop {
+        *slow = 0.0;
+    }
+    drop
 }
 
 fn down_count(g: &Game) -> usize {
@@ -191,6 +207,7 @@ impl App {
             vehicle_page: false,
             vehicle: None,
             fleet: models::Fleet::new(),
+            slow: 0.0,
         }
     }
 
@@ -237,6 +254,10 @@ impl App {
                 self.say(r);
             }
             Action::Page => self.vehicle_page = !self.vehicle_page,
+            Action::Quality => {
+                self.cam.quality = (self.cam.quality + 1) % 3;
+                self.slow = 0.0;
+            }
             Action::Ready => {
                 if self.game.phase != Phase::Planning {
                 } else if !self.points.is_empty() {
@@ -350,7 +371,7 @@ impl App {
         self.sync();
         if new_stage {
             self.bridge_lines = view::bridge_lines(&self.game);
-            self.cam = start_cam(&self.game, self.cam.screen);
+            self.cam = Cam { quality: self.cam.quality, ..start_cam(&self.game, self.cam.screen) };
         }
     }
 
@@ -721,9 +742,9 @@ impl App {
 
     pub fn draw(&self) {
         clear_background(Color::from_rgba(12, 12, 18, 255));
-        view::world(&self.cam, &self.game, &self.city, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
+        view::world(&self.cam, &self.game, &self.city, self.view, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32);
         if self.view > 0 {
-            view::elevation(&self.cam, &self.game, self.view);
+            view::legend(&self.cam, &self.game, self.view);
         }
         if self.classes {
             view::classes(&self.cam, &self.game);
@@ -812,6 +833,11 @@ fn main() {
             let dt = get_frame_time().min(0.1);
             app.input(dt);
             app.update(dt);
+            // The first seconds load textures and are no measure.
+            if get_time() > 2.0 && app.cam.quality > 0 && too_slow(&mut app.slow, get_frame_time()) {
+                app.cam.quality -= 1;
+                app.message = Some((["Slow frames: graphics now Low", "Slow frames: graphics now Medium"][app.cam.quality as usize], get_time()));
+            }
             app.draw();
             next_frame().await;
         }
@@ -829,6 +855,15 @@ mod app_tests {
         assert!((199..=200).contains(&total), "10 s of frames is 200 steps, got {total}");
         assert_eq!(take_steps(&mut acc, 100.0), MAX_STEPS);
         assert_eq!(take_steps(&mut acc, 0.0), 0, "backlog dropped");
+    }
+
+    #[test]
+    fn only_lasting_slowness_drops_quality() {
+        let mut slow = 0.0;
+        // A hitch now and then never adds up.
+        assert!((0..2000).all(|i| !too_slow(&mut slow, if i % 10 == 0 { 0.1 } else { 0.016 })));
+        let frames = (1..).find(|_| too_slow(&mut slow, 0.05)).unwrap();
+        assert!((60..=62).contains(&frames), "{frames}");
     }
 
     #[test]

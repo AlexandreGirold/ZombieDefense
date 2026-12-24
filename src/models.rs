@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn models_stay_cheap_and_well_formed() {
         let fleet = Fleet::new();
-        let cam = Cam { center: p(500.0, 500.0), zoom: 2.0, screen: (1600.0, 900.0) };
+        let cam = Cam { center: p(500.0, 500.0), zoom: 2.0, screen: (1600.0, 900.0), quality: 2 };
         for model in Model::ALL {
             let shape = &fleet.0[model as usize];
             assert!(fleet.triangles(model) <= 240, "{model:?}: {}", fleet.triangles(model));
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn off_screen_copies_cost_nothing() {
-        let cam = Cam { center: p(500.0, 500.0), zoom: 2.0, screen: (1600.0, 900.0) };
+        let cam = Cam { center: p(500.0, 500.0), zoom: 2.0, screen: (1600.0, 900.0), quality: 2 };
         let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
         let pose = Pose { at: p(5000.0, 500.0), heading: 0.0, alt: 0.0, aim: None, spin: 0.0 };
         Fleet::new().emit(&mut mesh, &cam, Model::Battleship, &pose, false);

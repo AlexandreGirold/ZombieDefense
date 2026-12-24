@@ -122,7 +122,7 @@ fn slot(page: bool, i: usize) -> (f32, f32) {
     (r.x + 520.0 * (i / rows(page)) as f32, r.y + 56.0 + (i % rows(page)) as f32 * row_height(page))
 }
 
-fn panel_buttons(page: bool) -> Vec<Button> {
+fn panel_buttons(page: bool, quality: u8) -> Vec<Button> {
     let r = panel_rect(page);
     let (first, list) = knobs()[page as usize];
     let mut out = Vec::new();
@@ -135,6 +135,7 @@ fn panel_buttons(page: bool) -> Vec<Button> {
     out.push(button(r.x + 16.0, y, 156.0, 32.0, "Reset to defaults", "", Action::ResetTuning, false));
     out.push(button(r.x + 182.0, y, 156.0, 32.0, if page { "Game rules" } else { "Vehicles" }, "", Action::Page, false));
     out.push(button(r.x + 348.0, y, 156.0, 32.0, "[P] Close", "", Action::Panel, true));
+    out.push(button(r.x + 514.0, y, 220.0, 32.0, format!("Graphics: {}", crate::QUALITY[quality as usize]), "", Action::Quality, false));
     out
 }
 
@@ -161,7 +162,7 @@ fn control_panel(app: &App) {
 // shortcut: copy of view.rs `lift` (private there) so clicks hit roofs as drawn; use a view fn once one is public.
 fn roof_screen(app: &App, q: P, height: f32) -> Vec2 {
     let (cam, s) = (&app.cam, app.cam.to_screen(q));
-    if cam.zoom < 2.2 {
+    if cam.zoom < cam.close() {
         return s;
     }
     s + (s - vec2(cam.screen.0, cam.screen.1) * 0.5) * (height / 450.0).min(0.12) - vec2(0.0, height.min(60.0) * 0.16 * cam.zoom)
@@ -293,7 +294,7 @@ fn selection(app: &App) {
 
 pub fn buttons(app: &App) -> Vec<Button> {
     if app.panel.is_some() {
-        return panel_buttons(app.vehicle_page);
+        return panel_buttons(app.vehicle_page, app.cam.quality);
     }
     if app.loadout {
         return crate::loadout_ui::buttons(app);
@@ -775,7 +776,7 @@ pub fn draw(app: &App) {
     }
     if app.panel.is_some() {
         control_panel(app);
-        for b in panel_buttons(app.vehicle_page) {
+        for b in panel_buttons(app.vehicle_page, app.cam.quality) {
             draw_button(app, &b);
         }
     }

@@ -30,7 +30,7 @@ fn text(s: &str, x: f32, y: f32, size: f32, color: Color) {
 /// A frame of the game with vehicles above the city and below the panels.
 fn scene(app: &App, fleet: &Fleet, list: &[(Model, Pose)]) {
     clear_background(BLACK);
-    view::world(&app.cam, &app.game, &app.city, &app.walls, &app.tint, &app.trail, &app.effects, 0.0);
+    view::world(&app.cam, &app.game, &app.city, 0, &app.walls, &app.tint, &app.trail, &app.effects, 0.0);
     fleet.draw(&app.cam, list);
     crate::ui::draw(app);
 }
@@ -43,7 +43,7 @@ fn sheet(fleet: &Fleet, spin: f32) {
         let (x, y) = ((i % cols) as f32 * w, (i / cols) as f32 * h);
         draw_rectangle_lines(x, y, w, h, 2.0, Color::from_rgba(58, 62, 84, 255));
         // A camera whose middle is this cell.
-        let cam = |cx: f32, cy: f32, zoom: f32| Cam { center: p(0.0, 0.0), zoom, screen: (cx * 2.0, cy * 2.0 + view::BOTTOM - view::TOP) };
+        let cam = |cx: f32, cy: f32, zoom: f32| Cam { center: p(0.0, 0.0), zoom, quality: 2, screen: (cx * 2.0, cy * 2.0 + view::BOTTOM - view::TOP) };
         let at = Pose { spin, ..pose(p(0.0, 0.0), -0.5, 0.0) };
         fleet.draw(&cam(x + w * 0.5, y + h * 0.5, w * 0.62 / fleet.length(model)), &[(model, at)]);
         if model != Model::Battleship {

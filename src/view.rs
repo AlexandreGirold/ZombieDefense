@@ -6,7 +6,9 @@ use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
@@ -20,6 +22,8 @@ pub struct Cam {
     /// Screen pixels per metre.
     pub zoom: f32,
     pub screen: (f32, f32),
+    /// Graphics quality: 0 low, 1 medium, 2 high.
+    pub quality: u8,
 }
 
 impl Cam {
@@ -28,7 +32,7 @@ impl Cam {
     }
     /// `min_zoom` zooms further in (to the current stage's width).
     pub fn cover(map_w: f32, map_h: f32, screen: (f32, f32), center: P, min_zoom: f32) -> Cam {
-        let mut cam = Cam { center, zoom: min_zoom, screen };
+        let mut cam = Cam { center, zoom: min_zoom, screen, quality: 2 };
         cam.clamp(map_w, map_h);
         cam
     }
@@ -56,6 +60,10 @@ impl Cam {
         self.zoom = (self.zoom * factor).min(14.0);
         let after = self.to_world(s);
         self.center = p(self.center.x + before.x - after.x, self.center.y + before.y - after.y);
+    }
+    /// Low quality keeps buildings flat at every zoom.
+    pub fn close(&self) -> f32 {
+        if self.quality == 0 { f32::MAX } else { CLOSE }
     }
     pub fn sees(&self, s: Vec2, margin: f32) -> bool {
         s.x > -margin && s.y > -margin && s.x < self.screen.0 + margin && s.y < self.screen.1 + margin
@@ -87,7 +95,18 @@ struct Gfx {
     dot: Texture2D,
     soft: Texture2D,
     add: Material,
+    /// Copies without blending: the cheapest full-screen draw there is.
+    opaque: Material,
     live: Live,
+    cache: Option<Cache>,
+}
+
+/// The slow-changing layer (everything under the dots), drawn once while the view holds still.
+struct Cache {
+    rt: RenderTarget,
+    key: u64,
+    /// Battle history time the picture shows, and when it was drawn. `None`: not drawn yet.
+    drawn: Option<(f32, f64)>,
 }
 
 /// Battle history, kept when the city is redrawn mid-battle.
@@ -154,21 +173,20 @@ fn sprite(alpha: impl Fn(f32) -> f32) -> Texture2D {
     t
 }
 
-fn additive() -> Material {
-    const VERTEX: &str = "#version 100
+const VERTEX: &str = "#version 100
 attribute vec3 position; attribute vec2 texcoord; attribute vec4 color0;
 varying lowp vec2 uv; varying lowp vec4 color;
 uniform mat4 Model; uniform mat4 Projection;
 void main() { gl_Position = Projection * Model * vec4(position, 1); color = color0 / 255.0; uv = texcoord; }";
-    const FRAGMENT: &str = "#version 100
+const FRAGMENT: &str = "#version 100
 varying lowp vec2 uv; varying lowp vec4 color; uniform sampler2D Texture;
 void main() { gl_FragColor = color * texture2D(Texture, uv); }";
-    let blend = BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::One);
+fn material(color_blend: Option<BlendState>) -> Material {
     load_material(
         ShaderSource::Glsl { vertex: VERTEX, fragment: FRAGMENT },
-        MaterialParams { pipeline_params: PipelineParams { color_blend: Some(blend), ..Default::default() }, ..Default::default() },
+        MaterialParams { pipeline_params: PipelineParams { color_blend, ..Default::default() }, ..Default::default() },
     )
-    .expect("additive shader")
+    .expect("sprite shader")
 }
 
 /// Ear clipping. Footprints and zones are simple polygons of a few dozen corners.
@@ -370,7 +388,7 @@ pub fn raster(g: &Game) -> Texture2D {
             Some(old) if g.phase == Phase::Battle && old.live.size == Live::cells(map) => old.live,
             _ => Live::new(map),
         };
-        let gfx = Gfx { bare, roofs, dot: sprite(|r| (1.0 - r) * 8.0), soft: sprite(|r| (1.0 - r * r).max(0.0).powi(2)), add: additive(), live };
+        let gfx = Gfx { bare, roofs, dot: sprite(|r| (1.0 - r) * 8.0), soft: sprite(|r| (1.0 - r * r).max(0.0).powi(2)), add: material(Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::One))), opaque: material(None), live, cache: None };
         *slot = ManuallyDrop::new(Some(gfx));
     });
 
@@ -442,7 +460,7 @@ fn roof_color(height: f32) -> [u8; 3] {
 
 /// Where the top of something `h` metres tall, standing at screen point `s`, appears.
 fn lift(cam: &Cam, s: Vec2, h: f32) -> Vec2 {
-    if cam.zoom < CLOSE {
+    if cam.zoom < cam.close() {
         return s;
     }
     let m = cam.mid();
@@ -732,7 +750,7 @@ pub fn held_block(cam: &Cam, g: &Game, building: usize, alpha: f32) {
     let [r, gr, bl] = HELD;
     let teal = |k: f32| Color::new(r as f32 / 255.0 * k, gr as f32 / 255.0 * k, bl as f32 / 255.0 * k, alpha);
     // Far out the walls are the strip under the roof, close up they run from the footprint to the lifted roof.
-    let base = if cam.zoom < CLOSE { (b.height * 0.3).clamp(2.0, 12.0) * cam.zoom } else { 0.0 };
+    let base = if cam.zoom < cam.close() { (b.height * 0.3).clamp(2.0, 12.0) * cam.zoom } else { 0.0 };
     let ends = |q: P| {
         let s = cam.to_screen(q);
         (s + vec2(0.0, base), lift(cam, s, b.height))
@@ -782,37 +800,40 @@ fn ground_color(t: f32) -> Color {
 
 thread_local! {
     /// The elevation grid as a picture, for the map it was made from.
-    static HILLS: RefCell<Option<(usize, Texture2D, f32, f32)>> = const { RefCell::new(None) };
+    static HILLS: RefCell<Option<(usize, Texture2D)>> = const { RefCell::new(None) };
 }
 
-/// Shade the whole map by ground elevation; returns the lowest and highest ground.
-fn ground_shade(cam: &Cam, g: &Game, alpha: f32) -> Option<(f32, f32)> {
+/// Shade the whole map by ground elevation.
+fn ground_shade(cam: &Cam, g: &Game, alpha: f32) {
     let e = &g.map.elev;
     if e.h.is_empty() {
-        return None;
+        return;
     }
     HILLS.with(|c| {
         let mut slot = c.borrow_mut();
         let key = Rc::as_ptr(&g.map) as usize;
         if slot.as_ref().map_or(true, |s| s.0 != key) {
-            let (lo, hi) = e.h.iter().fold((f32::MAX, f32::MIN), |m, &h| (m.0.min(h), m.1.max(h)));
+            let (lo, hi) = bounds(&e.h);
             let bytes = e.h.iter().flat_map(|&h| -> [u8; 4] { ground_color((h - lo) / (hi - lo).max(1.0)).into() }).collect();
             let t = Texture2D::from_image(&Image { bytes, width: e.cols as u16, height: e.rows as u16 });
             t.set_filter(FilterMode::Linear);
-            *slot = Some((key, t, lo, hi));
+            *slot = Some((key, t));
         }
-        let (_, t, lo, hi) = slot.as_ref().unwrap();
+        let (_, t) = slot.as_ref().unwrap();
         let o = cam.to_screen(p(0.0, 0.0));
         let size = vec2(g.map.w, g.map.h) * cam.zoom;
         draw_texture_ex(t, o.x, o.y, Color::new(1.0, 1.0, 1.0, alpha), DrawTextureParams { dest_size: Some(size), ..Default::default() });
-        Some((*lo, *hi))
     })
 }
 
-/// View 1: buildings by height over faintly shaded hills. View 2: the ground itself. Each with a legend.
-pub fn elevation(cam: &Cam, g: &Game, view: u8) {
-    let range = ground_shade(cam, g, if view == 1 { 0.25 } else { 0.8 });
-    let items: Vec<(String, Color)> = if view == 1 {
+fn bounds(h: &[f32]) -> (f32, f32) {
+    h.iter().fold((f32::MAX, f32::MIN), |m, &h| (m.0.min(h), m.1.max(h)))
+}
+
+/// View 1: buildings by height over faintly shaded hills. View 2: the ground itself.
+fn elevation(cam: &Cam, g: &Game, view: u8) {
+    ground_shade(cam, g, if view == 1 { 0.25 } else { 0.8 });
+    if view == 1 {
         let (from, to) = (cam.to_world(vec2(0.0, 0.0)), cam.to_world(vec2(cam.screen.0, cam.screen.1)));
         for (i, b) in g.map.buildings.iter().enumerate() {
             let c = b.center;
@@ -820,10 +841,15 @@ pub fn elevation(cam: &Cam, g: &Game, view: u8) {
                 fill_building(cam, g, i, if b.unknown { UNKNOWN } else { height_color(b.height) });
             }
         }
+    }
+}
+
+pub fn legend(cam: &Cam, g: &Game, view: u8) {
+    let items: Vec<(String, Color)> = if view == 1 {
         let stops = [0.0, 10.0, 30.0, 100.0].map(|h| (format!("{h:.0} m"), height_color(h)));
         stops.into_iter().chain([("unknown".to_string(), UNKNOWN)]).collect()
     } else {
-        match range {
+        match Some(&g.map.elev.h).filter(|h| !h.is_empty()).map(|h| bounds(h)) {
             Some((lo, hi)) => (0..4).map(|i| (format!("{:.0} m", lo + (hi - lo) * i as f32 / 3.0), ground_color(i as f32 / 3.0))).collect(),
             None => vec![("no elevation data".to_string(), UNKNOWN)],
         }
@@ -988,49 +1014,40 @@ pub struct Effect {
     pub ttl: f32,
 }
 
-pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
-    // Special buildings keep their class colour; buildings a unit sits in are dark teal.
-    let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
-    let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
-    for s in &g.specials {
-        let (r, gr, b) = if s.destroyed { (90, 90, 90) } else { s.ability.color() };
-        // Muted, so a whole station does not outshine the battle.
-        tinted.entry(s.building).or_insert([r, gr, b].map(|x| (x as f32 * 0.66) as u8));
-    }
-
+/// Everything that changes rarely: city, bodies, buildings, stain, zones, gun reach, glows, terrain view.
+fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, h: &Handles, held: &[usize], tinted: &HashMap<usize, [u8; 3]>) {
     let o = cam.to_screen(p(0.0, 0.0));
     let stretched = |t: &Texture2D, size: Vec2| draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
-    // `fill_building` borrows GFX too, so copy the handles out.
-    let Some((dot_tex, soft, add, glow, stain, range_tex)) = GFX.with(|c| {
-        let mut slot = c.borrow_mut();
-        let gfx = slot.as_mut()?;
-        history(g, &mut gfx.live, walls);
-        ranges(g, &mut gfx.live);
-        let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
-        stretched(if cam.zoom < CLOSE { city } else { &gfx.bare }, size);
-        let bodies = &gfx.live.bodies;
-        stretched(bodies, vec2(bodies.width(), bodies.height()) * cam.zoom);
-        if cam.zoom >= CLOSE {
-            raised(cam, g, gfx, &tinted);
-        }
-        Some((gfx.dot.clone(), gfx.soft.clone(), gfx.add.clone(), gfx.live.glow.clone(), gfx.live.stain.clone(), gfx.live.range.clone()))
-    }) else {
-        return;
-    };
-    if cam.zoom < CLOSE {
-        for (&b, &[r, gr, bl]) in &tinted {
+    let size = vec2(city.width(), city.height()) / city_scale(&g.map) * cam.zoom;
+    gl_use_material(&h.opaque);
+    stretched(if cam.zoom < cam.close() { city } else { &h.bare }, size);
+    gl_use_default_material();
+    if cam.quality == 2 {
+        stretched(&h.bodies, vec2(h.bodies.width(), h.bodies.height()) * cam.zoom);
+    }
+    if cam.zoom >= cam.close() {
+        GFX.with(|c| {
+            if let Some(gfx) = c.borrow().as_ref() {
+                raised(cam, g, gfx, tinted);
+            }
+        });
+    }
+    if cam.zoom < cam.close() {
+        for (&b, &[r, gr, bl]) in tinted {
             if !held.contains(&b) && g.playable(g.cell(g.map.buildings[b].center)) {
                 fill_building(cam, g, b, Color::from_rgba(r, gr, bl, 240));
             }
         }
     }
-    for &b in &held {
+    for &b in held {
         held_block(cam, g, b, 1.0);
     }
 
     // The grid is a whole number of cells, a little larger than the map.
-    let heat_size = vec2(stain.width(), stain.height()) * HEAT * cam.zoom;
-    stretched(&stain, heat_size);
+    let heat_size = vec2(h.stain.width(), h.stain.height()) * HEAT * cam.zoom;
+    if cam.quality > 0 {
+        stretched(&h.stain, heat_size);
+    }
 
     // Safe zones: pale cyan while they hold, dark red-purple once breached.
     let mut fill = Batch::new(None);
@@ -1042,7 +1059,9 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         }
     }
     fill.flush();
-    stretched(&range_tex, vec2(range_tex.width(), range_tex.height()) * RANGE_CELL * cam.zoom);
+    if cam.quality > 0 {
+        stretched(&h.range, vec2(h.range.width(), h.range.height()) * RANGE_CELL * cam.zoom);
+    }
     let thin = Color::from_rgba(RANGE.0, RANGE.1, RANGE.2, 90);
     for u in g.units.iter().filter(|u| !u.dead) {
         let Some((lo, hi)) = g.reach(u) else { continue };
@@ -1058,15 +1077,17 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
             circle(cam, u.pos, lo, 1.0, thin);
         }
     }
-    for o in &g.goals {
-        goal(cam, o.order, o.from, o.to, o.radius);
+    if view > 0 {
+        elevation(cam, g, view);
     }
-
-    // Additive light: the horde, then the walls.
-    gl_use_material(&add);
+    // Additive light (high only): the horde, then the walls.
+    if cam.quality < 2 {
+        return;
+    }
+    gl_use_material(&h.add);
     // Fainter close up, where the dots speak for themselves.
-    draw_texture_ex(&glow, o.x, o.y, Color::new(1.0, 1.0, 1.0, (2.5 / cam.zoom).clamp(0.4, 1.0)), DrawTextureParams { dest_size: Some(heat_size), ..Default::default() });
-    let mut light = Batch::new(Some(&soft));
+    draw_texture_ex(&h.glow, o.x, o.y, Color::new(1.0, 1.0, 1.0, (2.5 / cam.zoom).clamp(0.4, 1.0)), DrawTextureParams { dest_size: Some(heat_size), ..Default::default() });
+    let mut light = Batch::new(Some(&h.soft));
     let wide = (17.0 * cam.zoom).clamp(28.0, 60.0);
     for z in &g.zones {
         let outer = if z.breached { Color::new(0.8, 0.1, 0.25, 0.4) } else { Color::new(0.05, 0.35, 1.0, 0.95) };
@@ -1079,7 +1100,125 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
             }
         }
     }
+    light.flush();
+    gl_use_default_material();
+}
+
+/// Texture handles, so the `GFX` borrow ends before drawing (`fill_building` borrows it too).
+struct Handles {
+    bare: Texture2D,
+    dot: Texture2D,
+    soft: Texture2D,
+    add: Material,
+    opaque: Material,
+    glow: Texture2D,
+    stain: Texture2D,
+    range: Texture2D,
+    bodies: Texture2D,
+}
+
+/// Changes whenever the cached layer must be drawn again (battle history aside).
+fn layer_key(cam: &Cam, g: &Game, view: u8, range_key: &[[f32; 4]]) -> u64 {
+    let mut h = DefaultHasher::new();
+    let floats = [cam.center.x, cam.center.y, cam.zoom, cam.screen.0, cam.screen.1];
+    (floats.map(f32::to_bits), cam.quality, view, g.stage).hash(&mut h);
+    for u in &g.units {
+        (u.building, u.dead, u.aim.to_bits(), u.pos.x.to_bits(), u.level).hash(&mut h);
+    }
+    for s in &g.specials {
+        (s.ability.color(), s.destroyed).hash(&mut h);
+    }
+    for z in &g.zones {
+        (z.closed, z.breached, z.poly.len()).hash(&mut h);
+        z.poly.iter().for_each(|q| (q.x.to_bits(), q.y.to_bits()).hash(&mut h));
+    }
+    range_key.iter().for_each(|r| r.map(f32::to_bits).hash(&mut h));
+    h.finish()
+}
+
+pub fn world(cam: &Cam, g: &Game, city: &Texture2D, view: u8, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32) {
+    // Special buildings keep their class colour; buildings a unit sits in are dark teal.
+    let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
+    let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
+    for s in &g.specials {
+        let (r, gr, b) = if s.destroyed { (90, 90, 90) } else { s.ability.color() };
+        // Muted, so a whole station does not outshine the battle.
+        tinted.entry(s.building).or_insert([r, gr, b].map(|x| (x as f32 * 0.66) as u8));
+    }
+
+    let Some((h, key)) = GFX.with(|c| {
+        let mut slot = c.borrow_mut();
+        let gfx = slot.as_mut()?;
+        history(g, &mut gfx.live, walls);
+        ranges(g, &mut gfx.live);
+        let h = Handles {
+            bare: gfx.bare.clone(),
+            dot: gfx.dot.clone(),
+            soft: gfx.soft.clone(),
+            add: gfx.add.clone(),
+            opaque: gfx.opaque.clone(),
+            glow: gfx.live.glow.clone(),
+            stain: gfx.live.stain.clone(),
+            range: gfx.live.range.clone(),
+            bodies: gfx.live.bodies.clone(),
+        };
+        Some((h, layer_key(cam, g, view, &gfx.live.range_key)))
+    }) else {
+        return;
+    };
+    let Handles { dot: dot_tex, soft, add, .. } = &h;
+
+    // A moving view is drawn straight to the screen; once it holds still, into the cache and blitted after.
+    let at = GFX.with(|c| c.borrow().as_ref().map_or(0.0, |gfx| gfx.live.at));
+    let now = get_time();
+    // Seconds between redraws for bodies, stain and horde glow.
+    let every = [1.0, 0.5, 0.25][cam.quality as usize];
+    let (rt, stale) = GFX.with(|c| {
+        let mut slot = c.borrow_mut();
+        let Some(gfx) = slot.as_mut() else { return (None, true) };
+        let size = (cam.screen.0.max(1.0) as u32, cam.screen.1.max(1.0) as u32);
+        match &mut gfx.cache {
+            Some(k) if k.key == key => {
+                let stale = k.drawn.map_or(true, |(t, when)| t != at && now - when >= every);
+                if stale {
+                    k.drawn = Some((at, now));
+                }
+                (Some(k.rt.clone()), stale)
+            }
+            old => {
+                let rt = match old.take() {
+                    Some(k) if (k.rt.texture.width() as u32, k.rt.texture.height() as u32) == size => k.rt,
+                    _ => render_target(size.0, size.1),
+                };
+                *old = Some(Cache { rt, key, drawn: None });
+                (None, true)
+            }
+        }
+    });
+    let ground = || layer(cam, g, city, view, &h, &held, &tinted);
+    match rt {
+        None => ground(),
+        Some(rt) => {
+            if stale {
+                let mut into = Camera2D::from_display_rect(Rect::new(0.0, 0.0, cam.screen.0, cam.screen.1));
+                into.render_target = Some(rt.clone());
+                set_camera(&into);
+                ground();
+                set_default_camera();
+            }
+            gl_use_material(&h.opaque);
+            draw_texture_ex(&rt.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(cam.screen.0, cam.screen.1)), flip_y: true, ..Default::default() });
+            gl_use_default_material();
+        }
+    }
+
+    for o in &g.goals {
+        goal(cam, o.order, o.from, o.to, o.radius);
+    }
+
     // Where the wall fell it burns red-orange.
+    gl_use_material(add);
+    let mut light = Batch::new(Some(soft));
     for &(c, ..) in walls {
         if g.wall_hp[c] <= 0.0 {
             light.dot(cam.to_screen(g.center(c)), (11.0 * cam.zoom).max(16.0), Color::new(1.0, 0.35, 0.08, 0.3));
@@ -1121,7 +1260,7 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         }
     }
 
-    let mut dots = Batch::new(Some(&dot_tex));
+    let mut dots = Batch::new(Some(dot_tex));
     let mut put = |q: P, metres: f32, min_px: f32, color: Color| {
         let s = cam.to_screen(q);
         let d = (metres * cam.zoom).max(min_px);
@@ -1153,7 +1292,7 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
         if u.building.is_none() {
             unit_icon(cam, u.kind, u.pos, 1.0);
         }
-        if cam.zoom >= CLOSE && u.kind.on_roof() && u.kind != Kind::Turret {
+        if cam.zoom >= cam.close() && u.kind.on_roof() && u.kind != Kind::Turret {
             // A green pip while the zone supplies it, else the reloads left.
             let at = top + vec2(unit_size(cam) * 0.5, -unit_size(cam) * 0.5);
             if supplied(g, u) {
@@ -1180,8 +1319,8 @@ pub fn world(cam: &Cam, g: &Game, city: &Texture2D, walls: &[(usize, f32, bool)]
     }
 
     // Short bright tracers, impact flashes and blasts.
-    gl_use_material(&add);
-    let mut light = Batch::new(Some(&soft));
+    gl_use_material(add);
+    let mut light = Batch::new(Some(soft));
     for e in effects {
         match e.fx {
             Fx::Shot(a, b) => {
