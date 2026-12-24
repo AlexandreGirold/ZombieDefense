@@ -307,6 +307,10 @@ pub struct Game {
     pub phase: Phase,
     pub cash: i32,
     pub sp: u32,
+    /// What the loadout has in its three rows.
+    pub equipped: Slots,
+    /// Skill points this stage granted before the panel's extra.
+    pub sp_base: u32,
     /// Card levels bought, and uses spent this battle, by `Card::index`.
     pub loadout: [u8; 17],
     used: [u32; 17],
@@ -413,7 +417,7 @@ impl Game {
     }
 
     pub fn max_zones(&self) -> usize {
-        MAX_ZONES + self.stage - 1
+        MAX_ZONES + self.stage - 1 + if self.has(Perk::ExtraZones) { 3 } else { 0 }
     }
 
     /// Share of stage land that may be walled: 30% up to 1 km², 12% from 159 km².
@@ -432,9 +436,10 @@ impl Game {
         }
         let mut g = Game::build(self.map.clone(), self.civ_base, self.seed, self.stage + 1, self.tune.clone());
         g.cash += self.cash;
-        // Unspent skill points and bought cards carry over; uses refill.
-        g.sp += self.sp;
-        (g.loadout, g.pursue) = (self.loadout, self.pursue);
+        // Skill points are a fresh pool each stage, at least one more than the last; the slots stay.
+        let base = g.sp_base.max(self.sp_base + 1);
+        (g.sp, g.sp_base) = (g.sp + base - g.sp_base, base);
+        (g.equipped, g.pursue) = (self.equipped, self.pursue);
         g.zones = self.zones.clone();
         g.zones.iter_mut().for_each(|z| (z.breached, z.people) = (false, 0));
         g.gates = self.gates.clone();
@@ -580,9 +585,11 @@ impl Game {
             fx: Vec::new(),
             phase: Phase::Planning,
             cash,
-            sp: tune.skill_points,
+            sp: 0,
             loadout: [0; 17],
             used: [0; 17],
+            equipped: loadout::default_slots(),
+            sp_base: 0,
             pursue: false,
             to_horde: Vec::new(),
             rallies: Vec::new(),
@@ -622,6 +629,8 @@ impl Game {
         };
         g.populate(civs);
         g.init_specials();
+        g.sp_base = starting_sp(g.initial_civs);
+        g.sp = g.sp_base + g.tune.skill_points;
         g
     }
 
@@ -1470,6 +1479,9 @@ impl Game {
     pub fn start(&mut self) {
         if self.phase != Phase::Planning || self.cash < 0 {
             return;
+        }
+        if self.has(Perk::WeakBridges) {
+            self.bridges.iter_mut().for_each(|b| b.hp = b.hp.min(b.max_hp * 0.28));
         }
         self.phase = Phase::Battle;
         self.update_zones();
@@ -2429,6 +2441,9 @@ impl Game {
                 continue;
             }
             self.ignite(b.at, b.radius);
+            if self.has(Perk::GasBlasts) && !b.hits_safe_zones {
+                self.hazards.push(Hazard { at: b.at, radius: b.radius, left: 6.0, effect: Effect::Gas(6.0) });
+            }
             let mut hit = Vec::new();
             self.zombies_near(b.at, b.radius, |z, _| {
                 hit.push(z);
@@ -2559,7 +2574,17 @@ impl Game {
                     continue;
                 }
                 o.dead = true;
-                turned.push(o.pos);
+                if self.has(Perk::ExplodingOfficers) {
+                    let mut hit = Vec::new();
+                    self.zombies_near(o.pos, 10.0, |i, _| {
+                        hit.push(i);
+                        true
+                    });
+                    hit.into_iter().for_each(|i| self.zombies[i].damage += 30.0);
+                    self.fx.push(Fx::Boom(o.pos, 10.0));
+                } else {
+                    turned.push(o.pos);
+                }
             }
         }
         self.officers = officers;
@@ -3367,7 +3392,7 @@ mod height_tests {
 
 #[path = "loadout.rs"]
 mod loadout;
-pub use loadout::{Card, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
+pub use loadout::{starting_sp, Card, Deploy, Item, Perk, Slots, ROWS, CALL_RADIUS, CLUSTER_RADIUS, MAX_LEVEL};
 
 #[path = "vehicles.rs"]
 mod vehicles;
@@ -3420,7 +3445,7 @@ mod stage_and_tuning_tests {
         let cash = g.cash;
         (g.tune.cash_multiplier, g.tune.skill_points, g.tune.outbreak_size) = (2.0, 7, 4);
         g.apply_tuning();
-        assert_eq!((g.cash, g.sp), (cash * 2, 7));
+        assert_eq!((g.cash, g.sp), (cash * 2, 9));
         g.refund_all();
         assert_eq!(g.cash, cash * 2);
         g.start();
