@@ -86,8 +86,6 @@ pub enum Action {
     /// Gate panel: upgrade or refund this gate.
     LevelGate(usize),
     SellGate(usize),
-    /// Units list: select this unit and look at it.
-    Look(usize),
     /// Volume up or down a step.
     Volume(i32),
     Mute,
@@ -495,13 +493,6 @@ impl App {
                     let r = self.run(Cmd::Refund(at));
                     self.say(r);
                     self.selected = None;
-                }
-            }
-            Action::Look(i) => {
-                if let Some(at) = self.game.units.get(i).map(|u| u.pos) {
-                    self.cam.center = at;
-                    self.cam.clamp(self.game.map.w, self.game.map.h);
-                    self.selected = Some(Sel::Unit(i));
                 }
             }
             Action::Page => self.vehicle_page = !self.vehicle_page,

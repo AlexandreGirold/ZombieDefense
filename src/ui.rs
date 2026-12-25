@@ -351,14 +351,6 @@ fn unit_rect(app: &App, i: usize) -> Rect {
     Rect::new(screen_width() - 312.0, 162.0, 300.0, 42.0 + rows as f32 * 19.0 + note + buttons)
 }
 
-/// Guns with a kill to show, best first.
-fn top_units(g: &Game) -> Vec<usize> {
-    let mut list: Vec<usize> = (0..g.units.len()).filter(|&i| g.units[i].kills > 0).collect();
-    list.sort_by_key(|&i| std::cmp::Reverse(g.units[i].kills));
-    list.truncate(8);
-    list
-}
-
 /// One (name, placed, kills, spent) row per kind of gun or trap, plus one per other source that
 /// has killed (nothing placed or spent), most kills first.
 fn kind_totals(g: &Game) -> Vec<(&'static str, usize, u32, i32)> {
@@ -380,10 +372,10 @@ fn kind_totals(g: &Game) -> Vec<(&'static str, usize, u32, i32)> {
     rows
 }
 
-/// The totals box, under the unit list.
+/// The kill totals box, under the stats.
 fn totals_rect(g: &Game) -> Rect {
     let rows = kind_totals(g).iter().filter(|row| row.2 > 0).count();
-    Rect::new(screen_width() - 200.0, 180.0 + top_units(g).len() as f32 * 23.0, 200.0, 24.0 + rows as f32 * 19.0)
+    Rect::new(screen_width() - 200.0, 156.0, 200.0, 24.0 + rows as f32 * 19.0)
 }
 
 fn gate_rect(app: &App) -> Rect {
@@ -392,7 +384,7 @@ fn gate_rect(app: &App) -> Rect {
 }
 
 fn list_shown(app: &App) -> bool {
-    app.game.phase == Phase::Battle && app.selected.is_none() && (!top_units(&app.game).is_empty() || app.game.tally.iter().any(|&k| k > 0))
+    app.game.phase == Phase::Battle && app.selected.is_none() && kind_totals(&app.game).iter().any(|row| row.2 > 0)
 }
 
 fn selection(app: &App) {
@@ -619,12 +611,6 @@ pub fn buttons(app: &App) -> Vec<Button> {
             let up = g.gate_upgrade_cost(i).map_or("top level".into(), |c| format!("${c}"));
             out.push(button(q.x + 10.0, q.y + q.h - 56.0, q.w - 20.0, 23.0, "Upgrade", up, Action::LevelGate(i), false));
             out.push(button(q.x + 10.0, q.y + q.h - 30.0, q.w - 20.0, 23.0, "Refund", format!("${}", g.gates[i].paid), Action::SellGate(i), false));
-        }
-    }
-    if list_shown(app) {
-        for (n, i) in top_units(g).into_iter().enumerate() {
-            let u = &g.units[i];
-            out.push(button(w - 200.0, 176.0 + n as f32 * 23.0, 200.0, 21.0, format!("{}  lvl {}", u.kind.name(), u.level + 1), u.kills.to_string(), Action::Look(i), false));
         }
     }
     if let Some(Sel::Special(i)) = app.selected {
@@ -1174,11 +1160,9 @@ pub fn draw(app: &App) {
         ticks(app);
     }
     if list_shown(app) {
-        panel(Rect::new(w - 200.0, 156.0, 200.0, 20.0));
-        text("Units            kills", w - 192.0, 171.0, 17.0, DIM);
         let r = totals_rect(g);
         panel(r);
-        text("Totals by type", r.x + 8.0, r.y + 17.0, 17.0, DIM);
+        text("Kills by type", r.x + 8.0, r.y + 17.0, 17.0, DIM);
         for (i, (name, n, kills, _)) in kind_totals(g).iter().filter(|row| row.2 > 0).enumerate() {
             let y = r.y + 36.0 + i as f32 * 19.0;
             let kills = kills.to_string();
