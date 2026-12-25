@@ -9,7 +9,7 @@ pub const ROUND_SECONDS: f32 = 300.0;
 /// the horde off, so what counts there is how many it took with it (numbers from src/balance.rs).
 pub fn save_goal(g: &Game) -> f32 {
     if g.map.name.to_ascii_lowercase().starts_with("helsinki") {
-        [66.0, 78.0, 60.0][(g.stage - 1).min(2)]
+        [72.0, 76.0, 60.0][(g.stage - 1).min(2)]
     } else {
         40.0
     }
@@ -360,7 +360,7 @@ mod tests {
             let mut g = crate::fresh_game(map, 1, 7);
             versus_hordes(&mut g, 7);
             assert_eq!(g.outbreaks.len(), 3, "{name}");
-            assert_eq!(save_goal(&g), if name == "helsinki" { 66.0 } else { 40.0 }, "{name}");
+            assert_eq!(save_goal(&g), if name == "helsinki" { 72.0 } else { 40.0 }, "{name}");
         }
     }
 
