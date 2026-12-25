@@ -317,6 +317,7 @@ impl Game {
             vehicles: Vec::new(),
             outbreaks: Vec::new(),
             rising: Vec::new(),
+            part: 0,
             blasts: Vec::new(),
             hazards: Vec::new(),
             fx: Vec::new(),

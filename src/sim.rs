@@ -378,6 +378,8 @@ pub struct Game {
     pub outbreaks: Vec<P>,
     /// The bitten and when they stand up.
     pub rising: Vec<(f32, P)>,
+    /// How far into the current step `step_part` has got.
+    part: u8,
     pub blasts: Vec<Blast>,
     pub hazards: Vec<Hazard>,
     pub fx: Vec<Fx>,

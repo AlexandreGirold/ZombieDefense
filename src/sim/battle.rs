@@ -244,10 +244,42 @@ impl Game {
     }
 
     /// Advance the battle by one fixed step of `DT` seconds.
+    /// One whole step, or the rest of one that `step_part` began.
     pub fn step(&mut self) {
+        while !self.step_part() {}
+    }
+
+    /// A quarter of a step, so that a big battle can spread one over several frames of the screen. True
+    /// when the step is over. Nothing else should change the game while `mid_step`.
+    pub fn step_part(&mut self) -> bool {
         if self.phase != Phase::Battle {
-            return;
+            self.part = 0;
+            return true;
         }
+        match self.part {
+            0 => self.begin_step(),
+            1 => {
+                self.index_zombies();
+                self.move_civs();
+            }
+            2 => {
+                // Both mark whoever they move as stunned for this step, so `move_zombies` leaves them alone.
+                self.run_swimmers();
+                self.run_pits();
+                self.move_zombies();
+                self.run_explosive();
+            }
+            _ => self.end_step(),
+        }
+        self.part = (self.part + 1) % 4;
+        self.part == 0
+    }
+
+    pub fn mid_step(&self) -> bool {
+        self.part > 0
+    }
+
+    fn begin_step(&mut self) {
         self.time += DT;
         self.tick += 1;
         self.sweep_fields();
@@ -271,13 +303,9 @@ impl Game {
             let (w, gh) = (self.gw, self.gh);
             self.zombies.sort_by_cached_key(|z| (z.pos.y / CELL) as usize % gh * w + (z.pos.x / CELL) as usize);
         }
-        self.index_zombies();
-        self.move_civs();
-        // Both mark whoever they move as stunned for this step, so `move_zombies` leaves them alone.
-        self.run_swimmers();
-        self.run_pits();
-        self.move_zombies();
-        self.run_explosive();
+    }
+
+    fn end_step(&mut self) {
         self.index_zombies();
         self.run_specials();
         self.run_horde();

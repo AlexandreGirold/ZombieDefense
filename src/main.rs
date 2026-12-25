@@ -33,8 +33,8 @@ const HELSINKI_ELEV: &str = include_str!("../maps/helsinki.elev");
 const KOTKA_ELEV: &str = include_str!("../maps/kotka.elev");
 const SEED: u64 = 7;
 const MAX_STEPS: u32 = 12;
-/// Real seconds a frame may spend stepping the battle, so fast speeds never freeze the window.
-const STEP_BUDGET: f64 = 0.030;
+/// Once a frame has spent this many real seconds stepping the battle, it goes on to draw.
+const STEP_BUDGET: f64 = 0.012;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
@@ -149,6 +149,9 @@ pub struct App {
     pub paused: bool,
     pub speed: f32,
     accum: f32,
+    /// Steps owed to the battle clock, and whether the last one took more than a frame.
+    due: u32,
+    spread: bool,
     pub message: Option<(std::borrow::Cow<'static, str>, f64)>,
     pub custom_map: bool,
     /// [C]: colour the special buildings by class.
@@ -188,7 +191,6 @@ pub struct App {
     fleet: models::Fleet,
     auto: AutoQuality,
     /// Real seconds the last sim step took, and all the steps of the last frame.
-    step_cost: f64,
     sim_time: f64,
     /// The two-player match, if one is on.
     pub versus: Option<Versus>,
@@ -245,22 +247,6 @@ impl AutoQuality {
         }
         quality
     }
-}
-
-/// Run up to `due` steps within the frame's time budget; the rest are dropped.
-/// `step` is told which one is the last, `cost` carries the previous step's duration.
-fn run_steps(due: u32, cost: &mut f64, now: impl Fn() -> f64, mut step: impl FnMut(bool)) -> u32 {
-    let start = now();
-    for i in 0..due {
-        let before = now();
-        let last = i + 1 == due || before - start + 2.0 * *cost > STEP_BUDGET;
-        step(last);
-        *cost = now() - before;
-        if last {
-            return i + 1;
-        }
-    }
-    0
 }
 
 fn mark(trail: &mut Trail, game: &Game) {
@@ -358,6 +344,8 @@ impl App {
             paused: false,
             speed: 1.0,
             accum: 0.0,
+            due: 0,
+            spread: false,
             message: None,
             custom_map,
             classes: false,
@@ -382,7 +370,6 @@ impl App {
             vehicle: None,
             fleet: models::Fleet::new(),
             auto: AutoQuality::default(),
-            step_cost: 0.0,
             sim_time: 0.0,
             versus: None,
             round_seed: 0,
@@ -520,6 +507,7 @@ impl App {
                     self.paused = false;
                     self.speed = 1.0;
                     self.accum = 0.0;
+                    self.due = 0;
                 }
             }
             Action::RefundAll => {
@@ -886,17 +874,27 @@ impl App {
         if self.versus.is_some() {
             steps = self.versus_steps(dt);
         } else if self.game.phase == Phase::Battle && !self.paused {
-            let due = take_steps(&mut self.accum, dt.min(0.1) * self.speed);
+            self.due = (self.due + take_steps(&mut self.accum, dt.min(0.1) * self.speed)).min(MAX_STEPS);
             let start = macroquad::miniquad::date::now();
-            let (game, trail) = (&mut self.game, &mut self.trail);
-            steps = run_steps(due, &mut self.step_cost, macroquad::miniquad::date::now, |last| {
-                if last {
-                    mark(trail, game);
+            // A big battle's step is longer than a frame should be, so it is done a part at a time.
+            while self.due > 0 || self.game.mid_step() {
+                let began = !self.game.mid_step();
+                if began {
+                    self.due -= 1;
+                    mark(&mut self.trail, &self.game);
                 }
-                game.step();
-            });
+                let done = self.game.step_part();
+                steps += done as u32;
+                // A step seen over several frames shows everyone where they are now, or they would jump back.
+                self.spread = !done || self.spread && !began;
+                if macroquad::miniquad::date::now() - start > STEP_BUDGET {
+                    // The rest is dropped, or a slow machine would fall ever further behind.
+                    self.due = self.due.min(1);
+                    break;
+                }
+            }
             self.sim_time = macroquad::miniquad::date::now() - start;
-            self.trail.alpha = self.accum / DT;
+            self.trail.alpha = if self.spread { 1.0 } else { self.accum / DT };
             self.record_result();
         }
         // One left for good (downed, or drove off): the numbers after it moved up, so ours may be another's.
@@ -1087,6 +1085,11 @@ impl App {
             }
             self.grow(dt);
             return;
+        }
+        // What the player does lands between two steps, never inside one.
+        let mouse = [MouseButton::Left, MouseButton::Right, MouseButton::Middle].into_iter().any(|b| is_mouse_button_pressed(b) || is_mouse_button_released(b));
+        if self.game.mid_step() && (mouse || !get_keys_pressed().is_empty()) {
+            self.game.step();
         }
         let planning = self.game.phase == Phase::Planning;
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
@@ -1502,24 +1505,6 @@ mod app_tests {
         let calm = (1..).find(|_| auto.judge(1, 0.016, 0.016) == 2).unwrap();
         assert!((1240..=1260).contains(&calm), "20 s after one drop, {calm}");
         assert!((0..5000).all(|_| auto.judge(2, 0.016, 0.016) == 2), "never above where it was");
-    }
-
-    #[test]
-    fn steps_stop_when_the_time_budget_is_spent() {
-        let run = |step_ms: f64| {
-            let (clock, mut cost, mut lasts) = (std::cell::Cell::new(0.0), 0.0, 0);
-            let n = run_steps(12, &mut cost, || clock.get(), |last| {
-                lasts += last as u32;
-                clock.set(clock.get() + step_ms / 1000.0);
-            });
-            // Again, now that the cost of a step is known.
-            let again = run_steps(12, &mut cost, || clock.get(), |_| clock.set(clock.get() + step_ms / 1000.0));
-            assert_eq!(lasts, 1);
-            (n, again)
-        };
-        assert_eq!(run(0.1), (12, 12));
-        assert_eq!(run(70.0).1, 1);
-        assert_eq!(run(11.0).1, 2);
     }
 
     #[test]

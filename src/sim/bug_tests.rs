@@ -313,3 +313,21 @@ fn a_citys_special_buildings_are_the_same_at_every_stage() {
         assert!(!a.is_empty() && a.iter().all(|s| b.contains(s)), "{a:?} not kept in {b:?}");
     }
 }
+
+#[test]
+fn a_step_done_in_parts_ends_like_a_whole_one() {
+    let run = |parts: bool| {
+        let mut g = quiet(test_map(), (0..200).map(|i| civ(80.0 + (i % 20) as f32 * 3.0, 80.0 + (i / 20) as f32 * 3.0)).collect());
+        g.start();
+        g.spawn_zombie(p(90.0, 90.0));
+        for _ in 0..200 {
+            if parts {
+                assert!(!g.step_part() && g.mid_step());
+            }
+            g.step();
+            assert!(!g.mid_step());
+        }
+        (g.time, g.civs.len(), g.zombies.iter().map(|z| (z.pos.x, z.pos.y)).collect::<Vec<_>>())
+    };
+    assert_eq!(run(false), run(true));
+}

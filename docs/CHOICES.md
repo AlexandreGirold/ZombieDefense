@@ -88,3 +88,4 @@
 - Crowds and hordes cut by about 22% on every map and stage (owner: "reduce a bit"; it lagged).
 - A frame spends at most 30 ms stepping the battle (was 60): a slow battle clock rather than a choppy picture.
 - In the biggest hordes (over 60,000) zombies take half as many, longer steps, and on the largest maps paths refresh a little later.
+- A big battle's step is computed a quarter at a time over several frames: same battle, smoother picture.
