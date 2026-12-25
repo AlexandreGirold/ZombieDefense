@@ -53,8 +53,15 @@ pub fn draw(fleet: &Fleet, cam: &Cam, g: &Game, selected: Option<usize>, time: f
         let mut label = String::new();
         if v.kind.carries() {
             label = format!("{}", v.passengers);
-        } else if v.kind != VKind::Bulldozer && v.ammo == 0 {
-            label = "REARM".into();
+        } else if v.kind != VKind::Bulldozer {
+            label = match (v.kind, v.ammo) {
+                (VKind::Helicopter, 0) if v.reloads == 0 => "OUT OF AMMO".into(),
+                (_, 0) => "RELOADING".into(),
+                (VKind::Helicopter, n) => format!("ammo {n}  loads {}", v.reloads),
+                // Its salvos are free; it leaves when its time is up.
+                (VKind::Gunship, _) => String::new(),
+                (_, n) => format!("ammo {n}"),
+            };
         }
         if selected == Some(i) && v.kind != VKind::Battleship {
             label = format!("{} {} {label}", v.kind.name(), v.stance.name());

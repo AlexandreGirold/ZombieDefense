@@ -67,7 +67,7 @@ pub struct Vehicle {
     pub aim: Option<f32>,
     pub ammo: u32,
     /// Spare loads carried (helicopter).
-    reloads: u32,
+    pub reloads: u32,
     pub passengers: u32,
     /// Not on the map yet, or gone to rearm, while above zero.
     pub away: f32,
@@ -634,7 +634,8 @@ impl Game {
                     VKind::Helicopter | VKind::Apc | VKind::Tank if v.stance != Stance::Patrol && !(k == VKind::Apc && v.ammo == 0) && v.goal.dist(v.post) > 1.0 => s.range * 0.6,
                     _ => 0.0,
                 };
-                if hold || v.pos.dist(v.goal) <= keep {
+                // A tank loads where it stands.
+                if hold || k == VKind::Tank && v.ammo == 0 || v.pos.dist(v.goal) <= keep {
                     continue;
                 }
             }
@@ -876,6 +877,15 @@ mod tests {
         assert!(g.vehicles[0].pos.x < 0.0 || g.vehicles[0].pos.y < 0.0 || g.vehicles[0].pos.x > g.map.w || g.vehicles[0].pos.y > g.map.h);
         run(&mut g, 35.0);
         assert!(g.vehicles[0].away <= 0.0 && g.vehicles[0].ammo > 0);
+    }
+
+    #[test]
+    fn a_helicopter_in_a_horde_runs_dry_within_40_s() {
+        let mut g = field(&[Card::Vehicle(VKind::Helicopter)], 0);
+        horde(&mut g, p(180.0, 450.0), 3000);
+        g.use_card(Card::Vehicle(VKind::Helicopter), p(100.0, 450.0), p(0.0, 0.0)).unwrap();
+        run(&mut g, 40.0);
+        assert!(g.rearming(VKind::Helicopter).is_some());
     }
 
     #[test]
