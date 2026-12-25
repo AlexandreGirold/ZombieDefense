@@ -568,6 +568,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
                 let name = if c == Card::Demolition { "Demolition" } else { c.name() };
                 out.push(button(12.0 + n as f32 * 188.0, h - 48.0, 182.0, 34.0, k(crate::loadout_ui::SLOTS[i], name), match c {
                     Card::Vehicle(k) if g.rearming(k).is_some() => format!("x{} {:.0}s", g.uses_left(c), g.rearming(k).unwrap().ceil()),
+                    _ if g.lock_left(c) > 0.0 => format!("x{} in {:.0}s", g.uses_left(c), g.lock_left(c).ceil()),
                     _ => format!("x{}{}", g.uses_left(c), g.recharge_in(c).map_or(String::new(), |t| format!(" +{t:.0}s"))),
                 }, a, on));
             }
@@ -953,7 +954,7 @@ fn ghost(app: &App) {
                     view::line(cam, from, at, 2.0, SKYBLUE);
                     view::circle(cam, from, 8.0, 2.0, SKYBLUE);
                     view::circle(cam, at, 8.0, 2.0, SKYBLUE);
-                    drag_hint(&mut tips, PARA_ARRIVAL * g.quick());
+                    drag_hint(&mut tips, PARA_ARRIVAL);
                 }
                 Card::Cruise => {
                     view::danger(cam, at, radius);
@@ -986,7 +987,7 @@ fn ghost(app: &App) {
                         risk = (risk.0 || walls, risk.1 || guns);
                     }
                     strike_warning(&mut tips, risk);
-                    drag_hint(&mut tips, g.tune.weapons[crate::tuning::AIRSTRIKE].reload * g.quick());
+                    drag_hint(&mut tips, g.tune.weapons[crate::tuning::AIRSTRIKE].reload);
                 }
             }
         }

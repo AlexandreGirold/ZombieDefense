@@ -112,6 +112,8 @@ pub struct Tuning {
     pub battleship_step: f32,
     /// Seconds between a foot soldier's shots: police, militia, paratroopers, Seek & Destroy.
     pub officer_reload: f32,
+    /// Share of the card waits and arrival times that applies.
+    pub card_waits: f32,
     /// Seconds between officers leaving a police station, and the most it has out.
     pub police_period: f32,
     pub police_cap: usize,
@@ -175,7 +177,7 @@ impl Default for Tuning {
                 //cost speed damage rate  min  range  ammo rearm blast
                 v(2, 60.0, 10.0, 50.0, 0.0, 150.0, 200, 30.0, 0.0),
                 v(3, 45.0, 10.0, 1.0 / 0.15, 0.0, 160.0, 100, 10.0, 0.0),
-                v(2, 15.0, 60.0, 0.5, 30.0, 220.0, 12, 15.0, 30.0),
+                v(2, 30.0, 60.0, 0.5, 30.0, 220.0, 12, 15.0, 30.0),
                 v(3, 80.0, 60.0, 1.0 / 6.0, 0.0, 390.0, 12, 30.0, 35.0),
                 v(3, 30.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0),
                 v(3, 60.0, 0.0, 0.0, 0.0, 15.0, 400, 15.0, 0.0),
@@ -193,7 +195,9 @@ impl Default for Tuning {
             transport_arrival: 5.0,
             medivac_pickup: 60.0,
             battleship_step: 550.0,
-            officer_reload: 0.1,
+            officer_reload: 0.25,
+            // Off in tests, which call cards at once.
+            card_waits: if cfg!(test) { 0.0 } else { 1.0 },
             police_period: 2.0,
             police_cap: 100,
             para_officers: 20,

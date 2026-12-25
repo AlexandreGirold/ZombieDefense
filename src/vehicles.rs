@@ -74,6 +74,8 @@ pub struct Vehicle {
     pub reloads: u32,
     /// An APC loading at a safe zone: it gets its spare loads back.
     docked: bool,
+    /// Driven off for good.
+    gone: bool,
     pub passengers: u32,
     /// Not on the map yet, or gone to rearm, while above zero.
     pub away: f32,
@@ -102,7 +104,7 @@ impl Vehicle {
 
 impl Vehicle {
     fn new(kind: VKind, pos: P, ammo: u32) -> Vehicle {
-        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, docked: false, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
+        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, docked: false, gone: false, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
     }
 }
 
@@ -116,17 +118,18 @@ impl Game {
         self.vehicles.iter().map(|v| v.passengers).sum()
     }
 
-    /// Seconds until a flyer that left to rearm is back, if any of this kind is out.
+    /// Seconds until a vehicle that is on its way, or left to rearm, is there.
     pub fn rearming(&self, kind: VKind) -> Option<f32> {
-        if !matches!(kind, VKind::Helicopter | VKind::Gunship) {
-            return None;
-        }
         let full = self.stats(kind).rearm;
         self.vehicles
             .iter()
             .filter(|v| v.kind == kind)
             .filter_map(|v| {
-                let leaving = if kind == VKind::Helicopter { v.ammo == 0 && v.reloads == 0 } else { v.clock <= 0.0 };
+                let leaving = match kind {
+                    VKind::Helicopter => v.ammo == 0 && v.reloads == 0,
+                    VKind::Gunship => v.clock <= 0.0,
+                    _ => false,
+                };
                 if v.away > 0.0 {
                     Some(v.away)
                 } else {
@@ -150,14 +153,11 @@ impl Game {
         if !kind.flies() && !self.walkable(self.cell(at)) {
             return Err("Put it on open ground");
         }
-        if kind.carries() && self.time < self.tune.transport_ready * self.quick() {
-            return Err("Not ready yet");
-        }
         let s = self.stats(kind);
         let mut v = Vehicle::new(kind, at, s.ammo);
         v.reloads = self.spare_loads(kind);
         v.clock = if kind == VKind::Gunship { self.tune.gunship_station } else { 0.0 };
-        v.away = if kind.carries() { self.tune.transport_arrival * self.quick() } else { 0.0 };
+        v.away = if kind.carries() { self.tune.transport_arrival } else { self.arrival(kind) };
         self.vehicles.push(v);
         Ok(())
     }
@@ -492,8 +492,8 @@ impl Game {
             }
         } else if v.think <= 0.0 {
             v.think = 2.0;
-            let within = if v.stance == Stance::Pursue { f32::MAX } else { self.tune.heli_guard_near };
-            match self.crowd(v.pos, v.post, within) {
+            // On GUARD too: the nearest exposed group anywhere on the stage.
+            match self.crowd(v.pos, v.post, f32::MAX) {
                 Some(q) => v.goal = q,
                 // Nobody left to fetch: leave with what it has.
                 None if v.passengers > 0 => v.clock = s.rearm,
@@ -638,7 +638,11 @@ impl Game {
                     continue;
                 }
                 let mut hold = false;
-                if dry {
+                if dry && self.haven(v.pos).is_none() {
+                    // No intact zone left to load at: off the map for good, as far as the streets go.
+                    v.goal = self.off_map(v.pos);
+                    v.gone = v.pos.dist(v.goal) <= 30.0 || v.path.is_empty() && v.path_to.dist(v.goal) <= 3.0;
+                } else if dry {
                     if let Some((z, d)) = self.haven(v.pos) {
                         v.goal = self.middle(z);
                         if d <= 30.0 {
@@ -714,6 +718,7 @@ impl Game {
             }
             v.pos = self.clamp(v.pos);
         }
+        vehicles.retain(|v| !v.gone);
         self.vehicles = vehicles;
     }
 }
@@ -917,6 +922,26 @@ mod tests {
         g.use_card(Card::Vehicle(VKind::Helicopter), p(100.0, 450.0), p(0.0, 0.0)).unwrap();
         run(&mut g, 40.0);
         assert!(g.rearming(VKind::Helicopter).is_some());
+    }
+
+    #[test]
+    fn a_nuke_takes_flyers_and_a_dry_apc_with_nowhere_to_load_leaves() {
+        let mut g = field(&[Card::Vehicle(VKind::Helicopter), Card::Vehicle(VKind::Apc), Card::Nuke], 0);
+        horde(&mut g, p(560.0, 100.0), 1);
+        g.tune.card_waits = 1.0;
+        let at = p(100.0, 450.0);
+        g.time = 100.0;
+        g.use_card(Card::Vehicle(VKind::Apc), at, at).unwrap();
+        assert_eq!(g.rearming(VKind::Apc), Some(10.0));
+        run(&mut g, 11.0);
+        (g.vehicles[0].ammo, g.vehicles[0].reloads) = (0, 0);
+        run(&mut g, 30.0);
+        assert!(g.vehicles.is_empty(), "drove off");
+        g.tune.card_waits = 0.0;
+        g.use_card(Card::Vehicle(VKind::Helicopter), at, at).unwrap();
+        g.use_card(Card::Nuke, at, at).unwrap();
+        run(&mut g, 46.0);
+        assert!(g.vehicles.is_empty(), "downed");
     }
 
     #[test]

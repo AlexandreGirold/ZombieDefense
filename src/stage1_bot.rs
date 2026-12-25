@@ -16,6 +16,7 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
     let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     g.tune.turn_delay = env("DELAY", g.tune.turn_delay);
     g.tune.outbreak_size = env("SIZE", g.tune.outbreak_size as f32) as u32;
+    g.tune.card_waits = env("WAITS", 1.0);
     let cash0 = g.cash;
     let spots: Vec<P> = g.civs.iter().step_by(40).map(|c| c.pos).collect();
     let count = |g: &Game, sq: &[P]| g.civs.iter().filter(|c| crate::map::point_in(sq, c.pos)).count();
