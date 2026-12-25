@@ -45,14 +45,16 @@ fn buttons(app: &App, page: &CityPage) -> Vec<(Rect, String, CityAct, bool)> {
         let next = app.progress.next_stage(m.0, page.stages[i]);
         // A Hardcore run can only be started from stage 1.
         let last = if app.rules.mode.wipes() { 1 } else { page.stages[i] };
+        // Six stages fit the row with narrower buttons and shorter words.
+        let (step, stage) = if page.stages[i] > 4 { (147.0, "") } else { (220.0, "Stage ") };
         for s in 1..=last {
             if app.progress.stage_open(m.0, s) {
                 let label = match app.progress.best(m.0, s) {
-                    Some(v) => format!("Stage {s}: {} {v:.1}%", stage_badge(v, s)),
-                    None if s == next => format!("Stage {s}: continue"),
+                    Some(v) => format!("{stage}{s}: {} {v:.0}%", stage_badge(v, s)),
+                    None if s == next => format!("{stage}{s}: continue"),
                     None => format!("Stage {s}"),
                 };
-                out.push((Rect::new(x + 10.0 + (s - 1) as f32 * 220.0, row_y(i) + 40.0, 210.0, 34.0), label, CityAct::Play(i, s), s == next));
+                out.push((Rect::new(x + 10.0 + (s - 1) as f32 * step, row_y(i) + 40.0, step - 8.0, 34.0), label, CityAct::Play(i, s), s == next));
             }
         }
     }
@@ -118,8 +120,8 @@ pub fn screen(app: &App, page: &CityPage) {
             text(&format!("Won on  {}", marks.join(",  ")), x + 340.0, y + 26.0, 16.0, GOLD);
         }
         let stages = |c: &str| MAPS.iter().position(|m| m.0 == c).map_or(1, |i| page.stages[i]);
-        let perks: Vec<String> = UNLOCKS.iter().filter(|u| u.1 == m.0).map(|&(p, _, all)| {
-            let when = if app.progress.unlocked(Item::Perk(p), stages) { "open".into() } else if all { "clear all stages".into() } else { "clear stage 1".to_string() };
+        let perks: Vec<String> = UNLOCKS.iter().filter(|u| u.1 == m.0).map(|&(p, _, n)| {
+            let when = if app.progress.unlocked(Item::Perk(p), stages) { "open".into() } else if n == 0 { "clear all stages".into() } else { format!("clear stage {n}") };
             format!("{} ({when})", Item::Perk(p).name())
         }).collect();
         text(&format!("Perks: {}", perks.join(",  ")), x + 10.0, y + 94.0, 17.0, DIM);

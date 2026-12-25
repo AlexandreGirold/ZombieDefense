@@ -353,7 +353,7 @@ mod tests {
     /// The old refusal could only meet a spot within a cell of the edge.
     #[test]
     fn clearly_inside_is_always_playable_on_the_real_maps() {
-        for text in [include_str!("../maps/paris.map"), include_str!("../maps/helsinki.map"), include_str!("../maps/kotka.map"), include_str!("../maps/paris-north.map")] {
+        for text in [include_str!("../maps/paris.map"), include_str!("../maps/helsinki.map"), include_str!("../maps/kotka.map")] {
             let map = Map::parse(text).unwrap();
             for stage in 1..=map.stages.len() {
                 let g = Game::new_stage(map.clone(), 10, 1, stage);

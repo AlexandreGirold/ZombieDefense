@@ -85,6 +85,11 @@ const CLOSE: f32 = 2.2;
 /// Cell size in metres of the horde glow and of the blood stain.
 const HEAT: f32 = 6.0;
 
+/// Metres per pixel of the fallen: 1, or more where the map would not fit a texture.
+fn body_scale(w: f32, h: f32) -> f32 {
+    (w.max(h) / 4096.0).max(1.0)
+}
+
 /// Texture pixels per metre.
 fn city_scale(map: &Map) -> f32 {
     (4096.0 / map.w.max(map.h)).min(1.5)
@@ -120,7 +125,7 @@ struct Live {
     /// Union of gun reach, and the guns it was painted from.
     range: Texture2D,
     range_key: Vec<[f32; 4]>,
-    /// One pixel per metre, painted once per death.
+    /// `body_scale` metres per pixel, painted once per death.
     bodies: Texture2D,
     /// Per HEAT cell: how recently zombies pressed a wall there (.0) or somebody died (.1).
     heat: Vec<(f32, f32)>,
@@ -147,7 +152,8 @@ impl Live {
             range: blank((map.w / RANGE_CELL).ceil() as usize, (map.h / RANGE_CELL).ceil() as usize),
             range_key: Vec::new(),
             bodies: {
-                let t = blank(map.w.ceil() as usize, map.h.ceil() as usize);
+                let m = body_scale(map.w, map.h);
+                let t = blank((map.w / m).ceil() as usize, (map.h / m).ceil() as usize);
                 t.set_filter(FilterMode::Nearest);
                 t
             },
@@ -608,7 +614,15 @@ fn arrival(from: Option<&Game>, to: &Game) -> Vec<f32> {
     let left = distance(&outside, to.gw, true);
     let done: Vec<f32> = match from {
         Some(old) => {
-            let inside: Vec<bool> = (0..outside.len()).map(|c| old.playable(c)).collect();
+            // A city's windows differ: look the old limits up by place.
+            let (dx, dy) = (to.map.origin.x - old.map.origin.x, to.map.origin.y - old.map.origin.y);
+            let inside: Vec<bool> = (0..outside.len())
+                .map(|c| {
+                    let q = to.center(c);
+                    let q = p(q.x + dx, q.y + dy);
+                    q.x >= 0.0 && q.y >= 0.0 && q.x < old.map.w && q.y < old.map.h && old.playable(old.cell(q))
+                })
+                .collect();
             distance(&inside, to.gw, false).iter().zip(&left).map(|(d, l)| d / (d + l).max(1e-3)).collect()
         }
         // No old stage: out from the middle.
@@ -1021,7 +1035,8 @@ fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)]) {
     for q in dead_civs.into_iter().chain(dead_zombies) {
         // Scatter a little so bodies in one spot read as a pile, not a pixel.
         let k = (q.x * 37.0 + q.y * 91.0) as i32;
-        let (x, y) = (q.x as i32 + k.rem_euclid(5) - 2, q.y as i32 + (k / 5).rem_euclid(5) - 2);
+        let m = body_scale(g.map.w, g.map.h);
+        let (x, y) = (((q.x + (k.rem_euclid(5) - 2) as f32) / m) as i32, ((q.y + ((k / 5).rem_euclid(5) - 2) as f32) / m) as i32);
         if x >= 0 && y >= 0 && x < live.bodies.width() as i32 && y < live.bodies.height() as i32 {
             let grey = Image { bytes: vec![138, 138, 150, 185], width: 1, height: 1 };
             live.bodies.update_part(&grey, x, y, 1, 1);
@@ -1431,7 +1446,7 @@ fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: 
     gl_use_default_material();
     surroundings(cam, city, o, size, reveal.map_or(1.0, |r| r.grown));
     if cam.quality == 2 {
-        stretched(&h.bodies, vec2(h.bodies.width(), h.bodies.height()) * cam.zoom);
+        stretched(&h.bodies, vec2(h.bodies.width(), h.bodies.height()) * body_scale(g.map.w, g.map.h) * cam.zoom);
     }
     if cam.zoom >= cam.close() {
         GFX.with(|c| {

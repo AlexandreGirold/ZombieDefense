@@ -25,14 +25,12 @@ use sim::{Card, Deploy, Item, Game, Kind, Mode, Phase, Rules, DT, GATE_COST};
 use view::{Cam, Effect, Trail};
 use versus::{Cmd, VAct, Versus};
 
-const PARIS: &str = include_str!("../maps/paris.map");
+const PARIS: &str = include_str!("../maps/paris-city.map");
 const HELSINKI: &str = include_str!("../maps/helsinki.map");
 const KOTKA: &str = include_str!("../maps/kotka.map");
-const PARIS_ELEV: &str = include_str!("../maps/paris.elev");
+const PARIS_ELEV: &str = include_str!("../maps/paris-city.elev");
 const HELSINKI_ELEV: &str = include_str!("../maps/helsinki.elev");
 const KOTKA_ELEV: &str = include_str!("../maps/kotka.elev");
-const NORTH: &str = include_str!("../maps/paris-north.map");
-const NORTH_ELEV: &str = include_str!("../maps/paris-north.elev");
 const SEED: u64 = 7;
 const MAX_STEPS: u32 = 12;
 /// Real seconds a frame may spend stepping the battle, so fast speeds never freeze the window.
@@ -612,7 +610,7 @@ impl App {
     }
 
     fn open_cities(&mut self) {
-        let stages = MAPS.map(|m| Map::parse(m.1).map_or(1, |m| m.stages.len() + 1));
+        let stages = MAPS.map(|m| Map::parse(m.1).map_or(1, |m| m.stage_count()));
         (self.cities, self.panel, self.keys_page, self.loadout) = (Some(city_ui::CityPage { stages, confirm: false }), None, None, false);
     }
 
@@ -688,7 +686,7 @@ impl App {
     }
 
     pub fn hardcore_open(&self) -> bool {
-        self.progress.unlock_all || MAPS.iter().any(|m| Map::parse(m.1).is_ok_and(|map| (1..=map.stages.len() + 1).all(|s| self.progress.best(m.0, s).is_some())))
+        self.progress.unlock_all || MAPS.iter().any(|m| Map::parse(m.1).is_ok_and(|map| (1..=map.stage_count()).all(|s| self.progress.best(m.0, s).is_some())))
     }
 
     fn streak(&self) -> i32 {
@@ -724,7 +722,8 @@ impl App {
             self.fade = Some((view::snapshot(), 0.0));
             while self.prepare_next() {}
             let Some(Next { game, raster, reveal: Some(reveal) }) = self.next.take() else { return };
-            let from = self.cam;
+            let mut from = self.cam;
+            from.center = p(from.center.x + self.game.map.origin.x - game.map.origin.x, from.center.y + self.game.map.origin.y - game.map.origin.y);
             self.snapshot = None;
             self.restore_as(game, raster);
             self.growth = Some(growth::Growth::new(reveal, from, self.cam));
@@ -761,7 +760,7 @@ impl App {
 
     /// Whether the player has earned `item`. Two-player rounds have everything.
     pub fn open(&self, item: sim::Item) -> bool {
-        self.versus.is_some() || self.progress.unlocked(item, |city| MAPS.iter().find(|m| m.0 == city).and_then(|m| Map::parse(m.1).ok()).map_or(1, |m| m.stages.len() + 1))
+        self.versus.is_some() || self.progress.unlocked(item, |city| MAPS.iter().find(|m| m.0 == city).and_then(|m| Map::parse(m.1).ok()).map_or(1, |m| m.stage_count()))
     }
 
     /// Everything open right now, over all three rows.
@@ -1341,7 +1340,7 @@ fn paints(k: Kind) -> bool {
 const SLOTS_FILE: &str = "loadout";
 
 /// Built-in maps by `--map` name; [M] cycles through them.
-const MAPS: [(&str, &str, &str); 4] = [("paris", PARIS, PARIS_ELEV), ("helsinki", HELSINKI, HELSINKI_ELEV), ("kotka", KOTKA, KOTKA_ELEV), ("paris-north", NORTH, NORTH_ELEV)];
+const MAPS: [(&str, &str, &str); 3] = [("paris", PARIS, PARIS_ELEV), ("helsinki", HELSINKI, HELSINKI_ELEV), ("kotka", KOTKA, KOTKA_ELEV)];
 
 fn load_map(arg: &str) -> Result<(Map, bool), String> {
     let (text, elev, custom) = match MAPS.iter().find(|m| m.0 == arg) {
@@ -1365,7 +1364,7 @@ fn parse_args() -> Result<((Map, bool), Option<String>, Option<String>, Option<S
             "--shots" => shots = Some(args.next().ok_or("--shots needs a directory")?),
             "--models" => models = Some(args.next().ok_or("--models needs a directory")?),
             "--growth" => growth = Some(args.next().ok_or("--growth needs a directory")?),
-            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|paris-north|FILE, --shots DIR, --models DIR, --growth DIR)")),
+            _ => return Err(format!("unknown argument '{a}' (use --map helsinki|kotka|paris|FILE, --shots DIR, --models DIR, --growth DIR)")),
         }
     }
     Ok((load_map(&map)?, shots, models, growth))

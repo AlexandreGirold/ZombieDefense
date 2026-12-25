@@ -10,6 +10,8 @@ use crate::map::{p, CELL, P};
 
 /// Zombie field sweeps are spread over several steps so no single frame pays for one.
 const SWEEP_CELLS: usize = 40_000;
+/// And the most: on the whole of Paris a field may be some seconds old, rather than the game slow.
+const SWEEP_MOST: usize = 200_000;
 /// Zombies in one 3 m cell before they start pushing each other out.
 const CROWD: u8 = 4;
 /// How many cells to each side a zombie looks when choosing where to walk in the street.
@@ -518,7 +520,7 @@ impl Game {
             }
         }
         if s.busy {
-            let budget = if first { usize::MAX } else { (self.terrain.len() / 10).max(SWEEP_CELLS) };
+            let budget = if first { usize::MAX } else { (self.terrain.len() / 10).clamp(SWEEP_CELLS, SWEEP_MOST) };
             // The cost is charged when the flood steps into a wall.
             if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.open_terrain(b), |n| self.barrier(n)) {
                 std::mem::swap(&mut self.prey, &mut s.field);
@@ -545,7 +547,7 @@ impl Game {
             }
         }
         if s.busy {
-            let budget = (self.terrain.len() / 20).max(SWEEP_CELLS);
+            let budget = (self.terrain.len() / 20).clamp(SWEEP_CELLS, SWEEP_MOST / 2);
             if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.swim_open(b), |n| self.barrier(n)) {
                 std::mem::swap(&mut self.swim, &mut s.field);
                 s.busy = false;

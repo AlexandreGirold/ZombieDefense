@@ -35,17 +35,19 @@ pub fn wins_needed(item: Item) -> usize {
     TIERS.iter().position(|t| t.contains(&item)).map_or(0, |i| i + 1)
 }
 
-/// Every perk, what unlocks it: a city's first stage (false) or all of its stages (true).
-pub const UNLOCKS: [(Perk, &str, bool); 8] = [
-    (Perk::ExtraZones, "helsinki", false),
-    (Perk::QuickDeploy, "helsinki", true),
-    (Perk::WeakBridges, "kotka", false),
-    (Perk::HotterFire, "kotka", true),
-    (Perk::GasBlasts, "paris", false),
-    (Perk::ExplodingOfficers, "paris", true),
-    (Perk::FlammableGas, "paris-north", false),
-    (Perk::CollapseGas, "paris-north", true),
+/// Every perk, what unlocks it: a city's first this many stages (0 for all of them).
+pub const UNLOCKS: [(Perk, &str, usize); 8] = [
+    (Perk::ExtraZones, "helsinki", 1),
+    (Perk::QuickDeploy, "helsinki", 0),
+    (Perk::WeakBridges, "kotka", 1),
+    (Perk::HotterFire, "kotka", 0),
+    (Perk::GasBlasts, "paris", 1),
+    (Perk::FlammableGas, "paris", 2),
+    (Perk::ExplodingOfficers, "paris", 3),
+    (Perk::CollapseGas, "paris", 0),
 ];
+/// Wins from before Paris North and the three stages of the old central map became one city.
+const EARLIER: [(Perk, &str, usize); 3] = [(Perk::ExplodingOfficers, "paris", 3), (Perk::FlammableGas, "paris-north", 1), (Perk::CollapseGas, "paris-north", 3)];
 const FILE: &str = "progress";
 /// How a win was earned: "" is Normal, "free" is under mutators and does not count.
 pub const TAGS: [&str; 5] = ["", "adaptive", "hardcore", "ultra", "free"];
@@ -182,8 +184,9 @@ impl Progress {
             Item::Perk(p) => p,
             _ => return self.unlock_all || self.wins() >= wins_needed(item),
         };
-        let Some(&(_, city, all)) = UNLOCKS.iter().find(|u| u.0 == perk) else { return true };
-        self.unlock_all || (1..=if all { stages(city) } else { 1 }).all(|s| self.best(city, s).is_some())
+        let Some(&(_, city, n)) = UNLOCKS.iter().find(|u| u.0 == perk) else { return true };
+        let won = |city: &str, n: usize| (1..=n).all(|s| self.best(city, s).is_some());
+        self.unlock_all || won(city, if n == 0 { stages(city) } else { n }) || EARLIER.iter().any(|e| e.0 == perk && won(e.1, e.2))
     }
 
     /// Forget every win; the unlock switch stays as it is.
@@ -251,6 +254,17 @@ mod tests {
         assert!(p.unlocked(Item::Perk(Perk::HotterFire), three) && !p.unlocked(Item::Perk(Perk::GasBlasts), three));
         p.unlock_all = true;
         assert!(UNLOCKS.iter().all(|u| p.unlocked(Item::Perk(u.0), three)));
+    }
+
+    #[test]
+    fn perks_won_on_the_old_paris_maps_stay() {
+        let six = |_: &str| 6;
+        let mut p = Progress::default();
+        for stage in 1..=3 {
+            p.record("paris-north", stage, 10.0);
+        }
+        assert!(p.unlocked(Item::Perk(Perk::FlammableGas), six) && p.unlocked(Item::Perk(Perk::CollapseGas), six));
+        assert!(!p.unlocked(Item::Perk(Perk::ExplodingOfficers), six));
     }
 
     #[test]
