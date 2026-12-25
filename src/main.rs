@@ -307,9 +307,21 @@ fn fresh_seed() -> u64 {
     (macroquad::miniquad::date::now() * 1000.0) as u64
 }
 
-/// The `--map` name of a built-in map.
-fn map_key(name: &str) -> &'static str {
-    MAPS.iter().find(|m| Map::parse(m.1).is_ok_and(|x| x.name == name)).map_or("paris", |m| m.0)
+/// The `--map` name of a built-in map. Reads only the header: it runs every frame.
+fn built_in(name: &str) -> Option<&'static str> {
+    MAPS.iter().find(|m| m.1.lines().take(3).any(|l| l.strip_prefix("name ") == Some(name))).map(|m| m.0)
+}
+
+/// How many stages a built-in city has, counted once: parsing a whole city takes too long for every frame.
+fn stages_of(city: &str) -> usize {
+    static STAGES: std::sync::OnceLock<[usize; MAPS.len()]> = std::sync::OnceLock::new();
+    let all = STAGES.get_or_init(|| {
+        MAPS.map(|m| {
+            let first = |w| move |l: &&str| l.split_whitespace().next() == Some(w);
+            m.1.lines().filter(first("A")).count() + !m.1.lines().any(|l| first("Z")(&l)) as usize
+        })
+    });
+    MAPS.iter().position(|m| m.0 == city).map_or(1, |i| all[i])
 }
 
 /// An unplanned city whose horde places follow from `seed`.
@@ -610,13 +622,13 @@ impl App {
     }
 
     fn open_cities(&mut self) {
-        let stages = MAPS.map(|m| Map::parse(m.1).map_or(1, |m| m.stage_count()));
+        let stages = MAPS.map(|m| stages_of(m.0));
         (self.cities, self.panel, self.keys_page, self.loadout) = (Some(city_ui::CityPage { stages, confirm: false }), None, None, false);
     }
 
     /// The `MAPS` name of the city being played.
     fn city_id(&self) -> Option<&'static str> {
-        MAPS.iter().find(|m| !self.custom_map && m.1.lines().any(|l| l.strip_prefix("name ") == Some(self.map.name.as_str()))).map(|m| m.0)
+        built_in(&self.map.name).filter(|_| !self.custom_map)
     }
 
     fn city_act(&mut self, mut page: city_ui::CityPage, act: Option<city_ui::CityAct>) {
@@ -686,7 +698,7 @@ impl App {
     }
 
     pub fn hardcore_open(&self) -> bool {
-        self.progress.unlock_all || MAPS.iter().any(|m| Map::parse(m.1).is_ok_and(|map| (1..=map.stage_count()).all(|s| self.progress.best(m.0, s).is_some())))
+        self.progress.unlock_all || MAPS.iter().any(|m| (1..=stages_of(m.0)).all(|s| self.progress.best(m.0, s).is_some()))
     }
 
     fn streak(&self) -> i32 {
@@ -760,7 +772,7 @@ impl App {
 
     /// Whether the player has earned `item`. Two-player rounds have everything.
     pub fn open(&self, item: sim::Item) -> bool {
-        self.versus.is_some() || self.progress.unlocked(item, |city| MAPS.iter().find(|m| m.0 == city).and_then(|m| Map::parse(m.1).ok()).map_or(1, |m| m.stage_count()))
+        self.versus.is_some() || self.progress.unlocked(item, stages_of)
     }
 
     /// Everything open right now, over all three rows.
@@ -1442,7 +1454,7 @@ fn main() {
             let draw = get_frame_time() - app.sim_time as f32;
             app.update(dt);
             // The first seconds load textures, a won stage prepares the next: no measure.
-            if get_time() > 2.0 && app.growth.is_none() && app.game.phase != Phase::Won {
+            if get_time() > 2.0 && app.cities.is_none() && app.growth.is_none() && app.game.phase != Phase::Won {
                 let quality = app.auto.judge(app.cam.quality, get_frame_time(), draw);
                 if quality < app.cam.quality {
                     app.message = Some((["Slow frames: graphics now Low", "Slow frames: graphics now Medium"][quality as usize], get_time()));

@@ -124,7 +124,7 @@ pub fn screen(app: &App, page: &CityPage) {
             let when = if app.progress.unlocked(Item::Perk(p), stages) { "open".into() } else if n == 0 { "clear all stages".into() } else { format!("clear stage {n}") };
             format!("{} ({when})", Item::Perk(p).name())
         }).collect();
-        text(&format!("Perks: {}", perks.join(",  ")), x + 10.0, y + 94.0, 17.0, DIM);
+        text(&format!("Perks: {}", perks.join(",  ")), x + 10.0, y + 94.0, 14.0, DIM);
     }
     let y = row_y(MAPS.len()) + 8.0;
     text("Mode", x, y + 70.0, 20.0, INK);
