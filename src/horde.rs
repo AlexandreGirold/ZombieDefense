@@ -5,14 +5,19 @@ use super::*;
 use crate::map::{p, P};
 
 pub const ROUND_SECONDS: f32 = 300.0;
-/// The share of the civilians the defender must still have. On packed Helsinki the guns always finish
-/// the horde off, so what counts there is how many it took with it (numbers from src/balance.rs).
+/// The share of the civilians the defender must still have, per stage (the last value serves later ones).
+/// The bitten turn at once, so how much a defence keeps differs widely between cities: these are about
+/// the middle of what the bot defender of src/balance.rs keeps.
 pub fn save_goal(g: &Game) -> f32 {
-    if g.map.name.to_ascii_lowercase().starts_with("helsinki") {
-        [72.0, 76.0, 60.0][(g.stage - 1).min(2)]
+    let name = g.map.name.to_ascii_lowercase();
+    let goals = if name.starts_with("helsinki") {
+        [59.0, 22.0, 5.0]
+    } else if name.starts_with("kotka") {
+        [94.0; 3]
     } else {
-        40.0
-    }
+        [10.0, 85.0, 97.0]
+    };
+    goals[(g.stage - 1).min(2)]
 }
 pub const WARNING: f32 = 3.0;
 const EFFECT: f32 = 8.0;
@@ -169,7 +174,8 @@ impl Horde {
 /// A round between two people runs slower than the single-player outbreak, which empties a district in
 /// half a minute. Numbers from the bot matches in balance.rs.
 pub fn versus_tune(t: &mut crate::tuning::Tuning) {
-    (t.zombie_speed_min, t.zombie_speed_max) = (3.0, 7.0);
+    // Slow: the bitten turn at once, and faster zombies take a city before the defender can act.
+    (t.zombie_speed_min, t.zombie_speed_max) = (1.0, 2.5);
     t.outbreak_size = 8;
 }
 
@@ -358,7 +364,12 @@ mod tests {
             let mut g = crate::fresh_game(map, 1, 7);
             versus_hordes(&mut g, 7);
             assert_eq!(g.outbreaks.len(), 3, "{name}");
-            assert_eq!(save_goal(&g), if name == "helsinki" { 72.0 } else { 40.0 }, "{name}");
+            let want = match name {
+                "helsinki" => 59.0,
+                "kotka" => 94.0,
+                _ => 10.0,
+            };
+            assert_eq!(save_goal(&g), want, "{name}");
         }
     }
 

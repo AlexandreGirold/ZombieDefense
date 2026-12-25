@@ -3,10 +3,10 @@
 One player defends with the normal tools. The other runs the zombies.
 
 ## Winning
-- A round is 5 minutes. The zombies win the round as soon as fewer than 40% of the people are safe or alive.
-  The defender wins if the clock runs out above that, or the horde is wiped out.
-  On Helsinki the goal is higher (stage 1: 72%, stage 2: 76%, stage 3: 60%): the guns there always finish
-  the horde off, so what counts is how many people it took with it.
+- A round is 5 minutes. The zombies win as soon as the share of people safe or alive falls below the goal;
+  the defender wins if the clock runs out above it, or the horde is wiped out.
+- The goal depends on the city and stage (1 / 2 / 3 and later): Paris 10, 85, 97%; Helsinki 59, 22, 5%;
+  Kotka 94%.
 - Every city starts with 3 hordes in this mode, whatever its size.
 - Two rounds, sides swapped. More rounds won takes the match. At one each, the higher share saved by a
   defence that held wins; if both defences fell, the one that lasted longer. A lost or slow connection
@@ -24,13 +24,12 @@ One player defends with the normal tools. The other runs the zombies.
 - Every mutation and power shows a ring to both players for 3 s before it takes effect.
 
 ## Pacing
-Against a player the zombies are slower (3 to 7 m/s), the bitten lie 14 s before rising, hordes start
-small (8, at least 40 in total). The control panel, pause, speed, retry and the next stage are off.
+Against a player the zombies are slow (1 to 2.5 m/s), the bitten turn at once, hordes start small (8, at
+least 40 in total). The control panel, pause, speed, retry and the next stage are off.
 
-Bot matches (`CARD=11 cargo test --release balance -- --ignored --nocapture`, a walls-and-guns defender
-that fire-bombs the thickest knot of zombies) on stage 1: the defender wins about 6 of 12 on Paris, 10 of
-12 on Kotka and 7 of 12 on Helsinki. The other cards did far worse for the bot.
-Stages 2 and 3 are measured on Helsinki only. Two people have not tried it yet.
+The goals come from bot matches (`CARD=11 cargo test --release balance -- --ignored --nocapture`, a
+walls-and-guns defender that fire-bombs the thickest knot of zombies). Paris stages 4 to 6 are not
+measured. Two people have not tried these numbers.
 
 ## How it connects
 Both browsers run the same simulation and only orders travel (`src/versus.rs`). `tools/host.py` serves the
