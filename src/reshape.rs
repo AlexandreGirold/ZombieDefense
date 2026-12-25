@@ -2,7 +2,6 @@
 
 use super::*;
 
-const DEMOLITION_READY: f32 = 20.0;
 const DEMOLITION_HEIGHT: f32 = 60.0;
 /// Radius and seconds of the stun gas a falling building leaves (Collapse Gas).
 const DUST: (f32, f32) = (60.0, 8.0);
@@ -138,9 +137,6 @@ impl Game {
 
     /// Controlled Demolition: the tower at `at` falls towards `to` and lies across the street.
     pub(super) fn demolish(&mut self, at: P, to: P) -> Result<(), &'static str> {
-        if self.time < DEMOLITION_READY * self.quick() {
-            return Err("The demolition crew is not ready yet (0:20)");
-        }
         let i = self.building_under(at).ok_or("Click a building")?;
         let b = &self.map.buildings[i];
         let (from, height, half) = (b.center, b.height, (b.area.sqrt() * 0.5).clamp(4.0, 20.0));
@@ -397,6 +393,7 @@ mod tests {
         g.equipped[1][0] = Some(Item::Card(Card::Demolition));
         g.buy(Card::Demolition).unwrap();
         assert_eq!(g.uses_left(Card::Demolition), 3);
+        g.tune.card_waits = 1.0;
         g.start();
         let (at, to) = (p(115.0, 115.0), p(200.0, 115.0));
         assert!(g.use_card(Card::Demolition, at, to).is_err(), "not before 0:20");

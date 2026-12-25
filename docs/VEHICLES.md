@@ -43,3 +43,11 @@ control panel, second page.
 - Paratroopers: click and drag a line (right click cancels). A plane flies in from off the map, is over the start
   after 8 s, and drops 20 officers spread along the line, on open ground only.
   They shoot while they glide down (4 s) and cannot be bitten until their feet are on the ground.
+
+## Card waits (2026-12-25, from two fan wikis of the reference game; bus and medivac are the owner's)
+
+Seconds after READY before a card can be called, then seconds to arrive: paratroopers 0/8, bus and medivac
+5/5, Seek & Destroy 10, Call to Arms 15, APC 15/10, Demolition and Rally 20, Bulldozer 20/10, Fire Bomb, Gas
+and Cruise 30, Helicopter and Tank 30/10, Airstrike, Cluster and Cure 45, Gunship 45/8, Nuke 90. Bomb
+arrival times are unchanged. Quick Deploy cuts the first number by a third. A nuke destroys every vehicle
+and flyer in its radius. An APC with no intact zone left to load at drives off for good. Tank speed 30 m/s.

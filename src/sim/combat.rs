@@ -525,6 +525,10 @@ impl Game {
                 }
             }
             self.fx.push(Fx::Boom(b.at, b.radius));
+            // Only the nuke: it also takes every vehicle and flyer under it.
+            if b.hits_safe_zones {
+                self.vehicles.retain(|v| v.away > 0.0 || v.pos.dist(b.at) > b.radius);
+            }
             let cloud = match b.effect {
                 Effect::Damage => None,
                 Effect::Fire(_, t) | Effect::Gas(t) | Effect::Cure(t) => Some(t),

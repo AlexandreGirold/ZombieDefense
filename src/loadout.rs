@@ -132,7 +132,7 @@ impl Item {
             Item::Perk(Perk::WeakBridges) => "Bridges start the battle at 28% health.",
             Item::Perk(Perk::GasBlasts) => "Explosions leave a short stun gas. Not the nuke.",
             Item::Perk(Perk::ExplodingOfficers) => "Bitten officers blow up zombies instead of turning.",
-            Item::Perk(Perk::QuickDeploy) => "Cards arrive after a third less waiting.",
+            Item::Perk(Perk::QuickDeploy) => "Cards are ready a third sooner.",
             Item::Perk(Perk::HotterFire) => "Fires burn wider and hurt half as much again.",
             Item::Perk(Perk::FlammableGas) => "Fire sets stun gas alight.",
             Item::Perk(Perk::CollapseGas) => "Falling bridges and buildings leave stun gas.",
@@ -286,6 +286,26 @@ impl Card {
         }
     }
 
+    /// Seconds of battle before the card can be called, then seconds for a vehicle to arrive.
+    /// From the reference game's fan wikis and the owner's table. Bombs keep their arrival in the weapons
+    /// table, paratroopers in `PARA_ARRIVAL`, the two transports in the tuning panel.
+    fn wait(self) -> (f32, f32) {
+        match self {
+            Card::Paratroopers => (0.0, 0.0),
+            Card::Vehicle(VKind::Apc) => (15.0, 10.0),
+            Card::Vehicle(VKind::Bulldozer) => (20.0, 10.0),
+            Card::Vehicle(VKind::Helicopter | VKind::Tank) => (30.0, 10.0),
+            Card::Vehicle(VKind::Gunship) => (45.0, 8.0),
+            Card::Vehicle(_) => (0.0, 0.0),
+            Card::SeekDestroy => (10.0, 0.0),
+            Card::CallToArms => (15.0, 0.0),
+            Card::Rally | Card::Demolition => (20.0, 0.0),
+            Card::FireBomb | Card::Gas | Card::Cruise => (30.0, 0.0),
+            Card::Airstrike | Card::Cluster | Card::Cure => (45.0, 0.0),
+            Card::Nuke => (90.0, 0.0),
+        }
+    }
+
     /// Uses per level.
     fn charges(self) -> u32 {
         match self {
@@ -335,6 +355,20 @@ impl Game {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Seconds until `card` may be called.
+    pub fn lock_left(&self, card: Card) -> f32 {
+        let lock = match card {
+            Card::Vehicle(k) if k.carries() => self.tune.transport_ready,
+            c => c.wait().0 * self.tune.card_waits,
+        };
+        (lock * self.quick() - self.time).max(0.0)
+    }
+
+    /// Seconds a fighting vehicle takes to arrive once called.
+    pub(super) fn arrival(&self, kind: VKind) -> f32 {
+        Card::Vehicle(kind).wait().1 * self.tune.card_waits
     }
 
     /// How much of a card's waiting time is left with Quick Deploy.
@@ -426,10 +460,12 @@ impl Game {
         if self.uses_left(card) == 0 {
             return Err("None left: buy it in the loadout before READY");
         }
+        if self.lock_left(card) > 0.0 {
+            return Err("Not ready yet");
+        }
         // The table row of a bomb; zeros for the other cards.
         let w = self.tune.weapons[card.row().unwrap_or(tuning::FUEL)];
         let blast = |at, delay| Blast { at, radius: w.radius, damage: w.damage, delay, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: None };
-        let queued = self.blasts.len();
         match card {
             Card::Vehicle(k) => self.deploy(k, at)?,
             Card::Paratroopers => self.call_drop(at, to)?,
@@ -467,8 +503,6 @@ impl Game {
                 }
             }
         }
-        let quick = self.quick();
-        self.blasts[queued..].iter_mut().for_each(|b| b.delay *= quick);
         self.used[card.index()] += 1;
         Ok(())
     }
@@ -478,7 +512,7 @@ impl Game {
         let (from, to) = if from.dist(to) < 5.0 { (p(from.x - 30.0, from.y), p(from.x + 30.0, from.y)) } else { (from, to) };
         let len = from.dist(to);
         let dir = p((to.x - from.x) / len, (to.y - from.y) / len);
-        let arrive = PARA_ARRIVAL * self.quick();
+        let arrive = PARA_ARRIVAL;
         let want = self.tune.para_officers;
         let mut spots = Vec::new();
         for i in 0..want {
@@ -524,6 +558,7 @@ impl Game {
         if let Some(i) = best {
             let z = self.zombies[i];
             self.zombies[i].damage += self.vs_shield(&z, self.tune.para_damage);
+            self.tally[1] += (self.zombies[i].damage >= self.max_hp(&z)) as u32;
             self.fx.push(Fx::Shot(land, z.pos));
         }
     }
@@ -532,8 +567,8 @@ impl Game {
         let mut drops = std::mem::take(&mut self.drops);
         for d in &mut drops {
             d.age += DT;
-            // Twice a second, like officers on the ground.
-            if self.tick % 10 == 0 {
+            // As often as officers on the ground.
+            if self.tick % ((self.tune.officer_reload / DT).round() as u64).max(1) == 0 {
                 for (land, _) in d.chutes() {
                     self.shoot_from_the_air(land);
                 }
@@ -713,9 +748,15 @@ mod tests {
         let mut g = with(Perk::QuickDeploy);
         g.sp = 10;
         g.buy(Card::Airstrike).unwrap();
+        g.tune.card_waits = 1.0;
         g.start();
-        g.use_card(Card::Airstrike, p(100.0, 450.0), p(100.0, 450.0)).unwrap();
-        assert!((g.blasts[0].delay - 15.0 * 0.67).abs() < 0.01);
+        let at = p(100.0, 450.0);
+        g.time = 45.0 * 0.67 - 1.0;
+        assert!(g.use_card(Card::Airstrike, at, at).is_err());
+        g.time += 2.0;
+        g.use_card(Card::Airstrike, at, at).unwrap();
+        // The bombs take as long as ever.
+        assert!((g.blasts[0].delay - 15.0).abs() < 0.01);
     }
 
     #[test]
