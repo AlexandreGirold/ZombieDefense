@@ -219,6 +219,37 @@ fn triangulate(poly: &[P]) -> Vec<[P; 3]> {
         }
         v.remove(i);
     }
+    // Courtyard slits closed up by rounding can lead the ears astray: check, and cut in slabs if so.
+    let real = crate::map::area(poly);
+    if (out.iter().map(|t| crate::map::area(t)).sum::<f32>() - real).abs() > (0.01 * real).max(2.0) {
+        return slabs(poly);
+    }
+    out
+}
+
+/// Triangles filling what `fill_poly` fills: one band per pair of corner heights.
+/// shortcut: wrong where two edges cross inside a band, which building outlines do not do in practice.
+fn slabs(poly: &[P]) -> Vec<[P; 3]> {
+    let mut ys: Vec<f32> = poly.iter().map(|q| q.y).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    let mut out = Vec::new();
+    for band in ys.windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        let mid = (top + bottom) * 0.5;
+        // Where each edge through the band meets its top, middle and bottom.
+        let mut cuts: Vec<[f32; 3]> = (0..poly.len())
+            .map(|i| (poly[i], poly[(i + 1) % poly.len()]))
+            .filter(|(a, b)| (a.y <= mid) != (b.y <= mid))
+            .map(|(a, b)| [top, mid, bottom].map(|y| a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)))
+            .collect();
+        cuts.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        for pair in cuts.chunks_exact(2) {
+            let (l, r) = (pair[0], pair[1]);
+            out.push([p(l[0], top), p(r[0], top), p(r[2], bottom)]);
+            out.push([p(l[0], top), p(r[2], bottom), p(l[2], bottom)]);
+        }
+    }
     out
 }
 
@@ -1951,5 +1982,20 @@ mod tests {
         let now = [p(10.5, 0.0), p(30.5, 0.0), p(40.5, 0.0), at(9.0)];
         let dead = gone(&was, &now);
         assert!(dead.len() == 1 && dead[0].dist(at(2.0)) < 0.1);
+    }
+}
+
+#[cfg(test)]
+mod roof_tests {
+    use super::*;
+
+    #[test]
+    fn a_courtyard_with_a_closed_slit_stays_open() {
+        let yard = [(0.0, 0.0), (30.0, 0.0), (30.0, 30.0), (0.0, 30.0), (0.0, 0.0), (10.0, 10.0), (10.0, 20.0), (20.0, 20.0), (20.0, 10.0), (10.0, 10.0)];
+        let poly: Vec<P> = yard.iter().map(|&(x, y)| p(x, y)).collect();
+        for t in [triangulate(&poly), slabs(&poly)] {
+            let got: f32 = t.iter().map(|t| crate::map::area(t)).sum();
+            assert!((got - 800.0).abs() < 1.0, "{got}");
+        }
     }
 }
