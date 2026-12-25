@@ -103,8 +103,8 @@ impl Game {
             }
         }
         self.clear_outbreaks();
-        let full = (self.tune.outbreak_size as f32 * self.rules.horde()).round();
-        let size = if self.stage == 1 { (full * FIRST_STAGE_HORDE).ceil() as u32 } else { full as u32 };
+        let each = self.tune.outbreak_size + tuning::HORDE_PER_STAGE * (self.stage as u32 - 1);
+        let size = (each as f32 * self.rules.horde()).round() as u32;
         // Against a player a handful is shot before it can be steered: a small stage's one horde is bigger.
         let floor = if self.horde.is_some() { horde::FEWEST_STARTING / self.outbreaks.len().max(1) as u32 } else { 0 };
         let size = size.max(floor);

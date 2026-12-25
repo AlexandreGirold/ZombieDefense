@@ -130,7 +130,19 @@ pub struct Map {
     /// `A` lines: playable polygon of stage 1, 2, ... each containing the previous.
     pub stages: Vec<Vec<P>>,
     pub elev: Elev,
+    /// A `Z` line: a whole city, where the last `A` polygon is the city limit and each stage
+    /// loads only its own window of the map (see `window`).
+    pub city: bool,
+    /// Set on a window: the map it was cut from, its top-left corner there, the stage it is for,
+    /// and where each of its buildings is in that map.
+    pub full: Option<std::sync::Arc<Map>>,
+    pub origin: P,
+    pub window_of: usize,
+    pub ids: Vec<u32>,
 }
+
+/// Metres of city kept round a stage, so the grey edge shows streets.
+const MARGIN: f32 = 250.0;
 
 /// Ground heights in metres above sea level on a grid, row 0 north. Empty means flat.
 #[derive(Clone, Default)]
@@ -164,6 +176,72 @@ impl Map {
         let (tx, ty) = (fx - x as f32, fy - y as f32);
         let row = |y: usize| e.h[y * e.cols + x] * (1.0 - tx) + e.h[y * e.cols + x1] * tx;
         row(y) * (1.0 - ty) + row(y1) * ty
+    }
+
+    pub fn stage_count(&self) -> usize {
+        self.stages.len() + !self.city as usize
+    }
+
+    /// The building's index in the whole map, the same in every window.
+    pub fn building_id(&self, i: usize) -> u32 {
+        self.ids.get(i).copied().unwrap_or(i as u32)
+    }
+
+    /// Only what `stage` needs: a 16:9 window round its polygon, on the cell grid, everything moved
+    /// so the window starts at (0, 0). Call on the whole map.
+    pub fn window(self: &std::sync::Arc<Map>, stage: usize) -> Map {
+        let poly = &self.stages[stage.clamp(1, self.stages.len()) - 1];
+        let (lo, hi) = bounds(poly);
+        let (mut w, mut h) = (hi.x - lo.x + 2.0 * MARGIN, hi.y - lo.y + 2.0 * MARGIN);
+        (w, h) = (w.max(h * 16.0 / 9.0), h.max(w * 9.0 / 16.0));
+        let span = |mid: f32, len: f32, most: f32| {
+            let len = ((len / CELL).ceil() * CELL).min(most);
+            let from = ((mid - len * 0.5).clamp(0.0, most - len) / CELL).floor() * CELL;
+            (from, len)
+        };
+        let (x, w) = span((lo.x + hi.x) * 0.5, w, self.w);
+        let (y, h) = span((lo.y + hi.y) * 0.5, h, self.h);
+        let shift = |v: &[P]| v.iter().map(|q| p(q.x - x, q.y - y)).collect::<Vec<P>>();
+        let seen = |v: &[P]| {
+            let (a, b) = bounds(v);
+            b.x >= x && a.x <= x + w && b.y >= y && a.y <= y + h
+        };
+        let polys = |v: &[Vec<P>]| v.iter().filter(|q| seen(q)).map(|q| shift(q)).collect();
+        let lines = |v: &[Line]| v.iter().filter(|l| seen(&l.pts)).map(|l| Line { width: l.width, pts: shift(&l.pts) }).collect();
+        let (mut buildings, mut ids) = (Vec::new(), Vec::new());
+        for (i, b) in self.buildings.iter().enumerate() {
+            let c = b.center;
+            if c.x >= x && c.x < x + w && c.y >= y && c.y < y + h {
+                ids.push(i as u32);
+                buildings.push(Building { poly: shift(&b.poly), center: p(c.x - x, c.y - y), ..b.clone() });
+            }
+        }
+        let specials = self.specials.iter().filter_map(|&(i, a)| Some((ids.binary_search(&(i as u32)).ok()?, a))).collect();
+        let mut out = Map {
+            name: self.name.clone(),
+            w,
+            h,
+            water: polys(&self.water),
+            land: polys(&self.land),
+            parks: polys(&self.parks),
+            buildings,
+            roads: lines(&self.roads),
+            bridges: lines(&self.bridges),
+            specials,
+            stages: self.stages.iter().map(|q| shift(q)).collect(),
+            elev: Elev::default(),
+            city: true,
+            full: Some(self.clone()),
+            origin: p(x, y),
+            window_of: stage,
+            ids,
+        };
+        if !self.elev.h.is_empty() {
+            let (cols, rows) = ((w / 20.0).ceil() as usize, (h / 20.0).ceil() as usize);
+            let at = |i: usize| p(x + ((i % cols) as f32 + 0.5) * w / cols as f32, y + ((i / cols) as f32 + 0.5) * h / rows as f32);
+            out.elev = Elev { cols, rows, h: (0..cols * rows).map(|i| self.ground(at(i))).collect(), credit: self.elev.credit.clone() };
+        }
+        out
     }
 
     /// Read a `zelev 1` file: credit, size, grid, then one line of heights per row.
@@ -202,6 +280,10 @@ impl Map {
             if tag.is_empty() {
                 continue;
             }
+            if tag == "Z" {
+                m.city = true;
+                continue;
+            }
             if tag == "S" {
                 // Unknown abilities are skipped so newer maps still load.
                 let (key, index) = rest.split_once(' ').ok_or_else(bad)?;
@@ -216,7 +298,7 @@ impl Map {
                 return Err(bad());
             }
             if tag == "size" {
-                if v.len() != 2 || !v.iter().all(|x| (50.0..=15000.0).contains(x)) {
+                if v.len() != 2 || !v.iter().all(|x| (50.0..=25000.0).contains(x)) {
                     return Err(bad());
                 }
                 (m.w, m.h) = (v[0], v[1]);
@@ -243,11 +325,18 @@ impl Map {
         if m.w == 0.0 {
             return Err("missing size".into());
         }
+        if m.city && m.stages.is_empty() {
+            return Err("a city map needs its limit as an A line".into());
+        }
         if m.specials.iter().any(|s| s.0 >= m.buildings.len()) {
             return Err("S line points at a missing building".into());
         }
         Ok(m)
     }
+}
+
+fn bounds(v: &[P]) -> (P, P) {
+    v.iter().fold((p(f32::MAX, f32::MAX), p(f32::MIN, f32::MIN)), |(a, b), q| (p(a.x.min(q.x), a.y.min(q.y)), p(b.x.max(q.x), b.y.max(q.y))))
 }
 
 /// The area centroid, or the building cell nearest to it when the centroid's cell is off the roof.
@@ -339,7 +428,7 @@ mod tests {
         m.add_elev("zelev 1\ncredit X\nsize 100 100\ngrid 2 2\n0 10\n20 30\n").unwrap();
         assert_eq!((m.ground(p(25.0, 25.0)), m.ground(p(75.0, 25.0)), m.ground(p(50.0, 50.0))), (0.0, 10.0, 15.0));
         assert!(m.add_elev("zelev 1\ncredit X\nsize 1 1\ngrid 2 2\n0\n").is_err());
-        for (map, elev) in [(include_str!("../maps/paris.map"), include_str!("../maps/paris.elev")), (include_str!("../maps/helsinki.map"), include_str!("../maps/helsinki.elev")), (include_str!("../maps/kotka.map"), include_str!("../maps/kotka.elev")), (include_str!("../maps/paris-north.map"), include_str!("../maps/paris-north.elev"))] {
+        for (map, elev) in [(include_str!("../maps/paris.map"), include_str!("../maps/paris.elev")), (include_str!("../maps/helsinki.map"), include_str!("../maps/helsinki.elev")), (include_str!("../maps/kotka.map"), include_str!("../maps/kotka.elev"))] {
             Map::parse(map).unwrap().add_elev(elev).unwrap();
         }
     }
@@ -351,6 +440,18 @@ mod tests {
         let g = crate::sim::Game::new(m, 500, 1);
         assert!(g.terrain[g.cell(p(150.0, 150.0))] == Terrain::Building, "a yard with no way out is closed");
         assert!(!g.civs.is_empty() && g.civs.iter().all(|c| !(c.pos.x > 30.0 && c.pos.x < 270.0 && c.pos.y > 30.0 && c.pos.y < 270.0)));
+    }
+
+    #[test]
+    fn a_city_stage_loads_only_its_window() {
+        let text = "zmap 1\nsize 6000 3000\nB 9 600 600 630 600 630 630\nB 9 5000 2000 5030 2000 5030 2030\nS police 1\nA 400 400 1000 400 1000 900 400 900\nA 0 0 6000 0 6000 3000 0 3000\nZ\n";
+        let city = std::sync::Arc::new(Map::parse(text).unwrap());
+        assert_eq!(city.stage_count(), 2);
+        let w = city.window(1);
+        assert!(w.w < 2500.0 && w.buildings.len() == 1 && w.specials.is_empty() && w.origin.x % CELL == 0.0);
+        assert_eq!(w.stages[0][0], p(400.0 - w.origin.x, 400.0 - w.origin.y));
+        let all = city.window(2);
+        assert_eq!((all.w, all.h, all.buildings.len(), all.specials.len(), all.building_id(1)), (6000.0, 3000.0, 2, 1, 1));
     }
 
     #[test]

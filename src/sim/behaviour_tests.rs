@@ -40,7 +40,7 @@ fn all_hordes_appear_at_once() {
     let mut g = quiet();
     g.outbreaks = vec![p(100.0, 100.0), p(100.0, 500.0), p(200.0, 300.0)];
     g.start();
-    let horde = (g.tune.outbreak_size as f32 * FIRST_STAGE_HORDE).ceil() as usize;
+    let horde = g.tune.outbreak_size as usize;
     assert_eq!((g.zombies.len(), g.rising.len()), (3 * horde, 0));
 }
 

@@ -21,7 +21,7 @@ This runs `cargo run --release` from the project folder. Extra arguments are pas
 
     ./run.sh --map kotka
 
-Built-in maps: `paris` (default), `paris-north`, `helsinki`, `kotka`; `--map` also takes the path of a `.map` file. [M] opens the city screen: progress per city, stage choice, unlock switch and reset.
+Built-in maps: `paris` (default, all of Paris inside the city limits in 6 stages), `helsinki`, `kotka`; `--map` also takes the path of a `.map` file. [M] opens the city screen: progress per city, stage choice, unlock switch and reset.
 
 Pictures and drawing cost of the vehicle models (`src/models.rs`): `./run.sh --models DIR`
 

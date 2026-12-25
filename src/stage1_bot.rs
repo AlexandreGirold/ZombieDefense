@@ -7,7 +7,7 @@ use crate::map::{p, P};
 fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
     let (map, _) = crate::load_map(map).unwrap();
     let stage: usize = std::env::var("STAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    if stage > map.stages.len() + 1 {
+    if stage > map.stage_count() {
         return (false, 0.0, 0.0);
     }
     let base = std::env::var("BASE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| civ_base(&map));

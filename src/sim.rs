@@ -17,8 +17,6 @@ pub const DT: f32 = 0.05;
 const EVACUATING: u16 = u16::MAX;
 /// Ran into a wall while fleeing: make for the nearest gate, whatever is that way.
 const TO_GATE: u16 = u16::MAX - 1;
-/// Stage 1 opens gently: each horde is this share of `outbreak_size`.
-const FIRST_STAGE_HORDE: f32 = 0.4;
 /// Walkable m² below which a stage gets a single outbreak (Helsinki stage 1).
 const SMALL_STAGE: f32 = 250_000.0;
 pub const MAX_ZONES: usize = 4;

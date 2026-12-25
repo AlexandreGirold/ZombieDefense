@@ -65,3 +65,11 @@
 - Stage 1 bot wins (`src/stage1_bot.rs`, 16 battles a map over two plans): Helsinki 14, Kotka 8 (all with a small zone, none with a big one), Paris 16, Paris North 15. A first version that spent on guns before gates lost far more: gates are what break first.
 
 - The loadout slots (units, cards, perks) are remembered between stages, games and restarts (saved as "loadout"). Card uses are bought again with each stage's own skill points. Two-player rounds neither read nor write it.
+
+## Crowds and hordes back up (owner: "add more than rn")
+
+- Replaces "Difficulty: thinner crowds". Stage 1 holds 90,000 people per km2, from 15,000 (Helsinki) to 52,981. Later stages level off towards 215,161, held to 175,000 for now (`MOST_PEOPLE`): more does not run smoothly on the biggest stages of all of Paris.
+- Each outbreak starts with 200 zombies, 40 more per later stage (reference figures from fan sites, unofficial). Stage 1 no longer opens at 40%. At most 150 outbreaks.
+- Skill points are read straight off the table again (10 on Paris stage 1). The cash formula is unchanged; bigger crowds pay more.
+- Speed: calm people with no order move every fourth step; people move on all cores natively; far out, one dot per spot is drawn.
+- Not yet rebalanced.

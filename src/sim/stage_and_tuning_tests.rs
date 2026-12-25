@@ -22,10 +22,10 @@ fn tuning_applies() {
     assert_eq!((g.cash, g.sp), (cash * 2, 9));
     g.refund_all();
     assert_eq!(g.cash, cash * 2);
-    // Stage 1 opens smaller, so the full size is checked on a later one.
+    // Later stages add to each horde.
     g.stage = 2;
     g.start();
-    assert_eq!(g.zombies.len(), 4 * g.outbreaks.len());
+    assert_eq!(g.zombies.len(), (4 + tuning::HORDE_PER_STAGE as usize) * g.outbreaks.len());
     (g.tune.zombie_speed_min, g.tune.zombie_speed_max) = (5.0, 5.0);
     (g.tune.zombie_hp_delay, g.tune.zombie_hp_per_minute) = (0.0, 6000.0);
     g.step();
@@ -105,7 +105,7 @@ fn stages_grow_and_carry_over() {
 
 #[test]
 fn real_maps_have_three_nested_stages() {
-    for text in [include_str!("../../maps/paris.map"), include_str!("../../maps/helsinki.map"), include_str!("../../maps/paris-north.map")] {
+    for text in [include_str!("../../maps/paris.map"), include_str!("../../maps/helsinki.map")] {
         let mut g = Game::new(Map::parse(text).unwrap(), 2000, 7);
         assert_eq!(g.stage_count(), 3);
         loop {
@@ -116,4 +116,19 @@ fn real_maps_have_three_nested_stages() {
             g = next;
         }
     }
+}
+
+#[test]
+fn what_is_built_stays_in_place_when_a_city_window_moves() {
+    let text = "zmap 1\nsize 6000 3000\nB 9 2000 1400 2030 1400 2030 1430 2000 1430\nA 1800 1200 2400 1200 2400 1700 1800 1700\nA 100 100 5900 100 5900 2900 100 2900\nZ\n";
+    let mut g = Game::new(Map::parse(text).unwrap(), 100, 1);
+    let at = |g: &Game, q: P| p(q.x + g.map.origin.x, q.y + g.map.origin.y);
+    g.cash = 100_000;
+    let o = g.map.origin;
+    g.add_wall([(1950.0, 1350.0), (2100.0, 1350.0), (2100.0, 1500.0), (1950.0, 1500.0)].map(|(x, y)| p(x - o.x, y - o.y)).to_vec(), true).unwrap();
+    g.place(Kind::Garrison, p(2015.0 - o.x, 1415.0 - o.y)).unwrap();
+    let (corner, unit) = (at(&g, g.zones[0].poly[0]), at(&g, g.units[0].pos));
+    let n = g.next_stage().unwrap();
+    assert!(n.stage == 2 && n.next_stage().is_none() && n.map.origin != o);
+    assert_eq!((at(&n, n.zones[0].poly[0]), at(&n, n.units[0].pos), n.units[0].building), (corner, unit, Some(0)));
 }

@@ -123,7 +123,7 @@ fn play(map: &str, seed: u64, defended: bool, zombies: bool) -> (f32, f32, bool)
 #[ignore]
 fn balance() {
     let seeds: u64 = std::env::var("SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
-    let maps = std::env::var("MAPS").unwrap_or("paris helsinki kotka paris-north".into());
+    let maps = std::env::var("MAPS").unwrap_or("paris helsinki kotka".into());
     for map in maps.split(' ') {
         let results: Vec<_> = std::thread::scope(|s| {
             let runs: Vec<_> = (1..=seeds).map(|seed| s.spawn(move || play(map, seed, true, true))).collect();
