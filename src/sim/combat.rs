@@ -141,6 +141,21 @@ impl Game {
     pub(super) fn find_target(&self, u: &Unit, min: f32, max: f32, cone: Option<f32>, need_sight: bool) -> Option<usize> {
         // Guns on roofs never move, so their view is kept; vehicles look as they go.
         let sight = (need_sight && u.building.is_some()).then(|| self.sight(u.pos, u.building, max));
+        // An exploding zombie opens a wall of any level, so direct-fire guns take those first.
+        if need_sight && !matches!(u.kind, Kind::Sniper | Kind::Mortar) {
+            let first = self.boomers.iter().filter_map(|&i| {
+                let z = self.zombies.get(i).filter(|z| z.kind == Mutant::Explosive && z.damage < self.max_hp(z))?;
+                let d = z.pos.dist(u.pos);
+                let seen = d >= min && d <= max
+                    && cone.map_or(true, |half| angle_between((z.pos.y - u.pos.y).atan2(z.pos.x - u.pos.x), u.aim) <= half)
+                    && (u.kind != Kind::Railgun || self.bolt_clear(u.pos, z.pos, u.building))
+                    && sight.as_ref().map_or_else(|| self.line_of_sight(u.pos, z.pos, None), |s| s.sees(z.pos));
+                seen.then_some((d, i))
+            });
+            if let Some((_, i)) = first.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                return Some(i);
+            }
+        }
         // Search close first so dense hordes do not cost a full-range scan.
         // Snipers look over their whole cone at once: any mutant beats a nearer plain zombie.
         let sniper = u.kind == Kind::Sniper;

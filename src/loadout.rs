@@ -110,7 +110,7 @@ impl Item {
         use super::Kind as K;
         match self {
             Item::Deploy(Deploy::Unit(k)) => match k {
-                K::Garrison => "Rooftop squad firing fast at the nearest zombie. Bigger roofs reach further.",
+                K::Garrison => "Rooftop squad firing fast, exploding zombies first. Bigger roofs reach further.",
                 K::Mortar => "Lobs blasts into the thickest crowd in range.",
                 K::Sniper => "Long, narrow cone of fire. You choose where it points.",
                 K::Spikes => "Cheap street strip that slows zombies.",

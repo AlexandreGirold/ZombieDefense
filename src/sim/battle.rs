@@ -311,6 +311,8 @@ impl Game {
         let bucket = |q: P| ((q.y / BUCKET) as usize).min(bh - 1) * bw + ((q.x / BUCKET) as usize).min(bw - 1);
         self.bucket_start.clear();
         self.bucket_start.resize(bw * bh + 1, 0);
+        self.boomers.clear();
+        self.boomers.extend((0..self.zombies.len()).filter(|&i| self.zombies[i].kind == Mutant::Explosive));
         for i in 0..self.zombies.len() {
             let q = self.zombies[i].pos;
             self.bucket_start[bucket(q)] += 1;

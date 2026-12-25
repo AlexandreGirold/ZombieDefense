@@ -425,6 +425,8 @@ pub struct Game {
     zombies_at: Vec<u8>,
     /// The cells of `zombies_at` that are not zero, so clearing it does not walk the whole map.
     zombie_cells: Vec<usize>,
+    /// The exploding zombies, listed with the grid: guns look for them first.
+    boomers: Vec<usize>,
     bucket_start: Vec<u32>,
     bucket_items: Vec<u32>,
     stalled: f32,

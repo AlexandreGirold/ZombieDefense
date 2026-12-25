@@ -245,3 +245,14 @@ fn a_fuel_building_brought_down_on_purpose_goes_up() {
     run(&mut g, 2.0);
     assert!(g.specials[0].destroyed && g.zombies.is_empty());
 }
+
+#[test]
+fn a_direct_gun_shoots_an_exploding_zombie_before_a_nearer_plain_one() {
+    let mut g = quiet(test_map(), vec![]);
+    let u = Unit { kind: Kind::Turret, pos: p(100.0, 100.0), building: None, level: 0, base: 0, paid: 0, aim: 0.0, ammo: 1, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
+    still(&mut g, p(130.0, 100.0));
+    still(&mut g, p(160.0, 100.0));
+    g.zombies[1].kind = Mutant::Explosive;
+    g.index_zombies();
+    assert_eq!(g.find_target(&u, 0.0, 400.0, None, true), Some(1));
+}

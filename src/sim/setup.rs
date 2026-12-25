@@ -350,6 +350,7 @@ impl Game {
             from_gate: vec![UNREACHED; n],
             zombies_at: vec![0; n],
             zombie_cells: Vec::new(),
+            boomers: Vec::new(),
             bucket_start: Vec::new(),
             bucket_items: Vec::new(),
             stalled: 0.0,
