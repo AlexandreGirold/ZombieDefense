@@ -187,13 +187,16 @@ impl Map {
         self.ids.get(i).copied().unwrap_or(i as u32)
     }
 
-    /// Only what `stage` needs: a 16:9 window round its polygon, on the cell grid, everything moved
+    /// Only what `stage` needs: a window round its polygon (16:9 but for the last), on the cell grid, everything moved
     /// so the window starts at (0, 0). Call on the whole map.
     pub fn window(self: &std::sync::Arc<Map>, stage: usize) -> Map {
         let poly = &self.stages[stage.clamp(1, self.stages.len()) - 1];
         let (lo, hi) = bounds(poly);
         let (mut w, mut h) = (hi.x - lo.x + 2.0 * MARGIN, hi.y - lo.y + 2.0 * MARGIN);
-        (w, h) = (w.max(h * 16.0 / 9.0), h.max(w * 9.0 / 16.0));
+        // Not the last one: widening the whole city to 16:9 would load a third more for empty edges.
+        if stage < self.stages.len() {
+            (w, h) = (w.max(h * 16.0 / 9.0), h.max(w * 9.0 / 16.0));
+        }
         let span = |mid: f32, len: f32, most: f32| {
             let len = ((len / CELL).ceil() * CELL).min(most);
             let from = ((mid - len * 0.5).clamp(0.0, most - len) / CELL).floor() * CELL;
@@ -452,6 +455,9 @@ mod tests {
         assert_eq!(w.stages[0][0], p(400.0 - w.origin.x, 400.0 - w.origin.y));
         let all = city.window(2);
         assert_eq!((all.w, all.h, all.buildings.len(), all.specials.len(), all.building_id(1)), (6000.0, 3000.0, 2, 1, 1));
+        // The last stage is not widened to 16:9.
+        let square = std::sync::Arc::new(Map::parse("zmap 1\nsize 6000 3000\nA 0 0 900 0 900 900\nA 1000 0 4000 0 4000 3000 1000 3000\nZ\n").unwrap());
+        assert!(square.window(2).w < 3600.0);
     }
 
     #[test]
