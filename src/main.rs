@@ -130,7 +130,6 @@ pub struct App {
     bridges_down: usize,
     pub bridge_lines: Vec<usize>,
     walls: Vec<(usize, f32, bool)>,
-    tint: Vec<(usize, usize)>,
     effects: Vec<Effect>,
     trail: Trail,
     pub tool: Tool,
@@ -345,7 +344,6 @@ impl App {
             snapshot: None,
             bridges_down: 0,
             walls: Vec::new(),
-            tint: Vec::new(),
             effects: Vec::new(),
             trail: Trail::default(),
             tool: Tool::None,
@@ -522,7 +520,7 @@ impl App {
                     self.say(Err(warning));
                 } else {
                     self.pick(Tool::None);
-                    self.snapshot = Some(self.game.clone());
+                    self.snapshot = Some(self.game.planning_copy());
                     self.game.start();
                     self.paused = false;
                     self.speed = 1.0;
@@ -824,6 +822,7 @@ impl App {
     fn restore_as(&mut self, mut g: Game, raster: Option<view::Raster>) {
         (self.next, self.growth) = (None, None);
         self.news.clear();
+        g.thaw();
         // The control panel's values survive retry, new plan and the next stage.
         g.tune = self.game.tune.clone();
         g.apply_tuning();
@@ -876,7 +875,6 @@ impl App {
         }
         if self.game.phase == Phase::Planning {
             self.walls = view::wall_cells(&self.game);
-            self.tint = view::tint_runs(&self.game);
         }
     }
 
@@ -1305,7 +1303,7 @@ impl App {
         let ranges = self.ranges || matches!(self.tool, Tool::Place(_) | Tool::Ship);
         // Roofs lie flat while the city grows, whatever the zoom.
         let cam = if self.growth.is_some() { Cam { quality: 0, ..self.cam } } else { self.cam };
-        view::world(&cam, &self.game, &self.fleet, &self.city, self.view, ranges, &self.walls, &self.tint, &self.trail, &self.effects, get_time() as f32, self.growth.as_ref().map(|g| &g.reveal));
+        view::world(&cam, &self.game, &self.fleet, &self.city, self.view, ranges, &self.walls, &self.trail, &self.effects, get_time() as f32, self.growth.as_ref().map(|g| &g.reveal));
         if self.view > 0 {
             view::legend(&self.cam, &self.game, self.view);
         }

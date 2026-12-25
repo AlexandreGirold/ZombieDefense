@@ -84,6 +84,12 @@ const DECK: [u8; 4] = [92, 96, 114, 255];
 const CLOSE: f32 = 2.2;
 /// Cell size in metres of the horde glow and of the blood stain.
 const HEAT: f32 = 6.0;
+/// Most squares the glow and stain grids have; a big city gets bigger squares.
+const HEAT_MOST: f32 = 400_000.0;
+
+fn heat_side(map: &Map) -> f32 {
+    HEAT.max((map.w * map.h / HEAT_MOST).sqrt())
+}
 
 /// Metres per pixel of the fallen: 1, or more where the map would not fit a texture.
 fn body_scale(w: f32, h: f32) -> f32 {
@@ -137,7 +143,7 @@ struct Live {
 
 impl Live {
     fn cells(map: &Map) -> (usize, usize) {
-        ((map.w / HEAT).ceil() as usize, (map.h / HEAT).ceil() as usize)
+        ((map.w / heat_side(map)).ceil() as usize, (map.h / heat_side(map)).ceil() as usize)
     }
     fn new(map: &Map) -> Live {
         let size = Live::cells(map);
@@ -1046,7 +1052,7 @@ fn gone(was: &[P], now: &[P]) -> Vec<P> {
 }
 
 /// Ten times a game second: paint new bodies and refresh the horde glow and blood stain.
-fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)]) {
+fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)], quality: u8) {
     if (g.time - live.at).abs() < 0.1 {
         return;
     }
@@ -1055,7 +1061,8 @@ fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)]) {
     }
     live.at = g.time;
     let (w, h) = live.size;
-    let at = |q: P| ((q.y / HEAT) as usize).min(h - 1) * w + ((q.x / HEAT) as usize).min(w - 1);
+    let side = heat_side(&g.map);
+    let at = |q: P| ((q.y / side) as usize).min(h - 1) * w + ((q.x / side) as usize).min(w - 1);
 
     let civs: Vec<P> = g.civs.iter().map(|c| c.pos).collect();
     let zombies: Vec<P> = g.zombies.iter().map(|z| z.pos).collect();
@@ -1075,14 +1082,20 @@ fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)]) {
     }
     live.civs = civs;
     live.zombies = zombies;
+    // Low draws neither the stain nor the glow, and only High the glow.
+    if quality == 0 {
+        return;
+    }
 
     let mut pressed = vec![false; w * h];
     for &(c, ..) in walls {
         pressed[at(g.center(c))] = true;
     }
     let mut count = vec![0.0f32; w * h];
+    // Per 6 m square, whatever the square really is, so a horde glows the same on any map.
+    let each = (HEAT / side).powi(2);
     for &q in &live.zombies {
-        count[at(q)] += 1.0;
+        count[at(q)] += each;
     }
     for (i, v) in live.heat.iter_mut().enumerate() {
         v.0 *= 0.93;
@@ -1093,11 +1106,13 @@ fn history(g: &Game, live: &mut Live, walls: &[(usize, f32, bool)]) {
     }
     let upload = |t: &Texture2D, bytes: Vec<u8>| t.update(&Image { bytes, width: w as u16, height: h as u16 });
 
-    let mut glow: Vec<f32> = count.iter().map(|&n| (n / 4.0).min(2.0)).collect();
-    blur(&mut glow, w, 1);
-    blur(&mut glow, w, 1);
-    // Green, turning yellow where the horde is thickest.
-    upload(&live.glow, glow.iter().flat_map(|&v| [(40.0 + 200.0 * (v - 0.35).clamp(0.0, 1.0)) as u8, 255, 70, (v.min(1.0) * 150.0) as u8]).collect());
+    if quality == 2 {
+        let mut glow: Vec<f32> = count.iter().map(|&n| (n / 4.0).min(2.0)).collect();
+        blur(&mut glow, w, 1);
+        blur(&mut glow, w, 1);
+        // Green, turning yellow where the horde is thickest.
+        upload(&live.glow, glow.iter().flat_map(|&v| [(40.0 + 200.0 * (v - 0.35).clamp(0.0, 1.0)) as u8, 255, 70, (v.min(1.0) * 150.0) as u8]).collect());
+    }
 
     let mut red: Vec<f32> = live.heat.iter().map(|v| v.0).collect();
     let mut purple: Vec<f32> = live.heat.iter().map(|v| v.1).collect();
@@ -1393,18 +1408,6 @@ pub fn goal(cam: &Cam, order: Order, from: P, to: P, radius: f32) {
     }
 }
 
-/// Safe-zone interiors as horizontal runs of cells (first cell, length), for a cheap tint.
-pub fn tint_runs(g: &Game) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    for c in (0..g.inside.len()).filter(|&c| g.inside[c] > 0) {
-        match out.last_mut() {
-            Some((start, len)) if *start + *len == c && c % g.gw != 0 => *len += 1,
-            _ => out.push((c, 1)),
-        }
-    }
-    out
-}
-
 /// Positions before the last sim step, to draw moving dots between steps.
 #[derive(Default)]
 pub struct Trail {
@@ -1500,7 +1503,7 @@ fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: 
     ruins(cam, g);
 
     // The grid is a whole number of cells, a little larger than the map.
-    let heat_size = vec2(h.stain.width(), h.stain.height()) * HEAT * cam.zoom;
+    let heat_size = vec2(h.stain.width(), h.stain.height()) * heat_side(&g.map) * cam.zoom;
     if cam.quality > 0 {
         stretched(&h.stain, heat_size);
     }
@@ -1594,7 +1597,7 @@ fn layer_key(cam: &Cam, g: &Game, view: u8, show_ranges: bool, range_key: &[[f32
     h.finish()
 }
 
-pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, show_ranges: bool, walls: &[(usize, f32, bool)], _tint: &[(usize, usize)], trail: &Trail, effects: &[Effect], time: f32, reveal: Option<&Reveal>) {
+pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, show_ranges: bool, walls: &[(usize, f32, bool)], trail: &Trail, effects: &[Effect], time: f32, reveal: Option<&Reveal>) {
     // Special buildings keep their class colour; buildings a unit sits in are dark teal.
     let held: Vec<usize> = g.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect();
     let mut tinted: HashMap<usize, [u8; 3]> = g.units.iter().filter(|u| !u.dead).filter_map(|u| Some((u.building?, HELD))).collect();
@@ -1610,7 +1613,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     let Some((h, key)) = GFX.with(|c| {
         let mut slot = c.borrow_mut();
         let gfx = slot.as_mut()?;
-        history(g, &mut gfx.live, walls);
+        history(g, &mut gfx.live, walls, cam.quality);
         ranges(g, &mut gfx.live);
         let h = Handles {
             bare: gfx.bare.clone(),
@@ -1809,7 +1812,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
         draw_rectangle(s.x, s.y, 28.0 * left, 4.0, health_color(left));
     }
     // Breaches, and walls or gates about to give.
-    for q in g.alerts() {
+    for q in g.alerts(walls.iter().map(|w| w.0)) {
         circle(cam, q, 11.0f32.max(12.0 / cam.zoom), 2.0, Color::new(1.0, 0.2, 0.2, 0.95));
     }
 

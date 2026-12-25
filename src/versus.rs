@@ -562,6 +562,9 @@ impl App {
         if self.game.cash < 0 {
             self.game.refund_all();
         }
+        // `walls` is filled while planning, which a round never draws.
+        self.game.dirty = true;
+        self.sync();
         self.game.start();
         self.game.dirty = true;
         self.sync();

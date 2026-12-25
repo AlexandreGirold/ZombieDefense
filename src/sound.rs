@@ -156,7 +156,8 @@ pub struct Sounds {
     time: f32,
     breaches: usize,
     civs: usize,
-    walls: Vec<f32>,
+    /// The wall and gate cells standing when the battle was first heard, and their health then.
+    walls: Option<Vec<(usize, f32)>>,
     walls_at: f64,
 }
 
@@ -166,7 +167,7 @@ impl Sounds {
         let mut words = saved.split_whitespace();
         let volume = words.next().and_then(|w| w.parse().ok()).unwrap_or(60).min(100);
         let muted = words.next() == Some("muted");
-        Sounds { clips: Vec::new(), volume, muted, voices: Vec::new(), ready: [0.0; CLIPS.len()], clock: 0.0, time: 0.0, breaches: 0, civs: 0, walls: Vec::new(), walls_at: 0.0 }
+        Sounds { clips: Vec::new(), volume, muted, voices: Vec::new(), ready: [0.0; CLIPS.len()], clock: 0.0, time: 0.0, breaches: 0, civs: 0, walls: None, walls_at: 0.0 }
     }
 
     pub async fn load(&mut self) {
@@ -222,7 +223,7 @@ impl Sounds {
         if g.phase != Phase::Battle || paused || g.time < self.time {
             self.time = g.time;
             (self.breaches, self.civs) = (g.breaches.len(), g.civs.len());
-            self.walls.clear();
+            self.walls = None;
             return;
         }
         self.time = g.time;
@@ -283,12 +284,12 @@ impl Sounds {
         // Walls losing health, compared twice a second.
         if self.clock >= self.walls_at {
             self.walls_at = self.clock + 0.5;
-            if self.walls.len() == g.wall_hp.len() {
-                if let Some(c) = (0..g.wall_hp.len()).find(|&c| g.wall_hp[c] < self.walls[c]) {
-                    out.push((Clip::Thud, g.center(c)));
-                }
+            // Nothing is built during a battle, so the whole map is searched only once.
+            let walls = self.walls.get_or_insert_with(|| g.wall_hp.iter().copied().enumerate().filter(|w| w.1 > 0.0).collect());
+            if let Some(&(c, _)) = walls.iter().find(|w| g.wall_hp[w.0] < w.1) {
+                out.push((Clip::Thud, g.center(c)));
             }
-            self.walls.clone_from(&g.wall_hp);
+            walls.iter_mut().for_each(|w| w.1 = g.wall_hp[w.0]);
         }
         if due(self, Clip::Growl, &out) && !g.zombies.is_empty() {
             // Any one of the horde; nearer ones are heard louder.

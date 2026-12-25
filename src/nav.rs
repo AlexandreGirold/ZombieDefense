@@ -5,7 +5,6 @@
 //! person, its cries pull in the ones around it, and the rest take their own lane and lurch. A civilian
 //! runs from the zombies it can see, picking among eight directions.
 
-use super::civs::Near;
 use super::*;
 use crate::map::{p, CELL, P};
 
@@ -13,15 +12,13 @@ use crate::map::{p, CELL, P};
 const SWEEP_CELLS: usize = 40_000;
 /// And the most: on the whole of Paris a field may be some seconds old, rather than the game slow.
 const SWEEP_MOST: usize = 200_000;
-/// Cells from which the long-range field is only filled near zombies.
-const BIG_GRID: usize = 3_000_000;
-const WHOLE_SWEEPS: u8 = 10;
 /// Zombies in one 3 m cell before they start pushing each other out.
 const CROWD: u8 = 4;
 /// How many cells to each side a zombie looks when choosing where to walk in the street.
 const LANE_PROBE: u32 = 6;
 /// Crowds smaller than this are not worth starting threads for.
 const THREADS_FROM: usize = 4000;
+const HALVE_FROM: usize = 30_000;
 /// The share of zombies that roam, and how far (metres) the nearest person must be for them to.
 const ROAMERS: f32 = 0.5;
 const ROAM_BEYOND: f32 = 45.0;
@@ -90,9 +87,6 @@ pub(super) struct Sweep {
     field: Vec<u32>,
     fill: Fill,
     busy: bool,
-    near: Option<std::sync::Arc<Near>>,
-    /// Sweeps still to be done over the whole map.
-    whole: u8,
 }
 
 impl Game {
@@ -205,9 +199,16 @@ impl Game {
     /// Every walking zombie takes its step. Each one only reads the world and writes itself, so a big
     /// horde is shared between the processor's cores (a browser has just the one).
     pub(super) fn walk_all(&self, zombies: &mut [Zombie], speeds: &[f32]) {
+        // In a huge horde, those with nobody in sight walk every other step, twice as far.
+        let halve = zombies.len() > HALVE_FROM;
         let walk = |first: usize, part: &mut [Zombie]| {
             for (z, &speed) in part.iter_mut().zip(&speeds[first..]) {
                 if !speed.is_nan() {
+                    let slow = halve && z.lock <= 0.0;
+                    if slow && (self.tick + z.roll.to_bits() as u64) % 2 != 0 {
+                        continue;
+                    }
+                    let speed = if slow { speed * 2.0 } else { speed };
                     let ordered = self.horde.as_ref().and_then(|h| h.rallies.get((z.rally as usize).wrapping_sub(1))?.as_ref());
                     self.lurch(z, z.roll.to_bits() as u64, ordered.map_or(&self.prey, |r| &r.field), speed);
                 }
@@ -315,11 +316,13 @@ impl Game {
         let step = speed * DT;
         let next = p(z.pos.x + z.dir.x * step, z.pos.y + z.dir.y * step);
         let n = self.cell(next);
-        if n == c || self.walkable(n) {
+        // A long step must not jump a wall.
+        let half = self.cell(p(z.pos.x + z.dir.x * step * 0.5, z.pos.y + z.dir.y * step * 0.5));
+        if (n == c || self.walkable(n)) && (step <= CELL || half == c || self.walkable(half)) {
             z.pos = self.clamp(next);
         } else {
             z.dir = want;
-            z.pos = self.advance(z.pos, target, step, pass);
+            z.pos = self.advance(z.pos, target, step.min(CELL), pass);
         }
     }
 
@@ -513,21 +516,6 @@ impl Game {
         blocked.filter(|_| !open)
     }
 
-    /// Starts a flood from everyone. In a big city it keeps to the ground near zombies, which is all
-    /// they read; `whole` sweeps go everywhere.
-    fn seed_sweep(&self, s: &mut Sweep) {
-        s.near = (self.terrain.len() > BIG_GRID && s.whole == 0 && !self.zombies.is_empty()).then(|| std::sync::Arc::new(self.near_zombies()));
-        s.field.clear();
-        s.field.resize(self.terrain.len(), UNREACHED);
-        s.fill = Fill::new(self.max_barrier());
-        for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
-            let c = self.cell(q);
-            if self.walkable(c) && s.near.as_ref().map_or(true, |n| n.at(q)) {
-                s.fill.source(&mut s.field, c);
-            }
-        }
-    }
-
     /// Advances the long-range field towards people, sheltered or not: walls only make the way
     /// longer. A new round starts once a second and takes a slice of each step.
     pub(super) fn sweep_fields(&mut self) {
@@ -536,25 +524,20 @@ impl Game {
         let first = self.tick <= 1;
         if !s.busy && (first || self.tick % 20 == 1) {
             s.busy = true;
-            s.whole = s.whole.saturating_sub(1);
-            self.seed_sweep(&mut s);
+            s.field.clear();
+            s.field.resize(self.terrain.len(), UNREACHED);
+            s.fill = Fill::new(self.max_barrier());
+            for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
+                let c = self.cell(q);
+                if self.walkable(c) {
+                    s.fill.source(&mut s.field, c);
+                }
+            }
         }
         if s.busy {
             let budget = if first { usize::MAX } else { (self.terrain.len() / 10).clamp(SWEEP_CELLS, SWEEP_MOST) };
             // The cost is charged when the flood steps into a wall.
-            let near = s.near.as_ref();
-            let pass = |_: usize, b: usize| self.open_terrain(b) && near.map_or(true, |n| n.at(self.center(b)));
-            let mut done = self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, pass, |n| self.barrier(n));
-            // Somebody's way leads out of the part that was flooded (a river, or no one close): do it all.
-            if done && near.is_some() && self.zombies.iter().any(|z| {
-                let c = self.cell(z.pos);
-                self.open_terrain(c) && s.field[c] == UNREACHED
-            }) {
-                s.whole = WHOLE_SWEEPS;
-                self.seed_sweep(&mut s);
-                done = first && self.run_fill(&mut s.fill, &mut s.field, usize::MAX, UNREACHED - 1, |_, b| self.open_terrain(b), |n| self.barrier(n));
-            }
-            if done {
+            if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.open_terrain(b), |n| self.barrier(n)) {
                 std::mem::swap(&mut self.prey, &mut s.field);
                 s.busy = false;
             }

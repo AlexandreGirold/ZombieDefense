@@ -3,6 +3,22 @@
 use super::*;
 
 impl Game {
+    /// A copy for Retry without the battle's per-cell scratch, which is tens of megabytes each on all of
+    /// Paris. `thaw` puts it back.
+    pub fn planning_copy(&mut self) -> Game {
+        let fields = [std::mem::take(&mut self.prey), std::mem::take(&mut self.swim), std::mem::take(&mut self.to_attack)];
+        let copy = self.clone();
+        [self.prey, self.swim, self.to_attack] = fields;
+        copy
+    }
+
+    pub fn thaw(&mut self) {
+        let n = self.terrain.len();
+        for field in [&mut self.prey, &mut self.swim, &mut self.to_attack] {
+            field.resize(n, UNREACHED);
+        }
+    }
+
     pub fn cell(&self, q: P) -> usize {
         let x = ((q.x / CELL) as isize).clamp(0, self.gw as isize - 1) as usize;
         let y = ((q.y / CELL) as isize).clamp(0, self.gh as isize - 1) as usize;
@@ -10,8 +26,9 @@ impl Game {
     }
 
     /// One point per damaged stretch: breaches, and walls or gates low on health.
-    pub fn alerts(&self) -> Vec<P> {
-        let low = (0..self.wall_hp.len())
+    /// `walls`: the wall and gate cells as built, so a big map need not be searched.
+    pub fn alerts(&self, walls: impl Iterator<Item = usize>) -> Vec<P> {
+        let low = walls
             .filter(|&c| self.wall_hp[c] > 0.0 && self.wall_hp[c] <= self.tune.wall_warning * self.full_hp(c))
             .map(|c| self.center(c));
         let mut out: Vec<P> = Vec::new();

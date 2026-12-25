@@ -93,7 +93,7 @@ fn an_upgraded_gate_holds_longer_and_warns_at_its_own_quarter() {
             g.wall_hp[c] = 700.0;
         }
     }
-    assert_eq!(g.alerts().len(), 1);
+    assert_eq!(g.alerts(0..g.wall_hp.len()).len(), 1);
     g.upgrade(p(60.0, 330.0)).unwrap();
     assert_eq!((g.gates[0].level, g.zones[0].level, g.gate_hp(0).1), (1, 1, WALL_HP[1]));
     g.upgrade(p(60.0, 330.0)).unwrap();
@@ -239,12 +239,12 @@ fn civilians_use_gates_on_every_side() {
 fn one_alert_per_damaged_stretch() {
     let mut g = Game::new(test_map(), 0, 1);
     g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
-    assert!(g.alerts().is_empty());
+    assert!(g.alerts(0..g.wall_hp.len()).is_empty());
     let wall: Vec<usize> = (0..g.wall_hp.len()).filter(|&c| g.wall_hp[c] > 0.0).take(3).collect();
     for &c in &wall {
         g.wall_hp[c] *= 0.2;
     }
-    assert_eq!(g.alerts().len(), 1);
+    assert_eq!(g.alerts(0..g.wall_hp.len()).len(), 1);
 }
 
 #[test]
