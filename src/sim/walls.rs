@@ -178,9 +178,10 @@ impl Game {
                 (self.cell_level[c], self.wall_hp[c]) = (g.level as u8, WALL_HP[g.level]);
             }
         }
+        self.built = (0..self.wall_hp.len()).filter(|&c| self.wall_hp[c] > 0.0).collect();
         self.update_specials();
         self.reprice_units();
-        self.walls_changed();
+        self.ways_changed();
     }
 
     /// Roof guns outside every safe zone cost 20% more, upgrades included.
@@ -241,7 +242,7 @@ impl Game {
         let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
         let reach = if broadcast { UNREACHED - 1 } else { steps(500.0) };
         let mut field = std::mem::take(&mut self.to_gate);
-        let sources: Vec<usize> = (0..self.gate.len())
+        let sources: Vec<usize> = (self.built.iter().copied())
             .filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0)
             .filter(|&c| self.zones.get(self.wall_zone[c] as usize).is_some_and(|z| z.closed && !z.breached))
             .collect();
@@ -257,9 +258,15 @@ impl Game {
         self.to_gate = field;
         // And how deep inside each spot is.
         let mut deep = std::mem::take(&mut self.from_gate);
-        let doors: Vec<usize> = (0..self.gate.len()).filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0).collect();
+        let doors: Vec<usize> = self.built.iter().copied().filter(|&c| self.gate[c] && self.wall_hp[c] > 0.0).collect();
         self.flood(&mut deep, doors.into_iter(), steps(60.0), |g, a, b| g.inside[b] > 0 && g.walkable(b) || g.gate[a] && g.gate[b]);
         self.from_gate = deep;
+    }
+
+    /// Ways opened or closed for good: works out the orders' fields again too. A broken wall only opens
+    /// a way, and what the orders have stays right, so that is left to `walls_changed`.
+    pub(super) fn ways_changed(&mut self) {
+        self.walls_changed();
         for i in 0..self.goals.len() {
             let g = &self.goals[i];
             let dest = self.cell(if g.order == Order::Hold { g.from } else { g.to });

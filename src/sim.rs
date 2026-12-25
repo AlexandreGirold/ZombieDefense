@@ -331,6 +331,8 @@ pub struct Game {
     building_at: Vec<u32>,
     sights: SightCache,
     pub wall_hp: Vec<f32>,
+    /// The wall and gate cells as built, so that a big map need not be searched for them.
+    built: Vec<usize>,
     /// Upgrade level each wall or gate cell was built at.
     cell_level: Vec<u8>,
     /// Index into `zones` for wall cells.
@@ -403,6 +405,8 @@ pub struct Game {
     senses: nav::Senses,
     sweep: nav::Sweep,
     swim_sweep: nav::Sweep,
+    horde_sweep: nav::Sweep,
+    home_sweep: nav::Sweep,
     pub tune: Tuning,
     to_gate: Vec<u32>,
     /// Walk from the nearest gate into its zone.

@@ -174,7 +174,7 @@ impl Game {
         }
         self.fx.push(Fx::Boom(q(height * 0.5, 0.0), height * 0.5));
         self.index_zombies();
-        self.walls_changed();
+        self.ways_changed();
         Ok(())
     }
 
