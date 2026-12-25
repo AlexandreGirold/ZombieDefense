@@ -110,6 +110,8 @@ impl Game {
         let size = size.max(floor);
         for o in self.outbreaks.clone() {
             let mut made = 0;
+            // Only where one can walk to from there: a zombie in a closed yard next door never gets out.
+            let street = self.walk_area(self.cell(o), 3000);
             // The search widens, so walling in a ring only pushes the outbreak outwards.
             for i in 0..20_000 {
                 let big = self.horde.as_ref().is_some_and(|h| h.has(horde::ZPerk::BigStart));
@@ -119,12 +121,22 @@ impl Game {
                 let r = 25.0 + i as f32 / 20.0;
                 let q = p(o.x + self.rng.range(-r, r), o.y + self.rng.range(-r, r));
                 let c = self.cell(q);
-                if self.walkable(c) && self.inside[c] == 0 {
+                if self.walkable(c) && self.inside[c] == 0 && (street.len() < 100 || street.contains(&c)) {
                     self.spawn_zombie(q);
                     made += 1;
                 }
             }
         }
+    }
+
+    /// About `most` cells one can walk to from `c`, the nearest ones.
+    fn walk_area(&self, c: usize, most: usize) -> std::collections::HashSet<usize> {
+        let mut seen = std::collections::HashSet::from([c]);
+        let mut todo = std::collections::VecDeque::from([c]);
+        while let Some(c) = todo.pop_front().filter(|_| seen.len() < most) {
+            self.neighbors(c, |_, b| self.walkable(b), |n| if seen.insert(n) { todo.push_back(n) });
+        }
+        seen
     }
 
     pub(super) fn rise(&mut self) {
@@ -199,7 +211,7 @@ impl Game {
     pub fn detonate_c4(&mut self) -> Result<(), &'static str> {
         let armed = self.time >= self.tune.weapons[Kind::C4 as usize].reload;
         let mut any = false;
-        for u in self.units.iter_mut().filter(|u| !u.dead && (u.kind == Kind::Napalm || u.kind == Kind::C4 && armed)) {
+        for (i, u) in self.units.iter_mut().enumerate().filter(|(_, u)| !u.dead && (u.kind == Kind::Napalm || u.kind == Kind::C4 && armed)) {
             if self.phase != Phase::Battle {
                 break;
             }
@@ -207,7 +219,7 @@ impl Game {
             any = true;
             let w = self.tune.weapons[u.kind as usize];
             let (effect, structure) = if u.kind == Kind::C4 { (Effect::Damage, 800.0) } else { (Effect::Fire(w.damage, w.lasts), 0.0) };
-            self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, unit: None, from: None });
+            self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, by: By::Unit(i), unit: None, from: None });
         }
         let waiting = !armed && self.units.iter().any(|u| !u.dead && u.kind == Kind::C4);
         match any {
@@ -318,7 +330,7 @@ impl Game {
         self.bridges[i].hp = 0.0;
         let cells = &self.bridges[i].cells;
         if self.has(Perk::CollapseGas) && !cells.is_empty() {
-            self.hazards.push(Hazard { wild: false, at: self.center(cells[cells.len() / 2]), radius: 60.0, left: 8.0, effect: Effect::Gas(8.0) });
+            self.hazards.push(Hazard { by: By::Nobody, wild: false, at: self.center(cells[cells.len() / 2]), radius: 60.0, left: 8.0, effect: Effect::Gas(8.0) });
         }
         for c in self.bridges[i].cells.clone() {
             // Cells shared with a standing bridge stay up.

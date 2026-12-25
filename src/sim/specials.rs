@@ -3,22 +3,31 @@
 use super::*;
 
 impl Game {
-    /// At most 2 of each class per 1000 m cell, largest footprints first.
+    /// At most 2 per 1000 m cell: the largest, then one of another class. For the second, the class
+    /// the map has fewest of goes first, or the small classes (Armory) would all be crowded out.
     pub(super) fn init_specials(&mut self) {
         let map = self.map.clone();
         let mut all = map.specials.clone();
         all.sort_by(|a, b| map.buildings[b.0].area.total_cmp(&map.buildings[a.0].area));
-        let mut per_cell = std::collections::HashMap::<(i32, i32, &str), u8>::new();
-        for (building, ability) in all {
-            let b = &map.buildings[building];
-            let n = per_cell.entry(((b.center.x / SPECIAL_CELL) as i32, (b.center.y / SPECIAL_CELL) as i32, ability.class())).or_insert(0);
-            if !self.play[self.cell(b.center)] || *n >= 2 || self.specials.iter().any(|s| s.building == building) {
-                continue;
+        all.retain(|s| self.play[self.cell(map.buildings[s.0].center)]);
+        let cell = |i: usize| ((map.buildings[i].center.x / SPECIAL_CELL) as i32, (map.buildings[i].center.y / SPECIAL_CELL) as i32);
+        let mut cells = std::collections::BTreeMap::<(i32, i32), Vec<(usize, Ability)>>::new();
+        all.iter().for_each(|&s| cells.entry(cell(s.0)).or_default().push(s));
+        let mut count = std::collections::HashMap::<&str, usize>::new();
+        let mut picks: Vec<(usize, Ability)> = cells.values().map(|c| c[0]).collect();
+        picks.iter().for_each(|s| *count.entry(s.1.class()).or_default() += 1);
+        for c in cells.values() {
+            let other = c.iter().filter(|s| s.1.class() != c[0].1.class() && s.0 != c[0].0);
+            if let Some(&s) = other.min_by_key(|s| count.get(s.1.class()).copied().unwrap_or(0)) {
+                *count.entry(s.1.class()).or_default() += 1;
+                picks.push(s);
             }
-            *n += 1;
+        }
+        picks.sort_by(|a, b| map.buildings[b.0].area.total_cmp(&map.buildings[a.0].area));
+        for (building, ability) in picks {
             let radius = self.special_radius(ability, building);
             let active = ability == Ability::Explosive || ability.roof();
-            self.specials.push(Special { building, ability, pos: b.center, radius, active, destroyed: false, pursue: true, timer: 0.0 });
+            self.specials.push(Special { building, ability, pos: map.buildings[building].center, radius, active, destroyed: false, pursue: true, timer: 0.0 });
         }
     }
 
@@ -34,9 +43,8 @@ impl Game {
             Ability::Police | Ability::Speed | Ability::Range | Ability::Discount => (0.0, 0.0),
             Ability::Militia => (250.0, 625.0),
             Ability::Explosive => {
-                let poly = &self.map.buildings[building].poly;
-                let span = |f: fn(&P) -> f32| poly.iter().map(f).fold(f32::MIN, f32::max) - poly.iter().map(f).fold(f32::MAX, f32::min);
-                return (self.tune.weapons[tuning::FUEL].radius + 4.0 * span(|q| q.x).min(span(|q| q.y))).min(350.0);
+                // A building's width is the square root of its footprint.
+                return (self.tune.weapons[tuning::FUEL].radius + 4.0 * self.map.buildings[building].area.sqrt()).min(350.0);
             }
         };
         lo + (hi - lo) * t
@@ -213,7 +221,8 @@ impl Game {
             }
         }
         if self.tick % 20 == 0 && self.specials.iter().any(|s| s.active && s.ability == Ability::Repair) {
-            for c in 0..self.wall_hp.len() {
+            for i in 0..self.built.len() {
+                let c = self.built[i];
                 if self.wall_hp[c] <= 0.0 {
                     continue;
                 }
@@ -227,7 +236,8 @@ impl Game {
         if self.tick % 10 == 3 && self.officers.iter().any(|o| o.station > 0) {
             let mut field = std::mem::take(&mut self.to_attack);
             let sources = self.attacked.clone();
-            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.walkable(b));
+            // Guards stay in their zone, and so does this field.
+            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.inside[b] > 0 && g.walkable(b));
             self.to_attack = field;
         }
     }

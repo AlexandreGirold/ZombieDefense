@@ -8,10 +8,14 @@
 use super::*;
 use crate::map::{p, CELL, P};
 
-/// Zombie field sweeps are spread over several steps so no single frame pays for one.
+/// Field sweeps are spread over several steps so no single frame pays for one.
 const SWEEP_CELLS: usize = 40_000;
 /// And the most: on the whole of Paris a field may be some seconds old, rather than the game slow.
-const SWEEP_MOST: usize = 200_000;
+const SWEEP_MOST: usize = 100_000;
+/// Dearer than any real way: no flood steps there.
+const SHUT: u32 = UNREACHED / 2;
+/// Cells along the side of a bucket.
+const SIDE: usize = (BUCKET / CELL) as usize;
 /// Zombies in one 3 m cell before they start pushing each other out.
 const CROWD: u8 = 4;
 /// How many cells to each side a zombie looks when choosing where to walk in the street.
@@ -81,12 +85,20 @@ impl Fill {
     }
 }
 
-/// The zombies' long-range field, filled a slice at a time.
+/// A long-range field, kept up only around those who read it and filled a slice at a time.
 #[derive(Clone, Default)]
 pub(super) struct Sweep {
+    /// The round being filled, and the buckets it may enter.
     field: Vec<u32>,
+    near: Vec<bool>,
+    /// The buckets of the round in use.
+    shown: Vec<bool>,
     fill: Fill,
     busy: bool,
+    /// Cells per step.
+    slice: usize,
+    /// How many times further to look for those who found no way.
+    widen: u32,
 }
 
 impl Game {
@@ -449,11 +461,15 @@ impl Game {
             budget -= 1;
             self.neighbors(c, &pass, |n| {
                 let straight = n.abs_diff(c) == 1 || n.abs_diff(c) == self.gw;
-                let d = fill.at + if straight { STRAIGHT } else { DIAGONAL } + extra(n);
-                if d < field[n] && d <= limit {
-                    field[n] = d;
-                    fill.ring[(d % ring) as usize].push(n as u32);
-                    fill.left += 1;
+                let d = fill.at + if straight { STRAIGHT } else { DIAGONAL };
+                // Most neighbours are closer already: what they cost need not be looked up.
+                if d < field[n] {
+                    let d = d + extra(n);
+                    if d < field[n] && d <= limit {
+                        field[n] = d;
+                        fill.ring[(d % ring) as usize].push(n as u32);
+                        fill.left += 1;
+                    }
                 }
             });
         }
@@ -516,59 +532,137 @@ impl Game {
         blocked.filter(|_| !open)
     }
 
+    /// The bucket of a cell.
+    fn tile(&self, c: usize) -> usize {
+        c / self.gw / SIDE * self.bucket_dims().0 + c % self.gw / SIDE
+    }
+
+    /// Carries values from bucket to bucket, `better(mine, my neighbour's)`: once from the first
+    /// bucket on and once from the last one back.
+    fn spread(&self, v: &mut [u32], better: impl Fn(u32, u32) -> u32) {
+        let w = self.bucket_dims().0;
+        for _ in 0..2 {
+            for i in 0..v.len() {
+                let mut best = v[i];
+                if i % w > 0 {
+                    best = better(best, v[i - 1]);
+                }
+                if i >= w {
+                    for n in i - w - (i % w > 0) as usize..=i - w + ((i + 1) % w > 0) as usize {
+                        best = better(best, v[n]);
+                    }
+                }
+                v[i] = best;
+            }
+            v.reverse();
+        }
+    }
+
+    /// The buckets a flood from `to` has to enter for everyone of `who` to find the way to the nearest:
+    /// those not too far out of the way. `now` is the field they read today.
+    fn surroundings(&self, who: &[P], to: &[usize], now: &[u32], widen: u32) -> Vec<bool> {
+        let (w, h) = self.bucket_dims();
+        // Buckets to the nearest target, as the crow flies.
+        let mut far = vec![9999; w * h];
+        to.iter().for_each(|&c| far[self.tile(c)] = 0);
+        self.spread(&mut far, |a, b| a.min(b + 1));
+        // How long a way through this bucket may be, counted from its nearest reader.
+        let mut reach = vec![0; w * h];
+        for &q in who {
+            let c = self.cell(q);
+            let t = self.tile(c);
+            let straight = 2 * (far[t] + 1);
+            let way = if now[c] == UNREACHED { straight * widen } else { straight.max(now[c] / (STRAIGHT * SIDE as u32)) };
+            reach[t] = reach[t].max(way + 1);
+        }
+        self.spread(&mut reach, |a, b| a.max(b.saturating_sub(1)));
+        reach.iter().zip(&far).map(|(r, f)| r > f).collect()
+    }
+
+    /// Forgets the distances in these buckets.
+    fn wipe(&self, field: &mut [u32], near: &[bool]) {
+        let w = self.bucket_dims().0;
+        for t in (0..near.len()).filter(|&t| near[t]) {
+            let (x, y) = (t % w * SIDE, t / w * SIDE);
+            for y in y..(y + SIDE).min(self.gh) {
+                field[y * self.gw + x.min(self.gw)..y * self.gw + (x + SIDE).min(self.gw)].fill(UNREACHED);
+            }
+        }
+    }
+
+    /// A slice of the field `out` that leads each of `who` to the nearest of `to`. `start` begins a new
+    /// round, `all` finishes it at once. If nobody finds a way, look `everywhere`.
+    fn sweep(&self, s: &mut Sweep, out: &mut Vec<u32>, start: bool, all: bool, everywhere: bool, who: &[P], to: impl Fn() -> Vec<usize>, pass: impl Fn(usize) -> bool, extra: impl Fn(usize) -> u32) {
+        if !s.busy && start && !who.is_empty() {
+            s.busy = true;
+            let n = self.terrain.len();
+            for f in [&mut s.field, &mut *out] {
+                if f.len() != n {
+                    *f = vec![UNREACHED; n];
+                }
+            }
+            self.wipe(&mut s.field, &s.near);
+            let to = to();
+            s.near = self.surroundings(who, &to, out, s.widen.max(1));
+            // A round is spread over most of its second.
+            s.slice = (s.near.iter().filter(|&&n| n).count() * SIDE * SIDE / 36).clamp(SWEEP_CELLS, SWEEP_MOST);
+            s.fill = Fill::new(self.max_barrier());
+            to.into_iter().filter(|&c| s.near[self.tile(c)]).for_each(|c| s.fill.source(&mut s.field, c));
+        }
+        if s.busy {
+            let (near, budget) = (&s.near, if all { usize::MAX } else { s.slice });
+            // The cost is charged when the flood steps into a wall.
+            if self.run_fill(&mut s.fill, &mut s.field, budget, SHUT - 1, |_, b| pass(b), |n| if near[self.tile(n)] { extra(n) } else { SHUT }) {
+                std::mem::swap(out, &mut s.field);
+                std::mem::swap(&mut s.near, &mut s.shown);
+                s.busy = false;
+                let lost = who.iter().filter(|&&q| out[self.cell(q)] == UNREACHED).count();
+                let most = if everywhere && lost == who.len() { 256 } else { 16 };
+                s.widen = if lost > 0 && s.widen < most { s.widen.max(1) * 4 } else { 1 };
+            }
+        }
+    }
+
+    fn people_cells(&self) -> Vec<usize> {
+        self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)).map(|q| self.cell(q)).filter(|&c| self.walkable(c)).collect()
+    }
+
     /// Advances the long-range field towards people, sheltered or not: walls only make the way
     /// longer. A new round starts once a second and takes a slice of each step.
     pub(super) fn sweep_fields(&mut self) {
-        let mut s = std::mem::take(&mut self.sweep);
         // The first step of a battle does everything, so nobody starts without a direction.
         let first = self.tick <= 1;
-        if !s.busy && (first || self.tick % 20 == 1) {
-            s.busy = true;
-            s.field.clear();
-            s.field.resize(self.terrain.len(), UNREACHED);
-            s.fill = Fill::new(self.max_barrier());
-            for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
-                let c = self.cell(q);
-                if self.walkable(c) {
-                    s.fill.source(&mut s.field, c);
-                }
-            }
-        }
-        if s.busy {
-            let budget = if first { usize::MAX } else { (self.terrain.len() / 10).clamp(SWEEP_CELLS, SWEEP_MOST) };
-            // The cost is charged when the flood steps into a wall.
-            if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.open_terrain(b), |n| self.barrier(n)) {
-                std::mem::swap(&mut self.prey, &mut s.field);
-                s.busy = false;
-            }
-        }
-        self.sweep = s;
+        let who: Vec<P> = self.zombies.iter().map(|z| z.pos).collect();
+        let (mut s, mut field) = (std::mem::take(&mut self.sweep), std::mem::take(&mut self.prey));
+        self.sweep(&mut s, &mut field, first || self.tick % 20 == 1, first, true, &who, || self.people_cells(), |b| self.open_terrain(b), |n| self.barrier(n));
+        (self.sweep, self.prey) = (s, field);
     }
 
-    /// The swimmers' field: a new round every 2 s, a slice each step, since the whole map at once
-    /// stalled big cities for over 100 ms.
+    /// The swimmers' field: a new round every 2 s.
     pub(super) fn update_swim(&mut self) {
-        let mut s = std::mem::take(&mut self.swim_sweep);
-        if !s.busy && self.tick % 40 == 8 && self.zombies.iter().any(|z| z.kind == Mutant::Swimmer) {
-            s.busy = true;
-            s.field.clear();
-            s.field.resize(self.terrain.len(), UNREACHED);
-            s.fill = Fill::new(self.max_barrier());
-            for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
-                let c = self.cell(q);
-                if self.walkable(c) {
-                    s.fill.source(&mut s.field, c);
-                }
-            }
-        }
-        if s.busy {
-            let budget = (self.terrain.len() / 20).clamp(SWEEP_CELLS, SWEEP_MOST / 2);
-            if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.swim_open(b), |n| self.barrier(n)) {
-                std::mem::swap(&mut self.swim, &mut s.field);
-                s.busy = false;
-            }
-        }
-        self.swim_sweep = s;
+        let who: Vec<P> = self.zombies.iter().filter(|z| z.kind == Mutant::Swimmer).map(|z| z.pos).collect();
+        let (mut s, mut field) = (std::mem::take(&mut self.swim_sweep), std::mem::take(&mut self.swim));
+        self.sweep(&mut s, &mut field, self.tick % 40 == 8, false, true, &who, || self.people_cells(), |b| self.swim_open(b), |n| self.barrier(n));
+        (self.swim_sweep, self.swim) = (s, field);
+    }
+
+    /// The way to the horde, for officers who go after it. Those shut in a zone with no gate find none.
+    pub(super) fn sweep_horde(&mut self) {
+        let who: Vec<P> = self.officers.iter().filter(|o| self.hunts(o.station)).map(|o| o.pos).collect();
+        let (mut s, mut field) = (std::mem::take(&mut self.horde_sweep), std::mem::take(&mut self.to_horde));
+        let zombies = || self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.officer_open(c)).collect();
+        self.sweep(&mut s, &mut field, self.tick % 20 == 13, false, false, &who, zombies, |b| self.officer_open(b), |_| 0);
+        (self.horde_sweep, self.to_horde) = (s, field);
+    }
+
+    /// The way back into the zones, for police told to guard again while outside.
+    pub(super) fn sweep_home(&mut self) {
+        let stray = |o: &&Officer| o.station > 0 && o.station < loadout::MILITIA && !self.hunts(o.station) && self.inside[self.cell(o.pos)] == 0;
+        let who: Vec<P> = self.officers.iter().filter(stray).map(|o| o.pos).collect();
+        let (mut s, mut field) = (std::mem::take(&mut self.home_sweep), std::mem::take(&mut self.to_home));
+        let zones = || (0..self.inside.len()).filter(|&c| self.inside[c] > 0 && self.walkable(c)).collect();
+        self.sweep(&mut s, &mut field, self.tick % 20 == 3, false, true, &who, zones, |b| self.officer_open(b), |_| 0);
+        (self.home_sweep, self.to_home) = (s, field);
     }
 
     /// Calm people with nothing to do amble about, and stand still half of the time.
@@ -589,6 +683,41 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Floods kept near the zombies find the same way as a flood of the whole city.
+    #[test]
+    fn nearby_floods_find_the_shortest_way() {
+        let (map, _) = crate::load_map("paris").unwrap();
+        let mut g = crate::fresh_game(map, 2, 11);
+        g.start();
+        (0..200).for_each(|_| g.step());
+        let mut full = vec![UNREACHED; g.terrain.len()];
+        g.flood_through_walls(&mut full, g.people_cells().into_iter(), |g, b| g.open_terrain(b));
+        (g.sweep, g.tick) = (Default::default(), 1);
+        g.sweep_fields();
+        let ways: Vec<(u32, u32)> = g.zombies.iter().map(|z| g.cell(z.pos)).map(|c| (g.prey[c], full[c])).collect();
+        let same = ways.iter().filter(|w| w.0 == w.1).count();
+        assert!(ways.iter().all(|w| w.0 >= w.1) && same * 100 >= ways.len() * 99, "{same} of {}", ways.len());
+    }
+
+    /// Someone just across the river, by a bridge 280 m away: found after a round or two of looking further.
+    #[test]
+    fn a_long_way_round_is_found() {
+        let mut g = Game::new(crate::sim::tests::test_map(), 0, 1);
+        g.outbreaks.clear();
+        g.civs = vec![Civ { pos: p(340.0, 20.0), off: p(0.0, 0.0), dir: p(0.0, 0.0), panic: 0.0, goal: 0 }];
+        g.initial_civs = 1;
+        g.start();
+        g.spawn_zombie(p(260.0, 20.0));
+        g.zombies[0].stun = 1e9;
+        let c = g.cell(g.zombies[0].pos);
+        g.step();
+        assert_eq!(g.prey[c], UNREACHED, "not within the first look");
+        (0..60).for_each(|_| g.step());
+        assert!(g.prey[c] > steps(500.0) && g.prey[c] < steps(800.0), "{}", g.prey[c]);
+        (0..100).for_each(|_| g.step());
+        assert!(g.prey[c] != UNREACHED, "and not lost again");
+    }
 
     /// The corridor's straight line passes well away from the only bridge, so the walk along the
     /// streets leaves the strip on the way.

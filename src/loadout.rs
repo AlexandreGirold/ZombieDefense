@@ -465,7 +465,17 @@ impl Game {
         }
         // The table row of a bomb; zeros for the other cards.
         let w = self.tune.weapons[card.row().unwrap_or(tuning::FUEL)];
-        let blast = |at, delay| Blast { at, radius: w.radius, damage: w.damage, delay, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: None };
+        // Its row in `TALLY`.
+        let by = match card {
+            Card::Airstrike => By::Tally(5),
+            Card::Cruise => By::Tally(6),
+            Card::Cluster => By::Tally(7),
+            Card::FireBomb => By::Tally(8),
+            Card::Nuke => By::Tally(9),
+            Card::Cure => By::Tally(10),
+            _ => By::Nobody,
+        };
+        let blast = |at, delay| Blast { at, radius: w.radius, damage: w.damage, delay, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, by, unit: None, from: None };
         match card {
             Card::Vehicle(k) => self.deploy(k, at)?,
             Card::Paratroopers => self.call_drop(at, to)?,
@@ -492,7 +502,6 @@ impl Game {
             }
             Card::Gas => self.blasts.push(Blast { effect: Effect::Gas(w.lasts), ..blast(at, w.reload) }),
             Card::Cure => self.blasts.push(Blast { effect: Effect::Cure(w.lasts), ..blast(at, w.reload) }),
-            // shortcut: flat 40,000 building damage; SPEC has it falling to 800 at the edge.
             Card::Nuke => self.blasts.push(Blast { hits_safe_zones: true, heavy: true, structure: 40_000.0, ..blast(at, w.reload) }),
             Card::Rally => self.rallies.push((at, 10.0)),
             Card::SeekDestroy => self.seek_and_destroy(at)?,
@@ -618,23 +627,8 @@ impl Game {
             r.1 -= DT;
             r.1 > 0.0
         });
-        // A field towards the horde, for officers who go after it.
-        if self.tick % 20 == 13 && self.officers.iter().any(|o| self.hunts(o.station)) {
-            let mut field = std::mem::take(&mut self.to_horde);
-            field.resize(self.gw * self.gh, UNREACHED); // empty until first needed
-            let sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.officer_open(c)).collect();
-            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.officer_open(b));
-            self.to_horde = field;
-        }
-        // And one back into the zones, for police told to guard again while outside.
-        let stray = |o: &Officer| o.station > 0 && o.station < MILITIA && !self.hunts(o.station) && self.inside[self.cell(o.pos)] == 0;
-        if self.tick % 20 == 3 && self.officers.iter().any(stray) {
-            let mut field = std::mem::take(&mut self.to_home);
-            field.resize(self.gw * self.gh, UNREACHED);
-            let sources: Vec<usize> = (0..self.inside.len()).filter(|&c| self.inside[c] > 0 && self.walkable(c)).collect();
-            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.officer_open(b));
-            self.to_home = field;
-        }
+        self.sweep_horde();
+        self.sweep_home();
     }
 
     /// Do officers of this station go after the horde? 0 is paratroopers, others police stations.
@@ -701,7 +695,7 @@ mod tests {
     }
 
     fn blast(effect: Effect) -> Blast {
-        Blast { at: p(100.0, 450.0), radius: 20.0, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect, unit: None, from: None }
+        Blast { at: p(100.0, 450.0), radius: 20.0, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect, by: By::Nobody, unit: None, from: None }
     }
 
     fn step(g: &mut Game, ticks: usize) {

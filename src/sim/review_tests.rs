@@ -179,7 +179,7 @@ fn blasts_use_their_structure_damage() {
     begin(&mut g);
     let c = g.cell(p(150.0, 120.0));
     g.index_zombies();
-    g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 100.0, effect: Effect::Damage, unit: None, from: None });
+    g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 100.0, effect: Effect::Damage, by: By::Nobody, unit: None, from: None });
     g.explode();
     assert_eq!(g.wall_hp[c], 1100.0);
     g.phase = Phase::Planning;

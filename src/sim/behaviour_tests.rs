@@ -62,7 +62,7 @@ fn danger_further_off_is_walked_away_from_and_fire_panics() {
     // Kept alive out of the way: with no zombies left the battle is over.
     g.zombies[0].pos = p(20.0, 20.0);
     let at = p(g.civs[0].pos.x + 30.0, 300.0);
-    g.hazards.push(Hazard { wild: false, at, radius: 10.0, left: 5.0, effect: Effect::Fire(1.0, 5.0) });
+    g.hazards.push(Hazard { by: By::Nobody, wild: false, at, radius: 10.0, left: 5.0, effect: Effect::Fire(1.0, 5.0) });
     let from = g.civs[0].pos.x;
     run(&mut g, 2.0);
     assert!(g.civs[0].panic > 0.0 && g.civs[0].pos.x < from - 8.0);
