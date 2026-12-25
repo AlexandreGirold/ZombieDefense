@@ -5,6 +5,7 @@
 //! person, its cries pull in the ones around it, and the rest take their own lane and lurch. A civilian
 //! runs from the zombies it can see, picking among eight directions.
 
+use super::civs::Near;
 use super::*;
 use crate::map::{p, CELL, P};
 
@@ -12,6 +13,9 @@ use crate::map::{p, CELL, P};
 const SWEEP_CELLS: usize = 40_000;
 /// And the most: on the whole of Paris a field may be some seconds old, rather than the game slow.
 const SWEEP_MOST: usize = 200_000;
+/// Cells from which the long-range field is only filled near zombies.
+const BIG_GRID: usize = 3_000_000;
+const WHOLE_SWEEPS: u8 = 10;
 /// Zombies in one 3 m cell before they start pushing each other out.
 const CROWD: u8 = 4;
 /// How many cells to each side a zombie looks when choosing where to walk in the street.
@@ -86,6 +90,9 @@ pub(super) struct Sweep {
     field: Vec<u32>,
     fill: Fill,
     busy: bool,
+    near: Option<std::sync::Arc<Near>>,
+    /// Sweeps still to be done over the whole map.
+    whole: u8,
 }
 
 impl Game {
@@ -506,6 +513,21 @@ impl Game {
         blocked.filter(|_| !open)
     }
 
+    /// Starts a flood from everyone. In a big city it keeps to the ground near zombies, which is all
+    /// they read; `whole` sweeps go everywhere.
+    fn seed_sweep(&self, s: &mut Sweep) {
+        s.near = (self.terrain.len() > BIG_GRID && s.whole == 0 && !self.zombies.is_empty()).then(|| std::sync::Arc::new(self.near_zombies()));
+        s.field.clear();
+        s.field.resize(self.terrain.len(), UNREACHED);
+        s.fill = Fill::new(self.max_barrier());
+        for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
+            let c = self.cell(q);
+            if self.walkable(c) && s.near.as_ref().map_or(true, |n| n.at(q)) {
+                s.fill.source(&mut s.field, c);
+            }
+        }
+    }
+
     /// Advances the long-range field towards people, sheltered or not: walls only make the way
     /// longer. A new round starts once a second and takes a slice of each step.
     pub(super) fn sweep_fields(&mut self) {
@@ -514,20 +536,25 @@ impl Game {
         let first = self.tick <= 1;
         if !s.busy && (first || self.tick % 20 == 1) {
             s.busy = true;
-            s.field.clear();
-            s.field.resize(self.terrain.len(), UNREACHED);
-            s.fill = Fill::new(self.max_barrier());
-            for q in self.civs.iter().map(|c| c.pos).chain(self.officers.iter().map(|o| o.pos)) {
-                let c = self.cell(q);
-                if self.walkable(c) {
-                    s.fill.source(&mut s.field, c);
-                }
-            }
+            s.whole = s.whole.saturating_sub(1);
+            self.seed_sweep(&mut s);
         }
         if s.busy {
             let budget = if first { usize::MAX } else { (self.terrain.len() / 10).clamp(SWEEP_CELLS, SWEEP_MOST) };
             // The cost is charged when the flood steps into a wall.
-            if self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, |_, b| self.open_terrain(b), |n| self.barrier(n)) {
+            let near = s.near.as_ref();
+            let pass = |_: usize, b: usize| self.open_terrain(b) && near.map_or(true, |n| n.at(self.center(b)));
+            let mut done = self.run_fill(&mut s.fill, &mut s.field, budget, UNREACHED - 1, pass, |n| self.barrier(n));
+            // Somebody's way leads out of the part that was flooded (a river, or no one close): do it all.
+            if done && near.is_some() && self.zombies.iter().any(|z| {
+                let c = self.cell(z.pos);
+                self.open_terrain(c) && s.field[c] == UNREACHED
+            }) {
+                s.whole = WHOLE_SWEEPS;
+                self.seed_sweep(&mut s);
+                done = first && self.run_fill(&mut s.fill, &mut s.field, usize::MAX, UNREACHED - 1, |_, b| self.open_terrain(b), |n| self.barrier(n));
+            }
+            if done {
                 std::mem::swap(&mut self.prey, &mut s.field);
                 s.busy = false;
             }

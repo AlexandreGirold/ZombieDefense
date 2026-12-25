@@ -408,6 +408,8 @@ pub struct Game {
     /// Walk from the nearest gate into its zone.
     from_gate: Vec<u32>,
     zombies_at: Vec<u8>,
+    /// The cells of `zombies_at` that are not zero, so clearing it does not walk the whole map.
+    zombie_cells: Vec<usize>,
     bucket_start: Vec<u32>,
     bucket_items: Vec<u32>,
     stalled: f32,

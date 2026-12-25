@@ -3,6 +3,22 @@
 use super::*;
 
 const CALM_STRIDE: u64 = 4;
+/// And for those with no zombie anywhere near.
+const FAR_STRIDE: u64 = 8;
+/// Side of a square of `Near`, metres. A zombie this close or closer is never missed.
+const NEAR: f32 = 90.0;
+
+/// Which parts of the city have a zombie in or next to them.
+pub(super) struct Near {
+    wide: usize,
+    squares: Vec<bool>,
+}
+
+impl Near {
+    pub(super) fn at(&self, q: P) -> bool {
+        self.squares.get((q.y / NEAR) as usize * self.wide + (q.x / NEAR) as usize).copied().unwrap_or(true)
+    }
+}
 
 impl Game {
     /// Step from `pos` towards `target` (at most `dist` metres), staying on cells allowed by `pass`.
@@ -35,14 +51,27 @@ impl Game {
         best
     }
 
+    pub(super) fn near_zombies(&self) -> Near {
+        let (wide, high) = ((self.map.w / NEAR) as usize + 1, (self.map.h / NEAR) as usize + 1);
+        let mut squares = vec![false; wide * high];
+        for z in &self.zombies {
+            let (x, y) = (((z.pos.x / NEAR) as usize).min(wide - 1), ((z.pos.y / NEAR) as usize).min(high - 1));
+            for row in y.saturating_sub(1)..(y + 2).min(high) {
+                squares[row * wide + x.saturating_sub(1)..row * wide + (x + 2).min(wide)].fill(true);
+            }
+        }
+        Near { wide, squares }
+    }
+
     pub(super) fn move_civs(&mut self) {
         let mut civs = std::mem::take(&mut self.civs);
         let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
+        let near = self.near_zombies();
         // Like the zombies, each one only reads the world and writes itself, so a big crowd is shared
         // between the processor's cores (a browser has just the one).
         let walk = |first: usize, part: &mut [Civ]| {
             for (i, civ) in part.iter_mut().enumerate() {
-                self.move_civ(civ, first + i, broadcast);
+                self.move_civ(civ, first + i, broadcast, &near);
             }
         };
         let cores = self.cores(civs.len());
@@ -60,15 +89,17 @@ impl Game {
         self.civs = civs;
     }
 
-    fn move_civ(&self, civ: &mut Civ, i: usize, broadcast: bool) {
+    fn move_civ(&self, civ: &mut Civ, i: usize, broadcast: bool, near: &Near) {
         let i = i as u64;
         // The calm with no order only stroll: one step in CALM_STRIDE, that much longer, lets a city's
         // worth of people cost little. Looking around (every eighth) still falls on their step.
         let calm = civ.panic == 0.0 && civ.goal == 0 && !(broadcast && self.coverage_by(Ability::Broadcast, civ.pos) > 0);
-        if calm && (self.tick + i) % CALM_STRIDE != 0 {
+        let far = calm && self.hazards.is_empty() && !near.at(civ.pos);
+        let every = if far { FAR_STRIDE } else if calm { CALM_STRIDE } else { 1 };
+        if (self.tick + i) % every != 0 {
             return;
         }
-        let stride = if calm { CALM_STRIDE as f32 } else { 1.0 };
+        let stride = every as f32;
         let c = self.cell(civ.pos);
         if self.gassed(civ.pos) {
             return;
@@ -80,7 +111,9 @@ impl Game {
         }
         let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
         // Looking around is staggered: each one checks every eighth step (0.4 s).
-        if (self.tick + i) % 8 == 0 {
+        if far {
+            civ.dir = p(0.0, 0.0);
+        } else if (self.tick + i) % 8 == 0 {
             if self.scare(civ.pos).is_some() {
                 // A moment of shock the first time (panic above 4 means not moving yet).
                 let shock = if civ.panic == 0.0 { civ.off.x.abs() * self.tune.civ_reaction } else { 0.0 };

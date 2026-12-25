@@ -283,7 +283,7 @@ impl Game {
     }
 
     pub(super) fn index_zombies(&mut self) {
-        self.zombies_at.fill(0);
+        self.zombie_cells.drain(..).for_each(|c| self.zombies_at[c] = 0);
         let bw = (self.map.w / BUCKET) as usize + 1;
         let bh = (self.map.h / BUCKET) as usize + 1;
         let bucket = |q: P| ((q.y / BUCKET) as usize).min(bh - 1) * bw + ((q.x / BUCKET) as usize).min(bw - 1);
@@ -305,6 +305,9 @@ impl Game {
         }
         for i in 0..self.zombies.len() {
             let c = self.cell(self.zombies[i].pos);
+            if self.zombies_at[c] == 0 {
+                self.zombie_cells.push(c);
+            }
             self.zombies_at[c] = self.zombies_at[c].saturating_add(1);
         }
     }
@@ -353,8 +356,9 @@ impl Game {
     pub(super) fn bite(&mut self) {
         let mut turned = Vec::new();
         let mut civs = std::mem::take(&mut self.civs);
+        let near = self.near_zombies();
         civs.retain(|c| {
-            let b = self.bitten(c.pos);
+            let b = near.at(c.pos) && self.bitten(c.pos);
             if b {
                 turned.push(c.pos);
             }
