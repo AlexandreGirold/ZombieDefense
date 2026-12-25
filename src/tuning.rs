@@ -3,6 +3,8 @@
 
 /// Most people on a first stage: the brief's Paris. The crowd sets how big the horde gets.
 pub const STAGE_ONE_PEOPLE_MAX: usize = 52_981;
+/// Most on a first stage over 1 km2.
+pub const OPEN_STAGE_ONE_PEOPLE: usize = 25_000;
 /// What later stages' crowds level off towards: the brief's last Paris stage.
 pub const LATER_PEOPLE_LEVEL: f64 = 215_161.0;
 /// No stage holds more: beyond this the biggest stages of all of Paris stop running smoothly.
@@ -137,7 +139,7 @@ impl Default for Tuning {
             zombie_hp_delay: 60.0,
             zombie_hp_per_minute: 3.0,
             zombie_hp_max: 30.0,
-            bite_wall_dps: 12.0,
+            bite_wall_dps: 8.0,
             outbreak_size: 200,
             turn_delay: 1.5,
             die_out_count: 100,

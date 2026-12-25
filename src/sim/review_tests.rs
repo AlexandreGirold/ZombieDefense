@@ -127,7 +127,7 @@ fn swimmers_attack_a_walled_city_from_the_water() {
     g.spawn_zombie(p(200.0, 430.0));
     g.zombies[0].kind = Mutant::Swimmer;
     g.tune.die_out_count = 0;
-    for _ in 0..(150.0 / DT) as usize {
+    for _ in 0..(230.0 / DT) as usize {
         g.step();
     }
     assert!(g.zones[0].breached && g.civs.is_empty());

@@ -12,17 +12,20 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
     }
     let base = std::env::var("BASE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| civ_base(&map));
     let mut g = Game::opened(map, base, SEED_GAME, stage, Rules::default());
-    g.randomize_outbreaks(seed);
     let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     g.tune.turn_delay = env("DELAY", g.tune.turn_delay);
     g.tune.bite_wall_dps = env("BITE", g.tune.bite_wall_dps);
+    g.tune.outbreaks_per_km2 = env("OUT", g.tune.outbreaks_per_km2);
+    g.tune.outbreaks_min = env("MIN", g.tune.outbreaks_min as f32) as u32;
     g.tune.outbreak_size = env("SIZE", g.tune.outbreak_size as f32) as u32;
     g.tune.card_waits = env("WAITS", 1.0);
+    g.randomize_outbreaks(seed);
     let cash0 = g.cash;
     let spots: Vec<P> = g.civs.iter().step_by(40).map(|c| c.pos).collect();
     let count = |g: &Game, sq: &[P]| g.civs.iter().filter(|c| crate::map::point_in(sq, c.pos)).count();
     // style: 0 big zone, gates up first; 1 compact zone; 2 big zone, turrets round the walls; 3 one gate.
-    let budget = [0.4, 0.2, 0.3, 0.4, 0.3][style as usize % 5];
+    // 5: a compact zone with mortars on its roofs, as the reviewer won by hand.
+    let budget = [0.4, 0.2, 0.3, 0.4, 0.3, 0.2][style as usize % 6];
     let mut best: Option<(usize, Vec<P>)> = None;
     for half in [200.0f32, 160.0, 140.0, 120.0, 100.0, 80.0, 65.0, 50.0, 40.0] {
         for &q in &spots {
@@ -36,13 +39,17 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
             }
             let n = count(&g, &sq);
             // A compact zone only needs comfortably more than the 4% that wins.
-            let n = if style == 1 { n.min(g.initial_civs / 9) } else { n };
+            let n = if style == 1 || style == 5 { n.min(g.initial_civs / 9) } else { n };
+            // The reviewer's zone holds the police station: its officers cost nothing.
+            let police = style == 5 && g.specials.iter().any(|s| s.ability == crate::map::Ability::Police && crate::map::point_in(&sq, s.pos));
+            let n = n + if police { 1_000_000 } else { 0 };
             if best.as_ref().is_none_or(|b| n > b.0) {
                 best = Some((n, sq));
             }
         }
     }
     let (inside, sq) = best.expect("no zone");
+    let inside = inside % 1_000_000;
     g.add_wall(sq.clone(), true).unwrap();
     if style == 4 {
         let mid1 = p((sq[0].x + sq[2].x) * 0.5, (sq[0].y + sq[2].y) * 0.5);
@@ -85,6 +92,13 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
     let mut roofs: Vec<P> = g.map.buildings.iter().map(|b| b.center).filter(|&q| crate::map::point_in(&sq, q)).collect();
     // Outermost first: they see the walls.
     roofs.sort_by(|a, b| ((b.x - mid.x).abs().max((b.y - mid.y).abs())).total_cmp(&(a.x - mid.x).abs().max((a.y - mid.y).abs())));
+    if style == 5 {
+        for &q in roofs.iter().rev() {
+            if g.units.iter().filter(|u| u.kind == Kind::Mortar).count() >= env("MORTARS", 8.0) as usize { break; }
+            let _ = g.place(Kind::Mortar, q);
+        }
+        for i in 0..g.units.len() { let at = g.units[i].pos; while g.upgrade(at).is_ok() {} }
+    }
     if style != 2 {
         for &gt in &gate_at {
             let mut near = roofs.clone();

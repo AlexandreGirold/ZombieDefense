@@ -72,4 +72,6 @@
 - Each outbreak starts with 200 zombies, 40 more per later stage (reference figures from fan sites, unofficial). Stage 1 no longer opens at 40%. At most 150 outbreaks.
 - Skill points are read straight off the table again (10 on Paris stage 1). The cash formula is unchanged; bigger crowds pay more.
 - Speed: calm people with no order move every fourth step; people move on all cores natively; far out, one dot per spot is drawn.
-- Not yet rebalanced.
+- Rebalance, without touching cash: zombies hit walls and gates for 8 instead of 12; a first stage over 1 km2 (Kotka) holds 25,000 people (was 17,000 before the bigger crowds). Sites and hordes are unchanged.
+- Panicked people run for a gate from 150 m, or 500 m once a wall has stopped them (SPEC part 7).
+- What wins Paris stage 1: a small zone round a police station, upgraded gates, mortars on the roofs (bot style 5 in `src/stage1_bot.rs`).
