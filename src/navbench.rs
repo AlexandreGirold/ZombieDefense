@@ -452,7 +452,7 @@ fn bench_stage3() {
 #[test]
 #[ignore]
 fn bench_half() {
-    for name in ["helsinki", "kotka", "paris", "paris-north"] {
+    for name in ["helsinki", "kotka", "paris"] {
         let read = |ext: &str| std::fs::read_to_string(format!("maps/{name}.{ext}")).unwrap();
         let mut map = Map::parse(&read("map")).unwrap();
         map.add_elev(&read("elev")).unwrap();

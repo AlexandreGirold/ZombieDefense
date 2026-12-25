@@ -2,6 +2,7 @@
 //!
 //!   cargo run --release -- INPUT.osm.pbf "Name" OUTPUT.map [--crop west,south,east,north] [--focus lon,lat]
 //!
+//! --coarse shrinks a whole-city map (whole metres, fewer corners, no sheds or footpaths).
 //! INPUT may also be plain .osm XML (openstreetmap.org "Export"). The result is always a 16:9 landscape window:
 //! the largest one inside the data (or the --crop rectangle), centred on --focus if given.
 //!
@@ -564,8 +565,54 @@ fn area_kind(t: &Tags) -> Option<char> {
 }
 
 /// Formats one output line; None if too little is left after rounding.
+/// `--coarse` (a whole city): whole metres, fewer corners, no sheds or footpaths.
+static COARSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const SIMPLIFY: f64 = 1.5;
+const SHED: f64 = 60.0;
+
+fn coarse() -> bool {
+    COARSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Douglas-Peucker: drops points within SIMPLIFY metres of the line kept.
+fn simplify(p: &[Pt]) -> Vec<Pt> {
+    if p.len() < 3 {
+        return p.to_vec();
+    }
+    let (a, b) = (p[0], p[p.len() - 1]);
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy);
+    let off = |q: Pt| {
+        if len < 1e-9 {
+            (q.0 - a.0).hypot(q.1 - a.1)
+        } else {
+            ((q.0 - a.0) * dy - (q.1 - a.1) * dx).abs() / len
+        }
+    };
+    let (k, far) = (1..p.len() - 1).map(|i| (i, off(p[i]))).fold((0, 0.0), |m, v| if v.1 > m.1 { v } else { m });
+    if far <= SIMPLIFY {
+        return vec![a, b];
+    }
+    let mut out = simplify(&p[..=k]);
+    out.pop();
+    out.extend(simplify(&p[k..]));
+    out
+}
+
 fn item(prefix: String, pts: &[Pt], h: f64, line: bool) -> Option<String> {
-    let r = |v: f64| (v * 10.0).round() / 10.0 + 0.0; // + 0.0 turns -0 into 0
+    let scale = if coarse() { 1.0 } else { 10.0 };
+    let r = |v: f64| (v * scale).round() / scale + 0.0; // + 0.0 turns -0 into 0
+    let kept;
+    let pts = if coarse() && pts.len() > 3 {
+        let mut ring = pts.to_vec();
+        if !line {
+            ring.push(pts[0]);
+        }
+        kept = simplify(&ring);
+        &kept[..]
+    } else {
+        pts
+    };
     let mut txt: Vec<String> = pts
         .iter()
         .map(|p| format!("{} {}", r(p.0), r(h - p.1)))
@@ -575,6 +622,12 @@ fn item(prefix: String, pts: &[Pt], h: f64, line: bool) -> Option<String> {
         txt.pop();
     }
     (txt.len() >= if line { 2 } else { 3 }).then(|| format!("{prefix} {}", txt.join(" ")))
+}
+
+/// Area of a written `B <height> x y ...` line.
+fn line_area(line: &str) -> f64 {
+    let v: Vec<f64> = line.split(' ').skip(2).filter_map(|x| x.parse().ok()).collect();
+    area2(&v.chunks_exact(2).map(|c| (c[0], c[1])).collect::<Vec<_>>()).abs() / 2.0
 }
 
 fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
@@ -595,6 +648,7 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
     // one entry per B line: the ability from the building's own tags
     let mut own: Vec<Option<(u8, &str)>> = Vec::new();
     let mut push = |kind: char, line: Option<String>, t: Option<&Tags>| {
+        let line = line.filter(|l| kind != 'B' || !coarse() || t.and_then(special).is_some() || line_area(l) >= SHED);
         if kind == 'B' && line.is_some() {
             own.push(t.and_then(special));
         }
@@ -627,6 +681,7 @@ fn convert(osm: &Osm, name: &str, [s, west, n, e]: [f64; 4]) -> String {
             "" | "proposed" | "construction" | "platform" | "corridor" | "elevator"
         ) && matches!(tag(t, "tunnel"), "" | "no" | "building_passage")
             && tag(t, "indoor") != "yes"
+            && !(coarse() && matches!(hw, "footway" | "path" | "cycleway" | "steps") && matches!(tag(t, "bridge"), "" | "no"))
         {
             let kind = if matches!(tag(t, "bridge"), "" | "no") {
                 'R'
@@ -757,7 +812,7 @@ fn numbers<const N: usize>(s: &str) -> Res<[f64; N]> {
 }
 
 fn main() -> Res<()> {
-    let usage = "usage: import_osm INPUT.osm[.pbf] \"Name\" OUTPUT.map [--crop west,south,east,north] [--focus lon,lat]";
+    let usage = "usage: import_osm INPUT.osm[.pbf] \"Name\" OUTPUT.map [--crop west,south,east,north] [--focus lon,lat] [--coarse]";
     let (mut args, mut crop, mut focus) = (Vec::new(), None, None);
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -770,6 +825,7 @@ fn main() -> Res<()> {
                 crop = Some([s, w, n, e]);
             }
             "--focus" => focus = Some(numbers(&it.next().ok_or(usage)?)?.into()),
+            "--coarse" => COARSE.store(true, std::sync::atomic::Ordering::Relaxed),
             _ => args.push(a),
         }
     }
@@ -874,6 +930,12 @@ mod tests {
         let cut = cut_holes(square(0.0, 10.0), vec![square(2.0, 4.0), square(6.0, 8.0)]);
         assert!(!contains(&cut, (3.0, 3.0)) && !contains(&cut, (7.0, 7.0)) && contains(&cut, (5.0, 1.0)));
         assert!((area2(&cut).abs() - 2.0 * (100.0 - 8.0)).abs() < 5.0);
+    }
+
+    #[test]
+    fn simplify_keeps_corners() {
+        let l = [(0.0, 0.0), (5.0, 0.4), (10.0, 0.0), (10.0, 10.0)];
+        assert_eq!(simplify(&l), vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
     }
 
     #[test]

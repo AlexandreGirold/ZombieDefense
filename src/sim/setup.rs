@@ -95,7 +95,7 @@ impl Game {
 
     /// The map's `A` polygons, then the whole map.
     pub fn stage_count(&self) -> usize {
-        self.map.stages.len() + 1
+        self.map.stage_count()
     }
 
     /// Outline of the current stage; None on the last, which is the whole map.
@@ -131,13 +131,27 @@ impl Game {
         let base = g.sp_base.max(self.sp_base + 1);
         (g.sp, g.sp_base) = (g.sp + base - g.sp_base, base);
         (g.equipped, g.pursue) = (self.equipped, self.pursue);
+        // A city's next window starts elsewhere: what was built moves with it.
+        let (dx, dy) = (self.map.origin.x - g.map.origin.x, self.map.origin.y - g.map.origin.y);
+        let moved = |q: P| p(q.x + dx, q.y + dy);
+        let here = |g: &Game, i: usize| g.map.ids.binary_search(&self.map.building_id(i)).ok().or((!g.map.city).then_some(i));
         g.zones = self.zones.clone();
-        g.zones.iter_mut().for_each(|z| (z.breached, z.people) = (false, 0));
+        g.zones.iter_mut().for_each(|z| {
+            (z.breached, z.people) = (false, 0);
+            z.poly.iter_mut().for_each(|q| *q = moved(*q));
+        });
         g.gates = self.gates.clone();
+        g.gates.iter_mut().for_each(|x| x.at = moved(x.at));
         g.goals = self.goals.clone();
+        g.goals.iter_mut().for_each(|x| (x.from, x.to) = (moved(x.from), moved(x.to)));
         g.units = self.units.iter().filter(|u| !u.dead).cloned().collect();
         g.vehicles = self.vehicles.iter().filter(|v| v.kind == VKind::Battleship).cloned().collect();
         g.vehicles.iter_mut().for_each(|v| (v.ammo, v.rearm) = (self.tune.vehicles[VKind::Battleship as usize].ammo, 0.0));
+        g.vehicles.iter_mut().for_each(|v| v.shift(moved));
+        for i in 0..g.units.len() {
+            g.units[i].pos = moved(g.units[i].pos);
+            g.units[i].building = g.units[i].building.and_then(|b| here(&g, b));
+        }
         for u in &mut g.units {
             (u.ammo, u.reloads, u.cooldown, u.fuse) = (magazine(&g.tune, u.kind, u.level), g.tune.weapons[u.kind as usize].outside, 0.0, None);
             u.kills = 0;
@@ -150,7 +164,7 @@ impl Game {
         }
         // Chosen abilities carry over (before rebuild_walls, which applies them).
         for s in &mut g.specials {
-            if let Some(old) = self.specials.iter().find(|o| o.building == s.building) {
+            if let Some(old) = self.specials.iter().find(|o| self.map.building_id(o.building) == g.map.building_id(s.building)) {
                 (s.ability, s.pursue) = (old.ability, old.pursue);
             }
         }
@@ -181,7 +195,9 @@ impl Game {
     }
 
     pub(super) fn build(map: Arc<Map>, civ_base: usize, seed: u64, stage: usize, tune: Tuning, rules: Rules) -> Game {
-        let stage = stage.clamp(1, map.stages.len() + 1);
+        let stage = stage.clamp(1, map.stage_count());
+        // A whole city: only this stage's window of it.
+        let map = if map.city && map.window_of != stage { Arc::new(map.full.as_ref().unwrap_or(&map).window(stage)) } else { map };
         let gw = (map.w / CELL).ceil() as usize;
         let gh = (map.h / CELL).ceil() as usize;
         let n = gw * gh;

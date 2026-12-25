@@ -95,6 +95,14 @@ pub struct Vehicle {
 }
 
 impl Vehicle {
+    /// The map's window moved: the same places under new numbers.
+    pub fn shift(&mut self, moved: impl Fn(P) -> P) {
+        (self.pos, self.post, self.goal, self.path_to) = (moved(self.pos), moved(self.post), moved(self.goal), moved(self.path_to));
+        self.path.iter_mut().for_each(|q| *q = moved(*q));
+    }
+}
+
+impl Vehicle {
     fn new(kind: VKind, pos: P, ammo: u32) -> Vehicle {
         Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, docked: false, gone: false, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
     }

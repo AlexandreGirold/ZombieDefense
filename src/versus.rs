@@ -447,7 +447,7 @@ impl App {
 
     /// Seat 1 only: set up the next round and tell the other side.
     fn new_round(&mut self, defender: u8) {
-        let (map, stage, seed) = (crate::map_key(&self.map.name), self.game.stage, crate::fresh_seed());
+        let (map, stage, seed) = (crate::built_in(&self.map.name).unwrap_or("paris"), self.game.stage, crate::fresh_seed());
         let line = format!("round {} {defender} {map} {stage} {seed}", self.versus.as_ref().map_or(0, |v| v.round) + 1);
         if let Some(v) = &mut self.versus {
             v.out.push(line.clone());
@@ -552,7 +552,7 @@ impl App {
             v.out.push("go".into());
         }
         v.stage = Stage::Battle;
-        let (map, stage, seed) = (crate::map_key(&self.map.name), self.game.stage, self.round_seed);
+        let (map, stage, seed) = (crate::built_in(&self.map.name).unwrap_or("paris"), self.game.stage, self.round_seed);
         self.versus_city(map, stage, seed);
         for c in &plan {
             let _ = c.apply(&mut self.game);

@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn every_two_player_city_starts_three_hordes() {
-        for name in ["paris", "helsinki", "kotka", "paris-north"] {
+        for name in ["paris", "helsinki", "kotka"] {
             let (map, _) = crate::load_map(name).unwrap();
             let mut g = crate::fresh_game(map, 1, 7);
             versus_hordes(&mut g, 7);
