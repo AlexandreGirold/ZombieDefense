@@ -213,7 +213,8 @@ impl Game {
             }
         }
         if self.tick % 20 == 0 && self.specials.iter().any(|s| s.active && s.ability == Ability::Repair) {
-            for c in 0..self.wall_hp.len() {
+            for i in 0..self.built.len() {
+                let c = self.built[i];
                 if self.wall_hp[c] <= 0.0 {
                     continue;
                 }
@@ -227,7 +228,8 @@ impl Game {
         if self.tick % 10 == 3 && self.officers.iter().any(|o| o.station > 0) {
             let mut field = std::mem::take(&mut self.to_attack);
             let sources = self.attacked.clone();
-            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.walkable(b));
+            // Guards stay in their zone, and so does this field.
+            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.inside[b] > 0 && g.walkable(b));
             self.to_attack = field;
         }
     }

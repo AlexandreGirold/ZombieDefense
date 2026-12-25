@@ -573,7 +573,7 @@ impl Game {
                 self.damage_structures(&b);
             } else {
                 if b.structure > 0.0 && self.damage_bridges(&b) {
-                    self.walls_changed();
+                    self.ways_changed();
                 }
                 if self.ultra() && b.automatic() {
                     self.wear_held(&b);
@@ -601,7 +601,8 @@ impl Game {
 
     pub(super) fn damage_structures(&mut self, b: &Blast) {
         let mut broke = false;
-        for c in 0..self.wall_hp.len() {
+        for i in 0..self.built.len() {
+            let c = self.built[i];
             if self.wall_hp[c] > 0.0 && self.center(c).dist(b.at) <= b.radius {
                 self.wall_hp[c] -= b.structure;
                 if self.wall_hp[c] <= 0.0 {
@@ -610,8 +611,9 @@ impl Game {
                 }
             }
         }
-        broke |= self.damage_bridges(b);
-        if broke {
+        if self.damage_bridges(b) {
+            self.ways_changed();
+        } else if broke {
             self.walls_changed();
         }
         self.damage_buildings(b);

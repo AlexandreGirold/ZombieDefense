@@ -67,6 +67,9 @@ pub fn draw(fleet: &Fleet, cam: &Cam, g: &Game, selected: Option<usize>, time: f
             label = format!("{} {} {label}", v.kind.name(), v.stance.name());
         }
         if !label.is_empty() {
+            // A dark box, or the text is lost on a white crowd.
+            let w = measure_text(&label, None, 18, 1.0).width;
+            draw_rectangle(s.x - 24.0, s.y - 45.0, w + 8.0, 20.0, Color::new(0.0, 0.0, 0.0, 0.75));
             draw_text(&label, s.x - 20.0, s.y - 30.0, 18.0, WHITE);
         }
     }

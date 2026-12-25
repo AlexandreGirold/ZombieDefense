@@ -618,23 +618,8 @@ impl Game {
             r.1 -= DT;
             r.1 > 0.0
         });
-        // A field towards the horde, for officers who go after it.
-        if self.tick % 20 == 13 && self.officers.iter().any(|o| self.hunts(o.station)) {
-            let mut field = std::mem::take(&mut self.to_horde);
-            field.resize(self.gw * self.gh, UNREACHED); // empty until first needed
-            let sources: Vec<usize> = self.zombies.iter().map(|z| self.cell(z.pos)).filter(|&c| self.officer_open(c)).collect();
-            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.officer_open(b));
-            self.to_horde = field;
-        }
-        // And one back into the zones, for police told to guard again while outside.
-        let stray = |o: &Officer| o.station > 0 && o.station < MILITIA && !self.hunts(o.station) && self.inside[self.cell(o.pos)] == 0;
-        if self.tick % 20 == 3 && self.officers.iter().any(stray) {
-            let mut field = std::mem::take(&mut self.to_home);
-            field.resize(self.gw * self.gh, UNREACHED);
-            let sources: Vec<usize> = (0..self.inside.len()).filter(|&c| self.inside[c] > 0 && self.walkable(c)).collect();
-            self.flood(&mut field, sources.into_iter(), UNREACHED - 1, |g, _, b| g.officer_open(b));
-            self.to_home = field;
-        }
+        self.sweep_horde();
+        self.sweep_home();
     }
 
     /// Do officers of this station go after the horde? 0 is paratroopers, others police stations.

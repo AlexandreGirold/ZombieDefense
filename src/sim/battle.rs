@@ -110,6 +110,8 @@ impl Game {
         let size = size.max(floor);
         for o in self.outbreaks.clone() {
             let mut made = 0;
+            // Only where one can walk to from there: a zombie in a closed yard next door never gets out.
+            let street = self.walk_area(self.cell(o), 3000);
             // The search widens, so walling in a ring only pushes the outbreak outwards.
             for i in 0..20_000 {
                 let big = self.horde.as_ref().is_some_and(|h| h.has(horde::ZPerk::BigStart));
@@ -119,12 +121,22 @@ impl Game {
                 let r = 25.0 + i as f32 / 20.0;
                 let q = p(o.x + self.rng.range(-r, r), o.y + self.rng.range(-r, r));
                 let c = self.cell(q);
-                if self.walkable(c) && self.inside[c] == 0 {
+                if self.walkable(c) && self.inside[c] == 0 && (street.len() < 100 || street.contains(&c)) {
                     self.spawn_zombie(q);
                     made += 1;
                 }
             }
         }
+    }
+
+    /// About `most` cells one can walk to from `c`, the nearest ones.
+    fn walk_area(&self, c: usize, most: usize) -> std::collections::HashSet<usize> {
+        let mut seen = std::collections::HashSet::from([c]);
+        let mut todo = std::collections::VecDeque::from([c]);
+        while let Some(c) = todo.pop_front().filter(|_| seen.len() < most) {
+            self.neighbors(c, |_, b| self.walkable(b), |n| if seen.insert(n) { todo.push_back(n) });
+        }
+        seen
     }
 
     pub(super) fn rise(&mut self) {
