@@ -750,7 +750,7 @@ fn top_lines(app: &App) -> (String, String, Color) {
     let now = percent(g.civs.iter().filter(|c| g.sheltered(c.pos)).count());
     let (walls, color) = match drawn {
         Some(poly) => (format!("{now:.0}% -> {:.0}%", percent(g.civs.iter().filter(|c| g.sheltered(c.pos) || point_in(&poly, c.pos)).count())), Color::new(0.45, 1.0, 0.55, 1.0)),
-        None => (format!("{now:.0}%"), INK),
+        None => (format!("{now:.0}%"), if g.phase == Phase::Planning && app.versus.is_none() && g.zone_count() > 0 && g.under_goal() { Color::new(1.0, 0.4, 0.35, 1.0) } else { INK }),
     };
     // Rounded down, so a loss never reads as meeting the need.
     let safe = format!("CIVILIANS LEFT {:.0}% (BEHIND WALLS {walls}) - NEED {:.0}% - ZONES {}/{}", g.saved_percent().floor(), if app.versus.is_some() { crate::sim::horde::save_goal(g) } else { 4.0 }, g.zone_count(), g.max_zones());

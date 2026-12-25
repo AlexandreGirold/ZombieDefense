@@ -34,7 +34,7 @@ const KOTKA_ELEV: &str = include_str!("../maps/kotka.elev");
 const SEED: u64 = 7;
 const MAX_STEPS: u32 = 12;
 /// Real seconds a frame may spend stepping the battle, so fast speeds never freeze the window.
-const STEP_BUDGET: f64 = 0.012;
+const STEP_BUDGET: f64 = 0.060;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
@@ -1526,8 +1526,8 @@ mod app_tests {
             (n, again)
         };
         assert_eq!(run(0.1), (12, 12));
-        assert_eq!(run(22.0).1, 1);
-        assert!((4..=5).contains(&run(2.5).1));
+        assert_eq!(run(70.0).1, 1);
+        assert_eq!(run(11.0).1, 5);
     }
 
     #[test]

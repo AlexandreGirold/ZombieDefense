@@ -18,17 +18,27 @@ impl Game {
     }
 
     /// Why pressing Ready now is probably a mistake.
-    pub fn ready_warning(&self) -> Option<&'static str> {
+    pub fn ready_warning<'a>(&'a self) -> Option<&'static str> {
         let mut closed = self.zones.iter().filter(|z| z.closed).peekable();
+        let gates_of = |z: &'a Zone| self.gates.iter().filter(|g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g.at, a, b) <= 2.0 * CELL));
         if self.rules.has(Mutator::NoZones) {
             None
         } else if closed.peek().is_none() {
             Some("No safe zone, so nobody can be saved. Press Ready again to start anyway.")
-        } else if closed.any(|z| !self.gates.iter().any(|g| Self::edges(&z.poly, true).any(|(a, b)| segment_dist(g.at, a, b) <= 2.0 * CELL))) {
+        } else if closed.any(|z| gates_of(z).next().is_none()) {
             Some("A zone has no gate, so nobody can get in. Press Ready again to start anyway.")
+        } else if self.zones.iter().filter(|z| z.closed).any(|z| gates_of(z).any(|g| g.level < z.level)) {
+            Some("A gate is weaker than its wall and will fall first. Press Ready again to start anyway.")
+        } else if self.under_goal() {
+            Some("Under 4% of people are behind walls, too few to win. Press Ready again to start anyway.")
         } else {
             None
         }
+    }
+
+    /// Fewer people behind walls than a win needs.
+    pub fn under_goal(&self) -> bool {
+        (self.civs.iter().filter(|c| self.sheltered(c.pos)).count() as f32) < 0.04 * self.initial_civs as f32
     }
 
     pub fn upgrade_cost(u: &Unit) -> Option<i32> {
@@ -41,7 +51,7 @@ impl Game {
     /// Upgrade the unit or the wall under the cursor.
     pub fn upgrade(&mut self, at: P) -> Result<(), &'static str> {
         self.planning()?;
-        if let Some(i) = self.gate_near(at, 6.0) {
+        if let Some(i) = self.gate_near(at, 10.0) {
             return self.upgrade_gate(i);
         }
         if let Some(i) = self.unit_near(at) {
