@@ -256,3 +256,24 @@ fn a_direct_gun_shoots_an_exploding_zombie_before_a_nearer_plain_one() {
     g.index_zombies();
     assert_eq!(g.find_target(&u, 0.0, 400.0, None, true), Some(1));
 }
+
+#[test]
+fn explosions_on_one_spot_hurt_a_wall_once_in_five_seconds() {
+    let mut g = quiet(test_map(), vec![]);
+    g.add_wall(vec![p(60.0, 60.0), p(140.0, 60.0), p(140.0, 140.0), p(60.0, 140.0)], true).unwrap();
+    g.start();
+    let c = g.cell(p(100.0, 60.0));
+    let full = g.wall_hp[c];
+    let burst = |g: &mut Game, n: usize| {
+        for _ in 0..n {
+            g.spawn_zombie(p(100.0, 57.0));
+            g.zombies.last_mut().unwrap().kind = Mutant::Explosive;
+        }
+        g.run_explosive();
+    };
+    burst(&mut g, 10);
+    assert!((g.wall_hp[c] - 0.9 * full).abs() < 1.0, "{} of {full}", g.wall_hp[c]);
+    g.time += 6.0;
+    burst(&mut g, 1);
+    assert!((g.wall_hp[c] - 0.8 * full).abs() < 1.0, "{} of {full}", g.wall_hp[c]);
+}

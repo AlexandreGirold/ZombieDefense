@@ -287,6 +287,7 @@ impl Game {
         let cash = grant(civs, &tune, &rules);
         let mut g = Game {
             building_dmg: vec![0.0; map.buildings.len()],
+            blown: Default::default(),
             ruins: Vec::new(),
             strips: Vec::new(),
             map,

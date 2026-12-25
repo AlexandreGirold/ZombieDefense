@@ -366,6 +366,8 @@ pub struct Game {
     pub bridges: Vec<Bridge>,
     /// Damage taken per building, infinite once it has fallen.
     building_dmg: Vec<f32>,
+    /// When an explosion last hurt each wall cell (our pause between two, see docs/CHOICES.md).
+    blown: std::collections::HashMap<usize, f32>,
     /// Fallen buildings, and where toppled towers lie.
     pub ruins: Vec<usize>,
     pub strips: Vec<[P; 4]>,
