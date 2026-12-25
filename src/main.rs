@@ -520,7 +520,8 @@ impl App {
                     self.say(Err(why));
                 } else if let Some(warning) = self.game.ready_warning().filter(|_| self.warned != Some((self.game.zones.len(), self.game.gates.len()))) {
                     self.warned = Some((self.game.zones.len(), self.game.gates.len()));
-                    self.say(Err(warning));
+                    // Stamped ahead, so it stays about 6 s: it was missed at the usual 2.5.
+                    self.message = Some((warning.into(), get_time() + 3.5));
                 } else {
                     self.pick(Tool::None);
                     self.snapshot = Some(self.game.planning_copy());

@@ -233,7 +233,7 @@ impl Game {
                         continue;
                     }
                     houses.extend(self.building_under(self.center(n)));
-                    if self.wall_hp[n] > 0.0 && self.blown.get(&n).map_or(true, |&t| self.time - t >= 5.0) {
+                    if self.wall_hp[n] > 0.0 && self.blown.get(&n).map_or(true, |&t| self.time - t >= 10.0) {
                         self.blown.insert(n, self.time);
                         self.wall_hp[n] -= 0.1 * self.full_hp(n);
                         if self.wall_hp[n] <= 0.0 {

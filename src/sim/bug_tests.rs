@@ -258,7 +258,7 @@ fn a_direct_gun_shoots_an_exploding_zombie_before_a_nearer_plain_one() {
 }
 
 #[test]
-fn explosions_on_one_spot_hurt_a_wall_once_in_five_seconds() {
+fn explosions_on_one_spot_hurt_a_wall_once_in_ten_seconds() {
     let mut g = quiet(test_map(), vec![]);
     g.add_wall(vec![p(60.0, 60.0), p(140.0, 60.0), p(140.0, 140.0), p(60.0, 140.0)], true).unwrap();
     g.start();
@@ -273,7 +273,7 @@ fn explosions_on_one_spot_hurt_a_wall_once_in_five_seconds() {
     };
     burst(&mut g, 10);
     assert!((g.wall_hp[c] - 0.9 * full).abs() < 1.0, "{} of {full}", g.wall_hp[c]);
-    g.time += 6.0;
+    g.time += 11.0;
     burst(&mut g, 1);
     assert!((g.wall_hp[c] - 0.8 * full).abs() < 1.0, "{} of {full}", g.wall_hp[c]);
 }

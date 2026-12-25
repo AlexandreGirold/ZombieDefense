@@ -82,4 +82,4 @@
 
 ## Pause between explosions on a wall (2026-12-25)
 
-- A wall cell hurt by an exploding zombie ignores other explosions for 5 s. Our rule: nine or ten at once broke a wall of any level. The owner's numbers (10% per explosion, 40% share, a pit every 15 s, 150 pulled) are unchanged.
+- A wall cell hurt by an exploding zombie ignores other explosions for 10 s (5 s still lost Paris 6). Our rule: nine or ten at once broke a wall of any level. The owner's numbers (10% per explosion, 40% share, a pit every 15 s, 150 pulled) are unchanged.
