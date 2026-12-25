@@ -191,7 +191,7 @@ impl Default for Tuning {
             transport_arrival: 5.0,
             medivac_pickup: 60.0,
             battleship_step: 550.0,
-            officer_reload: 0.25,
+            officer_reload: 0.1,
             police_period: 2.0,
             police_cap: 100,
             para_officers: 20,

@@ -1,6 +1,6 @@
 # Zombie Defense: full brief
 
-> **Balance (2026-12-24):** hunting police left the walls and Paris stage 1 got much harder for the test bot (about 17% saved against 37% guarding). So foot units now fire every 0.25 s. A police station keeps the owner's 1 officer every 2 s, up to 100.
+> **Balance (2026-12-24):** hunting police left the walls and Paris stage 1 got much harder for the test bot (about 17% saved against 37% guarding). So foot units now fire every 0.1 s (our number; at 0.1 s the bot saves about what it saved with police guarding). A police station keeps the owner's 1 officer every 2 s, up to 100.
 
 > **Owner request (2026-12-24):** foot soldiers hunt zombies however far away. Police and paratroopers now start on Pursue (Guard is the choice), militia always hunt, and every foot unit fires every 0.35 s instead of 0.5 s (our number; I found none published for the reference game). Hunters now go for the nearest zombie first and stop about 40 m short, because going past the besiegers made Paris much harder for the test bot.
 
