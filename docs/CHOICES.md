@@ -86,3 +86,4 @@
 - Special buildings are fixed per city (owner's rule): chosen once, one stage ring at a time, so a later stage only adds new ones. The player may still swap a building's ability within its class for one round.
 - Mortars, howitzers and MLRS start a battle up to 1.5 s out of step (rate and reload unchanged). Call to Arms and militia draw at random from their circle.
 - Crowds and hordes cut by about 22% on every map and stage (owner: "reduce a bit"; it lagged).
+- A frame spends at most 30 ms stepping the battle (was 60): a slow battle clock rather than a choppy picture.
