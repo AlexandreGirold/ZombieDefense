@@ -410,7 +410,11 @@ fn selection(app: &App) {
     zones.extend(drawn);
     let zones: Vec<&[P]> = zones.iter().map(|z| &z[..]).collect();
     for (i, at, out) in view::enclosure(&app.cam, g, &zones) {
+        let under = g.building_under(app.cam.to_world(app.mouse)) == Some(g.specials[i].building);
         let at = app.cam.to_screen(at);
+        if app.cam.zoom < 0.5 && !under && at.distance(app.mouse) > 30.0 {
+            continue;
+        }
         let line = format!("{}: {out}% is outside the zone", g.specials[i].ability.name());
         let wide = measure_text(&line, None, 18, 1.0).width;
         panel(Rect::new(at.x - wide * 0.5 - 8.0, at.y - 18.0, wide + 16.0, 26.0));
@@ -736,8 +740,27 @@ fn end_screen(g: &Game, news: &[&str]) {
     }
 }
 
-fn top_center(w: f32) -> Rect {
-    Rect::new(w * 0.5 - 250.0, 0.0, 500.0, TOP)
+/// The two lines at the top, and the second one's colour.
+fn top_lines(app: &App) -> (String, String, Color) {
+    let g = &app.game;
+    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, g.max_coverage() * 100.0);
+    // The same words in planning and battle: who is left, and who of them is behind walls.
+    let drawn = if g.phase == Phase::Planning { drawn_zone(app) } else { None };
+    let percent = |n: usize| 100.0 * n as f32 / g.initial_civs.max(1) as f32;
+    let now = percent(g.civs.iter().filter(|c| g.sheltered(c.pos)).count());
+    let (walls, color) = match drawn {
+        Some(poly) => (format!("{now:.0}% -> {:.0}%", percent(g.civs.iter().filter(|c| g.sheltered(c.pos) || point_in(&poly, c.pos)).count())), Color::new(0.45, 1.0, 0.55, 1.0)),
+        None => (format!("{now:.0}%"), INK),
+    };
+    // Rounded down, so a loss never reads as meeting the need.
+    let safe = format!("CIVILIANS LEFT {:.0}% (BEHIND WALLS {walls}) - NEED 4% - ZONES {}/{}", g.saved_percent().floor(), g.zone_count(), g.max_zones());
+    (cov, safe, color)
+}
+
+/// As wide as the longer line.
+fn top_center(w: f32, lines: &(String, String, Color)) -> Rect {
+    let wide = (width(&lines.0, 20.0).max(width(&lines.1, 20.0)) + 20.0).max(500.0);
+    Rect::new(w * 0.5 - wide * 0.5, 0.0, wide, TOP)
 }
 
 fn stats_box(w: f32) -> Rect {
@@ -748,7 +771,7 @@ fn stats_box(w: f32) -> Rect {
 pub fn covers(app: &App, s: Vec2) -> bool {
     let (w, h) = (screen_width(), screen_height());
     app.panel.is_some()
-        || top_center(w).contains(s)
+        || top_center(w, &top_lines(app)).contains(s)
         || stats_box(w).contains(s)
         || app.game.phase == Phase::Planning && s.y > h - BOTTOM
         || matches!(app.selected, Some(Sel::Special(i)) if info_rect(app, i).contains(s))
@@ -1081,22 +1104,10 @@ pub fn draw(app: &App) {
     draw_rectangle(x - 4.0, y - 12.0, size.width + 8.0, 16.0, Color::new(0.0, 0.0, 0.0, 0.6));
     text(&credit, x, y, 14.0, DIM);
 
-    let top = top_center(w);
-    panel(top);
-    let cov = format!("MAX COVERAGE: {:.1}% OF {:.0}%", g.coverage() * 100.0 + 0.0, g.max_coverage() * 100.0);
-    centered(&cov, w * 0.5, 20.0, 20.0, INK);
-    let zones = g.zone_count();
-    // The same words in planning and battle: who is left, and who of them is behind walls.
-    let drawn = if g.phase == Phase::Planning { drawn_zone(app) } else { None };
-    let percent = |n: usize| 100.0 * n as f32 / g.initial_civs.max(1) as f32;
-    let now = percent(g.civs.iter().filter(|c| g.sheltered(c.pos)).count());
-    let (walls, color) = match drawn {
-        Some(poly) => (format!("{now:.0}% -> {:.0}%", percent(g.civs.iter().filter(|c| g.sheltered(c.pos) || point_in(&poly, c.pos)).count())), Color::new(0.45, 1.0, 0.55, 1.0)),
-        None => (format!("{now:.0}%"), INK),
-    };
-    // Rounded down, so a loss never reads as meeting the need.
-    let safe = format!("CIVILIANS LEFT {:.0}% (BEHIND WALLS {walls}) - NEED 4% - ZONES {zones}/{}", g.saved_percent().floor(), g.max_zones());
-    centered(&safe, w * 0.5, 40.0, 20.0, color);
+    let lines = top_lines(app);
+    panel(top_center(w, &lines));
+    centered(&lines.0, w * 0.5, 20.0, 20.0, INK);
+    centered(&lines.1, w * 0.5, 40.0, 20.0, lines.2);
 
     let stats = stats_box(w);
     panel(stats);
@@ -1125,7 +1136,11 @@ pub fn draw(app: &App) {
     };
     let pan = [Act::Up, Act::Left, Act::Down, Act::Right].map(|a| app.keys.label(a)).join("");
     let help = format!("wheel zoom, {pan} pan, {}", app.keys.label(Act::Cancel));
-    let rules = g.rules.label();
+    let mut rules = g.rules.label();
+    if g.phase == Phase::Planning && g.specials.is_empty() {
+        let none = "No special building on this stage (so no Broadcast)";
+        rules = if rules.is_empty() { none.into() } else { format!("{rules} - {none}") };
+    }
     if !rules.is_empty() {
         panel(Rect::new(0.0, 46.0, width(&rules, 16.0) + 20.0, 22.0));
         text(&rules, 10.0, 62.0, 16.0, GOLD);

@@ -203,7 +203,8 @@ impl Game {
         }
     }
 
-    /// Explosive mutants go off on touching a wall: 10% of its full HP to every wall cell within 9 m.
+    /// Explosive mutants go off on touching a wall: 10% of its full HP to every wall cell within 9 m,
+    /// and 200 damage to every building with any part that near.
     pub(super) fn run_explosive(&mut self) {
         let mut broke = false;
         let mut i = 0;
@@ -217,10 +218,15 @@ impl Game {
             self.fx.push(Fx::Boom(z.pos, 9.0));
             let c = self.cell(z.pos);
             let (x, y) = (c % self.gw, c / self.gw);
+            let mut houses = std::collections::BTreeSet::new();
             for ny in y.saturating_sub(3)..(y + 4).min(self.gh) {
                 for nx in x.saturating_sub(3)..(x + 4).min(self.gw) {
                     let n = ny * self.gw + nx;
-                    if self.wall_hp[n] > 0.0 && self.center(n).dist(z.pos) <= 9.0 {
+                    if self.center(n).dist(z.pos) > 9.0 {
+                        continue;
+                    }
+                    houses.extend(self.building_under(self.center(n)));
+                    if self.wall_hp[n] > 0.0 {
                         self.wall_hp[n] -= 0.1 * self.full_hp(n);
                         if self.wall_hp[n] <= 0.0 {
                             self.breach(n);
@@ -229,6 +235,14 @@ impl Game {
                     }
                 }
             }
+            let mut down = false;
+            for i in houses {
+                down |= self.wear(i, 200.0);
+            }
+            if down {
+                self.update_specials();
+            }
+            self.light_fuel(&Blast { at: z.pos, radius: 9.0, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, by: By::Nobody, unit: None, from: None });
         }
         if broke {
             self.walls_changed();

@@ -206,7 +206,16 @@ pub struct Civ {
     pub panic: f32,
 }
 
-pub const TALLY: [&str; 5] = ["Police", "Paratroopers", "Militia", "Vehicles", "Garrison"];
+pub const TALLY: [&str; 12] = ["Police", "Paratroopers", "Militia", "Vehicles", "Garrison", "Airstrike", "Cruise Missile", "Cluster Bomb", "Fire Bomb", "Nuke", "The Cure", "Demolition"];
+
+/// Who gets the kills of a blast or a fire.
+#[derive(Clone, Copy, PartialEq)]
+pub enum By {
+    Nobody,
+    Unit(usize),
+    /// A row of `TALLY`.
+    Tally(usize),
+}
 
 #[derive(Clone)]
 pub struct Officer {
@@ -271,6 +280,7 @@ pub struct Blast {
     pub structure: f32,
     pub effect: Effect,
     unit: Option<usize>,
+    by: By,
     /// Launch point and flight time of a vehicle's shell, for drawing.
     pub from: Option<(P, f32)>,
 }
@@ -301,6 +311,7 @@ pub struct Hazard {
     pub radius: f32,
     pub left: f32,
     pub effect: Effect,
+    by: By,
 }
 
 #[derive(Clone, Copy)]
@@ -391,7 +402,7 @@ pub struct Game {
     pub walkable_land: f32,
     pub kills: u32,
     /// Kills not credited to a unit, in `TALLY` order.
-    pub tally: [u32; 5],
+    pub tally: [u32; TALLY.len()],
     /// Set whenever walls or terrain change, so the renderer can refresh.
     pub dirty: bool,
     pub rng: Rng,
@@ -447,6 +458,7 @@ pub struct Game {
     granted_sp: u32,
     /// What the stages before this one grant, for a stage opened on its own.
     earlier_cash: i32,
+    earlier_sp: u32,
 }
 
 /// Damage of one hit or shell: upgrades make the big shells hit harder.

@@ -339,7 +339,7 @@ mod tests {
             let mut g = game(rules(mode, &[]));
             g.add_wall(square(60.0, 60.0, 120.0), true).unwrap();
             let q = p(90.0, 90.0);
-            let shell = Blast { at: q, radius: 10.0, damage: 5.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: Some(0), from: None };
+            let shell = Blast { at: q, radius: 10.0, damage: 5.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, by: By::Nobody, unit: Some(0), from: None };
             assert_eq!(g.blast_kills(&shell, q), !spared);
             assert!(!g.blast_kills(&Blast { unit: None, ..shell }, q), "called strikes still spare the sheltered");
             // The roof we hold wears under our own shells.

@@ -1863,7 +1863,7 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
         }
     }
     // Mosh pits: a glowing ring that fills as the mutation nears.
-    for pit in &g.pits {
+    for pit in g.pits.iter().filter(|_| g.phase == Phase::Battle) {
         let k = (1.0 - pit.left / PIT_TIME).clamp(0.0, 1.0);
         disc(cam, pit.pos, PIT_RADIUS * k, Color::new(1.0, 0.1, 0.15, 0.20));
         for (width, alpha) in [(12.0, 0.15), (5.0, 0.35), (2.0, 0.95)] {

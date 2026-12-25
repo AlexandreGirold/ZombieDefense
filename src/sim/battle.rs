@@ -211,7 +211,7 @@ impl Game {
     pub fn detonate_c4(&mut self) -> Result<(), &'static str> {
         let armed = self.time >= self.tune.weapons[Kind::C4 as usize].reload;
         let mut any = false;
-        for u in self.units.iter_mut().filter(|u| !u.dead && (u.kind == Kind::Napalm || u.kind == Kind::C4 && armed)) {
+        for (i, u) in self.units.iter_mut().enumerate().filter(|(_, u)| !u.dead && (u.kind == Kind::Napalm || u.kind == Kind::C4 && armed)) {
             if self.phase != Phase::Battle {
                 break;
             }
@@ -219,7 +219,7 @@ impl Game {
             any = true;
             let w = self.tune.weapons[u.kind as usize];
             let (effect, structure) = if u.kind == Kind::C4 { (Effect::Damage, 800.0) } else { (Effect::Fire(w.damage, w.lasts), 0.0) };
-            self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, unit: None, from: None });
+            self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, by: By::Unit(i), unit: None, from: None });
         }
         let waiting = !armed && self.units.iter().any(|u| !u.dead && u.kind == Kind::C4);
         match any {
@@ -330,7 +330,7 @@ impl Game {
         self.bridges[i].hp = 0.0;
         let cells = &self.bridges[i].cells;
         if self.has(Perk::CollapseGas) && !cells.is_empty() {
-            self.hazards.push(Hazard { wild: false, at: self.center(cells[cells.len() / 2]), radius: 60.0, left: 8.0, effect: Effect::Gas(8.0) });
+            self.hazards.push(Hazard { by: By::Nobody, wild: false, at: self.center(cells[cells.len() / 2]), radius: 60.0, left: 8.0, effect: Effect::Gas(8.0) });
         }
         for c in self.bridges[i].cells.clone() {
             // Cells shared with a standing bridge stay up.

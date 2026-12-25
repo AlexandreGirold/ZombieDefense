@@ -536,7 +536,7 @@ impl Game {
                 let flight = v.pos.dist(at) / speed.max(1.0) + 0.1 * n as f32;
                 // Ultra Hardcore: the gunship no longer spares walls.
                 let heavy = k == VKind::Gunship && self.ultra();
-                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy, structure: if ship || heavy { s.damage } else { 0.0 }, effect: Effect::Damage, unit: None, from: Some((v.pos, flight)) });
+                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy, structure: if ship || heavy { s.damage } else { 0.0 }, effect: Effect::Damage, by: By::Tally(3), unit: None, from: Some((v.pos, flight)) });
             }
             if k != VKind::Gunship {
                 v.ammo -= 1;
@@ -799,7 +799,7 @@ mod tests {
             g.use_card(Card::Vehicle(k), p(60.0, 450.0), p(60.0, 450.0)).unwrap();
             run(&mut g, 20.0);
             assert!(g.kills >= 10, "{}: {} kills", k.name(), g.kills);
-            assert_eq!(g.tally, [0, 0, 0, g.kills, 0], "{}", k.name());
+            assert_eq!(g.tally[3], g.kills, "{}", k.name());
         }
     }
 
@@ -871,14 +871,14 @@ mod tests {
             g.pursue = true;
             // Already on the ground: the drop itself is tested with the cards.
             g.officers = (0..20).map(|i| Officer { pos: p(100.0 + i as f32, 450.0), cooldown: 1.0, dead: false, station: 0, medic_used: false }).collect();
-            g.hazards.push(Hazard { wild: false, at: p(100.0, 450.0), radius: 60.0, left: lasts, effect: Effect::Gas(lasts) });
+            g.hazards.push(Hazard { by: By::Nobody, wild: false, at: p(100.0, 450.0), radius: 60.0, left: lasts, effect: Effect::Gas(lasts) });
             let spots = |g: &Game| g.officers.iter().map(|o| (o.pos.x, o.pos.y)).collect::<Vec<_>>();
             let before = spots(&g);
             run(&mut g, lasts - 0.5);
             assert!(spots(&g) == before && g.zombies.iter().all(|z| z.damage == 0.0));
             run(&mut g, 6.0);
             assert!(spots(&g) != before);
-            assert!(g.kills > 0 && g.tally == [0, g.kills, 0, 0, 0]);
+            assert!(g.kills > 0 && g.tally[1] == g.kills);
         }
     }
 

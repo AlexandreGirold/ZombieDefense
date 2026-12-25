@@ -198,6 +198,8 @@ pub struct App {
     round_seed: u64,
     /// The next stage, prepared while the result screen shows.
     next: Option<Next>,
+    /// The city and stage picked on the city screen, not built yet.
+    loading: Option<(usize, usize)>,
     /// The way to the next stage was chosen: goes once this frame is drawn.
     leaving: bool,
     shown_result: bool,
@@ -387,6 +389,7 @@ impl App {
             versus: None,
             round_seed: 0,
             next: None,
+            loading: None,
             leaving: false,
             shown_result: false,
             growth: None,
@@ -637,7 +640,8 @@ impl App {
             self.sound.click();
         }
         match act {
-            Some(CityAct::Play(i, stage)) => self.play_city(i, stage),
+            // Built next frame, so that "Loading" is on the screen meanwhile.
+            Some(CityAct::Play(i, stage)) => self.loading = Some((i, stage)),
             Some(CityAct::Mode(m)) => {
                 if m.wipes() && !self.hardcore_open() {
                     self.say(Err("Clear every stage of one city first"));
@@ -1211,7 +1215,10 @@ impl App {
             self.act(Action::Classes);
         }
         if self.hit(Act::Ready) {
-            self.act(if planning { Action::Ready } else { Action::Pause });
+            // In the first second of game time it is a second press of Ready, late on a slow stage.
+            if planning || self.game.time >= 1.0 || self.paused {
+                self.act(if planning { Action::Ready } else { Action::Pause });
+            }
         }
         if self.hit(Act::Detonate) && self.game.phase == Phase::Battle {
             self.act(Action::Detonate);
@@ -1334,6 +1341,9 @@ impl App {
         if let Some(page) = &self.cities {
             city_ui::screen(self, page);
         }
+        if self.loading.is_some() {
+            city_ui::loading();
+        }
         self.draw_fade();
     }
 
@@ -1451,6 +1461,9 @@ fn main() {
         loop {
             let dt = get_frame_time().min(0.1);
             app.versus_pump();
+            if let Some((i, stage)) = app.loading.take() {
+                app.play_city(i, stage);
+            }
             app.input(dt);
             // The last frame's length included its sim steps: what is left was drawing.
             let draw = get_frame_time() - app.sim_time as f32;

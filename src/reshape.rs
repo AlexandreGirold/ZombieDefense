@@ -74,7 +74,12 @@ impl Game {
             if self.fallen(i) || held.contains(&i) || house.center.dist(b.at) > b.radius && !point_in(&house.poly, b.at) {
                 continue;
             }
-            self.building_dmg[i] += b.structure;
+            // The nuke (the one blast that reaches into safe zones) falls off to 800 at its edge.
+            self.building_dmg[i] += if b.hits_safe_zones && !point_in(&house.poly, b.at) {
+                b.structure + (800.0 - b.structure) * (house.center.dist(b.at) / b.radius).min(1.0)
+            } else {
+                b.structure
+            };
             if self.building_dmg[i] >= self.building_hp(i) {
                 down.push(i);
             }
@@ -99,7 +104,7 @@ impl Game {
     }
 
     fn dust(&mut self, at: P, radius: f32) {
-        self.hazards.push(Hazard { wild: false, at, radius, left: DUST.1, effect: Effect::Gas(DUST.1) });
+        self.hazards.push(Hazard { by: By::Nobody, wild: false, at, radius, left: DUST.1, effect: Effect::Gas(DUST.1) });
     }
 
     /// `damage` to one building; true if it came down.
@@ -162,6 +167,7 @@ impl Game {
         let before = zombies.len();
         zombies.retain(|z| !crushed(self, z.pos));
         self.kills += (before - zombies.len()) as u32;
+        self.tally[11] += (before - zombies.len()) as u32;
         self.zombies = zombies;
         let mut civs = std::mem::take(&mut self.civs);
         civs.retain(|c| !crushed(self, c.pos));
@@ -367,7 +373,7 @@ mod tests {
     }
 
     fn howitzer_shell(at: P, unit: Option<usize>) -> Blast {
-        Blast { at, radius: 140.0, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 600.0, effect: Effect::Damage, unit, from: None }
+        Blast { at, radius: 140.0, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: true, structure: 600.0, effect: Effect::Damage, by: By::Nobody, unit, from: None }
     }
 
     #[test]

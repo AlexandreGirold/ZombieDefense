@@ -90,6 +90,9 @@ impl Game {
         let mut g = Game::ruled(map, civs, seed, stage, rules);
         g.cash += g.earlier_cash;
         g.base_cash += g.earlier_cash;
+        // At least one skill point more than the stage before, as "Next stage" gives.
+        let base = g.sp_base.max(g.earlier_sp);
+        (g.sp, g.sp_base) = (g.sp + base - g.sp_base, base);
         g
     }
 
@@ -271,7 +274,12 @@ impl Game {
         };
         let civs = people(land(&play));
         let crowded = |civs: usize| (civs as f32 * rules.crowd()).round() as usize;
-        let earlier_cash = (1..stage).map(|k| grant(crowded(people(land(&mask(k)))), &tune, &rules)).sum();
+        let earlier: Vec<usize> = (1..stage).map(|k| crowded(people(land(&mask(k))))).collect();
+        let earlier_cash = earlier.iter().map(|&c| grant(c, &tune, &rules)).sum();
+        let extra = if rules.has(Mutator::NoZones) { 1.25 } else { 1.0 };
+        let points = move |c: usize| (starting_sp(c) as f32 * extra).round() as u32 + (rules.veteran >= 1) as u32;
+        // The fewest this stage may grant: one more than each stage before it did.
+        let earlier_sp = earlier.iter().fold(0, |last, &c| points(c).max(last + 1)) + (stage > 1) as u32;
         let walkable_land = land(&play) as f32 * CELL * CELL;
         let (crowd, civs) = (civs, crowded(civs));
         let cash = grant(civs, &tune, &rules);
@@ -326,7 +334,7 @@ impl Game {
             initial_civs: civs,
             walkable_land,
             kills: 0,
-            tally: [0; 5],
+            tally: [0; TALLY.len()],
             dirty: true,
             rng: Rng::new(seed),
             specials: Vec::new(),
@@ -366,6 +374,7 @@ impl Game {
             base_cash: cash,
             granted_cash: cash,
             earlier_cash,
+            earlier_sp,
             granted_sp: tune.skill_points,
             tune,
         };
@@ -379,8 +388,7 @@ impl Game {
         if rules.has(Mutator::Landmark) {
             g.add_landmarks();
         }
-        let extra = if rules.has(Mutator::NoZones) { 1.25 } else { 1.0 };
-        g.sp_base = (starting_sp(g.initial_civs) as f32 * extra).round() as u32 + (rules.veteran >= 1) as u32;
+        g.sp_base = points(g.initial_civs);
         g.sp = g.sp_base + g.tune.skill_points;
         g
     }

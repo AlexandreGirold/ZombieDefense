@@ -186,7 +186,7 @@ impl Game {
                         Kind::Oil => Effect::Fire(w.damage, w.lasts),
                         _ => Effect::Damage,
                     };
-                    self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect, unit: Some(ui), from: None });
+                    self.blasts.push(Blast { at: u.pos, radius: w.radius, damage: w.damage, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect, by: By::Unit(ui), unit: Some(ui), from: None });
                 }
                 continue;
             }
@@ -266,7 +266,7 @@ impl Game {
                             }
                             let flight = if u.kind == Kind::Howitzer { 4.0 } else { at.dist(u.pos) / self.tune.mortar_shell_speed.max(1.0) };
                             let delay = flight + i as f32 / rate;
-                            self.blasts.push(Blast { at, radius: w.radius, damage, delay, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, unit: Some(ui), from: None });
+                            self.blasts.push(Blast { at, radius: w.radius, damage, delay, hits_safe_zones: false, heavy: structure > 0.0, structure, effect, by: By::Unit(ui), unit: Some(ui), from: None });
                         }
                         u.cooldown = if u.kind == Kind::Mlrs { salvo as f32 / rate } else { 1.0 / rate };
                         u.ammo -= salvo;
@@ -365,14 +365,14 @@ impl Game {
         if self.tick % 10 == 0 && !self.hazards.is_empty() {
             let mut hazards = std::mem::take(&mut self.hazards);
             if self.has(Perk::FlammableGas) {
-                let fires: Vec<(P, f32, f32)> = hazards.iter().filter_map(|h| if let Effect::Fire(dps, _) = h.effect { Some((h.at, h.radius, dps)) } else { None }).collect();
+                let fires: Vec<(P, f32, f32, By)> = hazards.iter().filter_map(|h| if let Effect::Fire(dps, _) = h.effect { Some((h.at, h.radius, dps, h.by)) } else { None }).collect();
                 for h in hazards.iter_mut().filter(|h| matches!(h.effect, Effect::Gas(_))) {
-                    if let Some(&(_, _, dps)) = fires.iter().find(|f| f.0.dist(h.at) <= f.1 + h.radius) {
-                        (h.effect, h.left) = (Effect::Fire(dps, 8.0), 8.0);
+                    if let Some(&(_, _, dps, by)) = fires.iter().find(|f| f.0.dist(h.at) <= f.1 + h.radius) {
+                        (h.effect, h.left, h.by) = (Effect::Fire(dps, 8.0), 8.0, by);
                     }
                 }
             }
-            let fire = |at: P, radius: f32| Blast { at, radius, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: None };
+            let fire = |at: P, radius: f32| Blast { at, radius, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, by: By::Nobody, unit: None, from: None };
             let mut burning = Vec::new();
             for h in &hazards {
                 let mut hit = Vec::new();
@@ -383,10 +383,20 @@ impl Game {
                 match h.effect {
                     Effect::Fire(dps, _) => {
                         burning.push(Blast { from: h.wild.then_some((h.at, 0.0)), ..fire(h.at, h.radius) });
-                        hit.iter().for_each(|&z| self.zombies[z].damage += dps * 0.5);
+                        let mut kills = 0;
+                        for &z in &hit {
+                            let hp = self.max_hp(&self.zombies[z]);
+                            let alive = self.zombies[z].damage < hp;
+                            self.zombies[z].damage += dps * 0.5;
+                            kills += (alive && self.zombies[z].damage >= hp) as u32;
+                        }
+                        self.credit(h.by, kills);
                         self.ignite(h.at, h.radius);
                     }
-                    Effect::Cure(_) => self.ash(hit),
+                    Effect::Cure(_) => {
+                        let kills = self.ash(hit);
+                        self.credit(h.by, kills);
+                    }
                     _ => {}
                 }
             }
@@ -406,12 +416,26 @@ impl Game {
         self.hazards.retain(|h| h.left > 0.0);
     }
 
-    /// Kills the zombies `hit` and everything within 5 m of one that dies.
-    pub(super) fn ash(&mut self, mut hit: Vec<usize>) {
+    pub(super) fn credit(&mut self, by: By, kills: u32) {
+        match by {
+            By::Unit(u) => {
+                if let Some(u) = self.units.get_mut(u) {
+                    u.kills += kills;
+                }
+            }
+            By::Tally(row) => self.tally[row] += kills,
+            By::Nobody => {}
+        }
+    }
+
+    /// Kills the zombies `hit` and everything within 5 m of one that dies. Returns how many.
+    pub(super) fn ash(&mut self, mut hit: Vec<usize>) -> u32 {
+        let mut kills = 0;
         const SPREAD: f32 = 5.0;
         let mut seen = vec![false; self.zombies.len()];
         hit.iter().for_each(|&z| seen[z] = true);
         while let Some(z) = hit.pop() {
+            kills += (self.zombies[z].damage < self.max_hp(&self.zombies[z])) as u32;
             self.zombies[z].damage = f32::MAX;
             self.zombies_near(self.zombies[z].pos, SPREAD, |n, _| {
                 if !seen[n] {
@@ -421,6 +445,7 @@ impl Game {
                 true
             });
         }
+        kills
     }
 
     pub fn gassed(&self, at: P) -> bool {
@@ -534,7 +559,7 @@ impl Game {
                 Effect::Fire(_, t) | Effect::Gas(t) | Effect::Cure(t) => Some(t),
             };
             if let Some(left) = cloud {
-                self.hazards.push(Hazard { at: b.at, radius: b.radius, left, effect: b.effect, wild: b.automatic() });
+                self.hazards.push(Hazard { at: b.at, radius: b.radius, left, effect: b.effect, wild: b.automatic(), by: b.by });
                 if matches!(b.effect, Effect::Fire(..)) {
                     self.ignite(b.at, b.radius);
                     self.light_fuel(&b);
@@ -543,7 +568,7 @@ impl Game {
             }
             self.ignite(b.at, b.radius);
             if self.has(Perk::GasBlasts) && !b.hits_safe_zones {
-                self.hazards.push(Hazard { wild: false, at: b.at, radius: b.radius, left: 6.0, effect: Effect::Gas(6.0) });
+                self.hazards.push(Hazard { by: By::Nobody, wild: false, at: b.at, radius: b.radius, left: 6.0, effect: Effect::Gas(6.0) });
             }
             let mut hit = Vec::new();
             self.zombies_near(b.at, b.radius, |z, _| {
@@ -555,12 +580,8 @@ impl Game {
             for z in hit {
                 let alive = self.zombies[z].damage < self.max_hp(&self.zombies[z]);
                 self.zombies[z].damage += b.damage;
-                if self.zombies[z].damage >= self.max_hp(&self.zombies[z]) {
-                    if let Some(u) = b.unit {
-                        self.units[u].kills += 1;
-                    } else if b.from.is_some() && alive {
-                        self.tally[3] += 1;
-                    }
+                if alive && self.zombies[z].damage >= self.max_hp(&self.zombies[z]) {
+                    self.credit(b.by, 1);
                 }
             }
             let mut civs = std::mem::take(&mut self.civs);
@@ -592,9 +613,9 @@ impl Game {
             if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
                 (s.destroyed, s.active) = (true, false);
                 if gas {
-                    self.hazards.push(Hazard { wild: false, at: s.pos, radius: s.radius, left: 8.0, effect: Effect::Gas(8.0) });
+                    self.hazards.push(Hazard { by: By::Nobody, wild: false, at: s.pos, radius: s.radius, left: 8.0, effect: Effect::Gas(8.0) });
                 }
-                self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: w.damage, delay: w.reload, hits_safe_zones: false, heavy: true, structure: w.damage, effect: Effect::Damage, unit: None, from: None });
+                self.blasts.push(Blast { at: s.pos, radius: s.radius, damage: w.damage, delay: w.reload, hits_safe_zones: false, heavy: true, structure: w.damage, effect: Effect::Damage, by: By::Nobody, unit: None, from: None });
             }
         }
     }

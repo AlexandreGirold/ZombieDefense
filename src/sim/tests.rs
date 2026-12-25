@@ -343,7 +343,7 @@ fn sight_over_ground_with_no_building_does_not_panic() {
 fn our_blasts_spare_only_the_sheltered() {
     let mut g = Game::new(test_map(), 0, 1);
     g.add_wall(square(60.0, 300.0, 60.0), true).unwrap();
-    let blast = |x, y| Blast { at: p(x, y), radius: 30.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: None };
+    let blast = |x, y| Blast { at: p(x, y), radius: 30.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, by: By::Nobody, unit: None, from: None };
     assert!(!g.blast_kills(&blast(90.0, 330.0), p(90.0, 330.0)));
     assert!(g.blast_kills(&blast(200.0, 500.0), p(200.0, 500.0)));
     g.zones[0].breached = true;

@@ -74,10 +74,10 @@ fn needs_the_whole_footprint_and_an_intact_zone() {
 }
 
 #[test]
-fn two_per_class_per_cell_largest_first() {
-    let m = Map::parse("zmap 1\nname T\nsize 600 600\nB 9 10 10 20 10 20 20\nB 9 100 100 160 100 160 160\nB 9 200 200 230 200 230 230\nS radio 0\nS police 1\nS broadcast 2\n").unwrap();
+fn two_per_cell_of_different_classes_largest_first() {
+    let m = Map::parse("zmap 1\nname T\nsize 600 600\nB 9 10 10 20 10 20 20\nB 9 100 100 160 100 160 160\nB 9 200 200 230 200 230 230\nS supply 0\nS police 1\nS broadcast 2\n").unwrap();
     let g = Game::new(m, 0, 1);
-    assert_eq!(g.specials.iter().map(|s| s.building).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(g.specials.iter().map(|s| s.building).collect::<Vec<_>>(), [1, 0]);
 }
 
 #[test]
@@ -518,9 +518,119 @@ fn explosive_goes_off_half_a_second_after_a_blast() {
     let mut g = game(Ability::Explosive);
     g.civs = vec![civ(115.0, 200.0), civ(500.0, 500.0)];
     run(&mut g, 0.05);
-    g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, unit: None, from: None });
+    g.blasts.push(Blast { at: p(140.0, 115.0), radius: 20.0, damage: 1.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, by: By::Nobody, unit: None, from: None });
     run(&mut g, 0.3);
     assert!(g.specials[0].destroyed && g.civs.len() == 2);
     run(&mut g, 0.4);
     assert_eq!(g.civs.len(), 1, "85 m from a 30 m wide station");
+}
+
+#[test]
+fn two_special_buildings_a_cell_of_different_classes() {
+    let map = Map::parse(include_str!("../../maps/paris.map")).unwrap();
+    let g = Game::new_stage(map, 1000, 1, 2);
+    let mut cells = std::collections::HashMap::<(i32, i32), Vec<&str>>::new();
+    for s in &g.specials {
+        cells.entry(((s.pos.x / SPECIAL_CELL) as i32, (s.pos.y / SPECIAL_CELL) as i32)).or_default().push(s.ability.class());
+    }
+    assert!(!cells.is_empty() && cells.values().all(|c| c.len() == 1 || c.len() == 2 && c[0] != c[1]), "{cells:?}");
+}
+
+#[test]
+fn explosive_mutants_bring_down_a_small_house() {
+    let mut g = game(Ability::Supply);
+    enclose(&mut g);
+    g.cash = 10_000;
+    g.place(Kind::Garrison, p(115.0, 115.0)).unwrap();
+    g.start();
+    for _ in 0..2 {
+        // Against the zone's wall, within 9 m of nothing but open ground: move the wall next to the house.
+        let c = g.cell(p(100.0, 115.0));
+        g.wall_hp[c - 2] = 100.0;
+        g.spawn_zombie(p(95.0, 115.0));
+        g.zombies.last_mut().unwrap().kind = Mutant::Explosive;
+        g.run_explosive();
+    }
+    assert!(g.fallen(0) && g.units[0].dead && g.specials[0].destroyed);
+}
+
+#[test]
+fn every_card_and_fire_keeps_its_own_kills() {
+    for (card, row) in [(Card::Airstrike, 5), (Card::Cruise, 6), (Card::Cluster, 7), (Card::FireBomb, 8), (Card::Nuke, 9), (Card::Cure, 10)] {
+        let mut g = Game::new(tests::test_map(), 0, 1);
+        g.sp = 500;
+        g.tune.die_out_count = 0;
+        g.buy(card).unwrap();
+        g.outbreaks.clear();
+        // Someone far off, or the battle is over at once.
+        (g.initial_civs, g.civs) = (1, vec![civ(580.0, 580.0)]);
+        g.start();
+        g.time = 100.0;
+        for i in 0..200 {
+            g.spawn_zombie(p(195.0 + (i % 20) as f32, 195.0 + (i / 20) as f32));
+            g.zombies[i].stun = 1e9;
+        }
+        g.use_card(card, p(200.0, 200.0), p(230.0, 200.0)).unwrap();
+        for _ in 0..(70.0 / DT) as usize {
+            if g.phase == Phase::Battle {
+                g.step();
+            }
+        }
+        assert!(g.kills > 0 && g.tally[row] == g.kills, "{card:?}: {} of {}", g.tally[row], g.kills);
+    }
+    // A fire mortar is credited for what its fire burns.
+    let mut g = Game::new(tests::test_map(), 0, 1);
+    g.cash = 100_000;
+    g.outbreaks.clear();
+    (g.initial_civs, g.civs) = (1, vec![civ(580.0, 580.0)]);
+    g.place(Kind::FireMortar, p(115.0, 115.0)).unwrap();
+    g.start();
+    for i in 0..50 {
+        g.spawn_zombie(p(110.0 + (i % 10) as f32, 365.0 + (i / 10) as f32));
+        g.zombies[i].stun = 1e9;
+    }
+    for _ in 0..(30.0 / DT) as usize {
+        if g.phase == Phase::Battle {
+            g.step();
+        }
+    }
+    assert!(g.kills > 0 && g.units[0].kills == g.kills, "{} of {}", g.units[0].kills, g.kills);
+}
+
+#[test]
+fn a_stage_opened_on_its_own_has_a_point_more_than_the_one_before() {
+    // So few people that the table gives every stage the same.
+    let map = || Map::parse(include_str!("../../maps/paris.map")).unwrap();
+    let sp = |stage| Game::opened(map(), 100, 1, stage, Rules::default()).sp;
+    assert_eq!([sp(2), sp(3)], [sp(1) + 1, sp(1) + 2]);
+}
+
+#[test]
+fn drums_c4_and_fire_mortars_are_credited() {
+    for kind in [Kind::C4, Kind::Napalm, Kind::FireMortar] {
+        let mut g = Game::new(tests::test_map(), 0, 1);
+        g.cash = 100_000;
+        g.outbreaks.clear();
+        g.tune.die_out_count = 0;
+        (g.initial_civs, g.civs) = (1, vec![civ(580.0, 580.0)]);
+        let at = if kind == Kind::FireMortar { p(115.0, 115.0) } else { p(205.0, 120.0) };
+        g.place(kind, at).unwrap();
+        g.start();
+        g.time = 20.0;
+        for i in 0..20 {
+            let y = if kind == Kind::FireMortar { 365.0 } else { 118.0 };
+            g.spawn_zombie(p(200.0 + (i % 10) as f32 - if kind == Kind::FireMortar { 90.0 } else { 0.0 }, y + (i / 10) as f32));
+            g.zombies[i].stun = 1e9;
+        }
+        if kind != Kind::FireMortar {
+            g.detonate_c4().unwrap();
+        }
+        for _ in 0..(30.0 / DT) as usize {
+            if g.phase == Phase::Battle {
+                g.step();
+            }
+        }
+        let credited = g.units.iter().map(|u| u.kills).sum::<u32>() + g.tally.iter().sum::<u32>();
+        assert!(g.kills > 0 && credited == g.kills, "{kind:?}: {credited} of {}", g.kills);
+    }
 }

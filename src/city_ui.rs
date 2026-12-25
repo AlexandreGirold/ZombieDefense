@@ -88,6 +88,17 @@ pub fn input(app: &mut App, page: CityPage) {
     }
 }
 
+pub fn loading() {
+    let (w, h) = (screen_width(), screen_height());
+    draw_rectangle(0.0, h * 0.5 - 40.0, w, 80.0, Color::new(0.0, 0.0, 0.0, 0.9));
+    text("Loading", w * 0.5 - crate::ui::width("Loading", 40.0) * 0.5, h * 0.5 + 12.0, 40.0, GOLD);
+}
+
+/// `size`, or smaller if `s` would not fit in `room` pixels.
+fn fit(s: &str, size: f32, room: f32) -> f32 {
+    (size * room / crate::ui::width(s, size).max(1.0)).min(size).floor()
+}
+
 pub fn screen(app: &App, page: &CityPage) {
     let x = left();
     draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.04, 0.04, 0.06, 0.98));
@@ -124,7 +135,8 @@ pub fn screen(app: &App, page: &CityPage) {
             let when = if app.progress.unlocked(Item::Perk(p), stages) { "open".into() } else if n == 0 { "clear all stages".into() } else { format!("clear stage {n}") };
             format!("{} ({when})", Item::Perk(p).name())
         }).collect();
-        text(&format!("Perks: {}", perks.join(",  ")), x + 10.0, y + 94.0, 14.0, DIM);
+        let line = format!("Perks: {}", perks.join(",  "));
+        text(&line, x + 10.0, y + 94.0, fit(&line, 14.0, 880.0), DIM);
     }
     let y = row_y(MAPS.len()) + 8.0;
     text("Mode", x, y + 70.0, 20.0, INK);
@@ -138,6 +150,6 @@ pub fn screen(app: &App, page: &CityPage) {
         }
         draw_rectangle(r.x, r.y, r.w, r.h, if lit { Color::new(0.16, 0.36, 0.42, 1.0) } else { Color::new(0.11, 0.11, 0.15, 1.0) });
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if active { INK } else { DIM });
-        text(&label, r.x + 10.0, r.y + r.h * 0.5 + 6.0, 19.0, INK);
+        text(&label, r.x + 10.0, r.y + r.h * 0.5 + 6.0, fit(&label, 19.0, r.w - 20.0), INK);
     }
 }
