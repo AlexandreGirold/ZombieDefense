@@ -1,6 +1,7 @@
 //! How zombies move, and the mutants.
 
 use super::*;
+use super::nav::{FAR_ZOMBIE, HALVE_FROM};
 
 impl Game {
     /// Damage one biter does to a wall in a step.
@@ -13,6 +14,8 @@ impl Game {
         let mut zombies = std::mem::take(&mut self.zombies);
         let mut broke = false;
         let mut biters = std::collections::BTreeMap::<usize, u8>::new();
+        // In a huge horde those with nobody in sight walk less often, that much further at a time.
+        let halve = zombies.len() > HALVE_FROM;
         // Speed for those free to walk this step, NaN for the rest.
         let mut walk = vec![f32::NAN; zombies.len()];
         for (z, walk) in zombies.iter_mut().zip(&mut walk) {
@@ -29,9 +32,6 @@ impl Game {
                 self.sense(z, seed);
             }
             let c = self.cell(z.pos);
-            let frenzy = self.horde.as_ref().map_or(1.0, |h| h.frenzy(z.pos));
-            let own = if z.kind == Mutant::Runner { 1.6 } else { 1.0 };
-            let speed = z.speed * own * frenzy * if self.spikes[c] { 0.4 } else { 1.0 };
             let ordered = self.horde.as_ref().and_then(|h| h.rallies.get((z.rally as usize).wrapping_sub(1))?.as_ref());
             let field = ordered.map_or(&self.prey, |r| &r.field);
             // A standing wall or gate on the shortest way to the closest person gets chewed.
@@ -50,6 +50,13 @@ impl Game {
                     continue;
                 }
             }
+            let every = if !halve || z.lock > 0.0 { 1 } else if field[c] > steps(FAR_ZOMBIE) { 3 } else { 2 };
+            if (self.tick + seed) % every != 0 {
+                continue;
+            }
+            let frenzy = self.horde.as_ref().map_or(1.0, |h| h.frenzy(z.pos));
+            let own = if z.kind == Mutant::Runner { 1.6 } else { 1.0 };
+            let speed = z.speed * own * frenzy * if self.spikes[c] { 0.4 } else { 1.0 } * every as f32;
             // Nobody to reach: shamble slowly instead of sprinting off.
             *walk = if field[c] != UNREACHED { speed } else { speed * 0.1 };
         }

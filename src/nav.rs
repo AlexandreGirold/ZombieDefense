@@ -11,7 +11,7 @@ use crate::map::{p, CELL, P};
 /// Field sweeps are spread over several steps so no single frame pays for one.
 const SWEEP_CELLS: usize = 40_000;
 /// And the most: on the whole of Paris a field may be some seconds old, rather than the game slow.
-const SWEEP_MOST: usize = 100_000;
+const SWEEP_MOST: usize = 60_000;
 /// Dearer than any real way: no flood steps there.
 const SHUT: u32 = UNREACHED / 2;
 /// Cells along the side of a bucket.
@@ -22,7 +22,9 @@ const CROWD: u8 = 4;
 const LANE_PROBE: u32 = 6;
 /// Crowds smaller than this are not worth starting threads for.
 const THREADS_FROM: usize = 4000;
-const HALVE_FROM: usize = 30_000;
+pub(super) const HALVE_FROM: usize = 30_000;
+/// Walking distance to the closest person from which a zombie in a huge horde walks every third step.
+pub(super) const FAR_ZOMBIE: f32 = 100.0;
 /// The share of zombies that roam, and how far (metres) the nearest person must be for them to.
 const ROAMERS: f32 = 0.5;
 const ROAM_BEYOND: f32 = 45.0;
@@ -211,16 +213,9 @@ impl Game {
     /// Every walking zombie takes its step. Each one only reads the world and writes itself, so a big
     /// horde is shared between the processor's cores (a browser has just the one).
     pub(super) fn walk_all(&self, zombies: &mut [Zombie], speeds: &[f32]) {
-        // In a huge horde, those with nobody in sight walk every other step, twice as far.
-        let halve = zombies.len() > HALVE_FROM;
         let walk = |first: usize, part: &mut [Zombie]| {
             for (z, &speed) in part.iter_mut().zip(&speeds[first..]) {
                 if !speed.is_nan() {
-                    let slow = halve && z.lock <= 0.0;
-                    if slow && (self.tick + z.roll.to_bits() as u64) % 2 != 0 {
-                        continue;
-                    }
-                    let speed = if slow { speed * 2.0 } else { speed };
                     let ordered = self.horde.as_ref().and_then(|h| h.rallies.get((z.rally as usize).wrapping_sub(1))?.as_ref());
                     self.lurch(z, z.roll.to_bits() as u64, ordered.map_or(&self.prey, |r| &r.field), speed);
                 }
@@ -510,8 +505,10 @@ impl Game {
     /// The standing wall or gate that is a zombie's next step from `c` towards the closest person,
     /// if no open way is as short. `field` was flooded through the walls over cells that `pass`.
     pub(super) fn in_the_way(&self, c: usize, field: &[u32], pass: impl Fn(usize) -> bool) -> Option<usize> {
-        let here = field[c];
-        if here == UNREACHED {
+        let (here, w, hp) = (field[c], self.gw, &self.wall_hp);
+        // Nearly every zombie has no wall beside it: that is quicker to see than the field.
+        let open = |r: usize| hp.get(r.wrapping_sub(1)..r + 2).is_some_and(|row| row.iter().all(|&h| h <= 0.0));
+        if here == UNREACHED || open(c.wrapping_sub(w)) && open(c) && open(c + w) {
             return None;
         }
         let (mut open, mut blocked) = (false, None);

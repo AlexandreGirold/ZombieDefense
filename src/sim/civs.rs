@@ -4,7 +4,7 @@ use super::*;
 
 const CALM_STRIDE: u64 = 4;
 /// And for those with no zombie anywhere near.
-const FAR_STRIDE: u64 = 8;
+const FAR_STRIDE: u64 = 16;
 /// Side of a square of `Near`, metres. A zombie this close or closer is never missed.
 const NEAR: f32 = 90.0;
 
@@ -54,8 +54,13 @@ impl Game {
     pub(super) fn near_zombies(&self) -> Near {
         let (wide, high) = ((self.map.w / NEAR) as usize + 1, (self.map.h / NEAR) as usize + 1);
         let mut squares = vec![false; wide * high];
+        // The list is kept in place order, so most share their square with the one before.
+        let mut last = None;
         for z in &self.zombies {
             let (x, y) = (((z.pos.x / NEAR) as usize).min(wide - 1), ((z.pos.y / NEAR) as usize).min(high - 1));
+            if last.replace((x, y)) == Some((x, y)) {
+                continue;
+            }
             for row in y.saturating_sub(1)..(y + 2).min(high) {
                 squares[row * wide + x.saturating_sub(1)..row * wide + (x + 2).min(wide)].fill(true);
             }

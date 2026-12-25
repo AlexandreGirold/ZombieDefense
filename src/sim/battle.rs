@@ -103,6 +103,12 @@ impl Game {
             }
         }
         self.clear_outbreaks();
+        // A city's people in place order: neighbours in the list then share memory, as the zombies do.
+        if self.civs.len() > 10_000 {
+            let mut civs = std::mem::take(&mut self.civs);
+            civs.sort_by_cached_key(|c| self.bucket(c.pos));
+            self.civs = civs;
+        }
         let each = self.tune.outbreak_size + tuning::HORDE_PER_STAGE * (self.stage as u32 - 1);
         let size = (each as f32 * self.rules.horde()).round() as u32;
         // Against a player a handful is shot before it can be steered: a small stage's one horde is bigger.
@@ -305,8 +311,14 @@ impl Game {
         let bucket = |q: P| ((q.y / BUCKET) as usize).min(bh - 1) * bw + ((q.x / BUCKET) as usize).min(bw - 1);
         self.bucket_start.clear();
         self.bucket_start.resize(bw * bh + 1, 0);
-        for z in &self.zombies {
-            self.bucket_start[bucket(z.pos)] += 1;
+        for i in 0..self.zombies.len() {
+            let q = self.zombies[i].pos;
+            self.bucket_start[bucket(q)] += 1;
+            let c = self.cell(q);
+            if self.zombies_at[c] == 0 {
+                self.zombie_cells.push(c);
+            }
+            self.zombies_at[c] = self.zombies_at[c].saturating_add(1);
         }
         let mut sum = 0;
         for s in &mut self.bucket_start {
@@ -318,13 +330,6 @@ impl Game {
             let b = bucket(z.pos);
             self.bucket_start[b] -= 1;
             self.bucket_items[self.bucket_start[b] as usize] = i as u32;
-        }
-        for i in 0..self.zombies.len() {
-            let c = self.cell(self.zombies[i].pos);
-            if self.zombies_at[c] == 0 {
-                self.zombie_cells.push(c);
-            }
-            self.zombies_at[c] = self.zombies_at[c].saturating_add(1);
         }
     }
 
