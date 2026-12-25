@@ -15,6 +15,7 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
     g.randomize_outbreaks(seed);
     let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     g.tune.turn_delay = env("DELAY", g.tune.turn_delay);
+    g.tune.bite_wall_dps = env("BITE", g.tune.bite_wall_dps);
     g.tune.outbreak_size = env("SIZE", g.tune.outbreak_size as f32) as u32;
     g.tune.card_waits = env("WAITS", 1.0);
     let cash0 = g.cash;

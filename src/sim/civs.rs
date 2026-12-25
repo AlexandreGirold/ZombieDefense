@@ -155,7 +155,7 @@ impl Game {
         } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
             target = self.downhill(c, &self.to_gate, false, step);
             speed = 23.4;
-        } else if !sheltered && self.to_gate[c] != UNREACHED && panicked {
+        } else if !sheltered && panicked && self.to_gate[c] <= self.gate_reach(civ.goal) {
             let next = self.downhill(c, &self.to_gate, false, step);
             // Do not run towards the zombies to reach a gate.
             let threat = if next.is_some() && civ.goal != TO_GATE { self.scare(civ.pos) } else { None };
@@ -214,6 +214,16 @@ impl Game {
             t.x += civ.off.x;
             t.y += civ.off.y;
             civ.pos = self.advance(civ.pos, t, speed * DT, step);
+        }
+    }
+
+    /// How far a panicked person runs for a gate (SPEC part 7): 150 m, 500 m once a wall has stopped
+    /// them. People out of a broken zone go on to the next however far it is.
+    fn gate_reach(&self, goal: u16) -> u32 {
+        match goal {
+            EVACUATING => UNREACHED - 1,
+            TO_GATE => steps(500.0),
+            _ => steps(150.0),
         }
     }
 

@@ -123,3 +123,21 @@ fn the_die_out_counts_down() {
     run(&mut g, 30.0);
     assert!(matches!(g.dying_in(), Some(19..=21)), "{:?}", g.dying_in());
 }
+
+#[test]
+fn a_panicked_person_runs_for_a_gate_only_from_close_by() {
+    // A gate at x = 420; the zombie is beside the way, so running for the gate is not running at it.
+    for (from, makes_for_it) in [(340.0, true), (120.0, false)] {
+        let mut g = quiet();
+        g.add_wall(vec![p(420.0, 270.0), p(480.0, 270.0), p(480.0, 330.0), p(420.0, 330.0)], true).unwrap();
+        g.add_gate(p(420.0, 300.0)).unwrap();
+        g.civs = vec![civ(from, 300.0)];
+        g.start();
+        g.spawn_zombie(p(from, 330.0));
+        g.zombies[0].stun = 1e9;
+        run(&mut g, 2.0);
+        let q = g.civs[0].pos;
+        // Fleeing the zombie goes north; running for the gate goes east.
+        assert_eq!(q.x - from > (300.0 - q.y).abs(), makes_for_it, "from {from}: {} {}", q.x, q.y);
+    }
+}
