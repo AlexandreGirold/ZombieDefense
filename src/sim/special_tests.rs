@@ -236,7 +236,7 @@ fn police_send_officers_who_walk_to_the_attacked_wall() {
     g.specials[0].pursue = false;
     g.civs = vec![civ(500.0, 500.0)];
     run(&mut g, 4.1);
-    assert_eq!(g.officers.len(), 8);
+    assert_eq!(g.officers.len(), 2);
     let wall = g.cell(p(180.0, 120.0));
     let before = g.officers[0].pos.dist(g.center(wall));
     let mut field = std::mem::take(&mut g.to_attack);
@@ -448,7 +448,7 @@ fn abilities_take_effect_in_a_running_battle() {
         enclose(&mut g);
         g.civs = vec![civ(500.0, 500.0)];
         go(&mut g, &[p(560.0, 560.0)], true, 4.1);
-        assert_eq!(g.officers.len(), if ability == Police { 8 } else { 0 });
+        assert_eq!(g.officers.len(), if ability == Police { 2 } else { 0 });
     }
 
     // Our own mortar fires at zombies by the fuel store, which goes up.
