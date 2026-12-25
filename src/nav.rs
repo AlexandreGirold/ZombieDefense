@@ -11,7 +11,7 @@ use crate::map::{p, CELL, P};
 /// Field sweeps are spread over several steps so no single frame pays for one.
 const SWEEP_CELLS: usize = 40_000;
 /// And the most: on the whole of Paris a field may be some seconds old, rather than the game slow.
-const SWEEP_MOST: usize = 60_000;
+const SWEEP_MOST: usize = 40_000;
 /// Dearer than any real way: no flood steps there.
 const SHUT: u32 = UNREACHED / 2;
 /// Cells along the side of a bucket.

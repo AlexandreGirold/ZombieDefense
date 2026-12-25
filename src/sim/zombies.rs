@@ -16,6 +16,8 @@ impl Game {
         let mut biters = std::collections::BTreeMap::<usize, u8>::new();
         // In a huge horde those with nobody in sight walk less often, that much further at a time.
         let halve = zombies.len() > HALVE_FROM;
+        // Past twice that, everyone walks half as often again, so a step's cost stops growing so fast.
+        let slow = if zombies.len() > 2 * HALVE_FROM { 2 } else { 1 };
         // Speed for those free to walk this step, NaN for the rest.
         let mut walk = vec![f32::NAN; zombies.len()];
         for (z, walk) in zombies.iter_mut().zip(&mut walk) {
@@ -50,7 +52,7 @@ impl Game {
                     continue;
                 }
             }
-            let every = if !halve || z.lock > 0.0 { 1 } else if field[c] > steps(FAR_ZOMBIE) { 3 } else { 2 };
+            let every = if !halve || z.lock > 0.0 { slow.min(2) } else if field[c] > steps(FAR_ZOMBIE) { 3 * slow } else { 2 * slow };
             if (self.tick + seed) % every != 0 {
                 continue;
             }
