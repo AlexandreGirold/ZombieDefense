@@ -493,6 +493,16 @@ impl Game {
                 let z = self.zombies[i];
                 self.zombies[i].damage += self.vs_shield(&z, damage);
                 if self.zombies[i].damage >= self.max_hp(&z) {
+                    // Only the shot that drops it counts, not the others this step.
+                    if z.damage < self.max_hp(&z) {
+                        let slot = match o.station {
+                            0 => 1,
+                            loadout::MILITIA => 2,
+                            loadout::SEEK => 4,
+                            _ => 0,
+                        };
+                        self.tally[slot] += 1;
+                    }
                     self.fx.push(Fx::Shot(o.pos, self.zombies[i].pos));
                 }
             }
@@ -539,10 +549,13 @@ impl Game {
             // A blast over the middle of a mosh pit breaks it up.
             self.pits.retain(|pit| pit.pos.dist(b.at) > b.radius);
             for z in hit {
+                let alive = self.zombies[z].damage < self.max_hp(&self.zombies[z]);
                 self.zombies[z].damage += b.damage;
                 if self.zombies[z].damage >= self.max_hp(&self.zombies[z]) {
                     if let Some(u) = b.unit {
                         self.units[u].kills += 1;
+                    } else if b.from.is_some() && alive {
+                        self.tally[3] += 1;
                     }
                 }
             }

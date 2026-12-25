@@ -208,6 +208,8 @@ pub struct Civ {
     pub panic: f32,
 }
 
+pub const TALLY: [&str; 5] = ["Police", "Paratroopers", "Militia", "Vehicles", "Garrison"];
+
 #[derive(Clone)]
 pub struct Officer {
     pub pos: P,
@@ -388,6 +390,8 @@ pub struct Game {
     pub initial_civs: usize,
     pub walkable_land: f32,
     pub kills: u32,
+    /// Kills not credited to a unit, in `TALLY` order.
+    pub tally: [u32; 5],
     /// Set whenever walls or terrain change, so the renderer can refresh.
     pub dirty: bool,
     pub rng: Rng,

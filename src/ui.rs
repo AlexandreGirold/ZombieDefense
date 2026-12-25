@@ -1,7 +1,7 @@
 //! HUD, clickable buttons, cursor ghost and tooltips. Small dark panels in the built-in monospace font.
 
 use crate::map::{p, point_in, Ability, P};
-use crate::sim::{badge_steps, hit_damage, BADGES, PARA_ARRIVAL, Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST};
+use crate::sim::{badge_steps, hit_damage, BADGES, PARA_ARRIVAL, Deploy, Item, HULL, ROWS, stage_badge, magazine, Card, CALL_RADIUS, CLUSTER_RADIUS, Game, Kind, Order, Phase, Unit, GATE_COST, TALLY};
 use crate::keys::{Act, TABLE};
 use crate::tuning::Tuning;
 use crate::view::{self, BOTTOM, TOP};
@@ -359,13 +359,21 @@ fn top_units(g: &Game) -> Vec<usize> {
     list
 }
 
-/// One (name, placed, kills, spent) row per kind of gun or trap, most kills first.
+/// One (name, placed, kills, spent) row per kind of gun or trap, plus one per other source that
+/// has killed (nothing placed or spent), most kills first.
 fn kind_totals(g: &Game) -> Vec<(&'static str, usize, u32, i32)> {
     let mut rows: Vec<(&str, usize, u32, i32)> = Vec::new();
     for u in &g.units {
         match rows.iter_mut().find(|row| row.0 == u.kind.name()) {
             Some(row) => (row.1, row.2, row.3) = (row.1 + 1, row.2 + u.kills, row.3 + u.paid),
             None => rows.push((u.kind.name(), 1, u.kills, u.paid)),
+        }
+    }
+    for (name, &kills) in TALLY.iter().zip(&g.tally).filter(|(_, &k)| k > 0) {
+        // Seek & Destroy crews count with their garrisons.
+        match rows.iter_mut().find(|row| row.0 == *name) {
+            Some(row) => row.2 += kills,
+            None => rows.push((name, 0, kills, 0)),
         }
     }
     rows.sort_by_key(|row| std::cmp::Reverse(row.2));
@@ -384,7 +392,7 @@ fn gate_rect(app: &App) -> Rect {
 }
 
 fn list_shown(app: &App) -> bool {
-    app.game.phase == Phase::Battle && app.selected.is_none() && !top_units(&app.game).is_empty()
+    app.game.phase == Phase::Battle && app.selected.is_none() && (!top_units(&app.game).is_empty() || app.game.tally.iter().any(|&k| k > 0))
 }
 
 fn selection(app: &App) {
@@ -577,7 +585,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, if g.rules.mode.wipes() { "Restart" } else { "Retry" }), "", Action::Retry, false));
         }
         Phase::Won | Phase::Lost => {
-            let y = end_rect().y + 440.0;
+            let y = end_rect(g).y + 440.0 + end_extra(g);
             if g.rules.mode.wipes() {
                 out.push(button(w * 0.5 - 210.0, y, 420.0, 40.0, k(Act::Retry, "Restart run at stage 1"), "", Action::Retry, true));
             } else {
@@ -658,13 +666,25 @@ fn ticks(app: &App) {
     }
 }
 
-fn end_rect() -> Rect {
-    Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - 290.0).max(0.0), 520.0, 580.0)
+/// Room for the table rows beyond the first eight.
+fn end_extra(g: &Game) -> f32 {
+    kind_totals(g).len().min(END_ROWS).saturating_sub(8) as f32 * 20.0
+}
+
+fn end_rect(g: &Game) -> Rect {
+    let h = 580.0 + end_extra(g);
+    Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - h * 0.5).max(0.0), 520.0, h)
+}
+
+const END_ROWS: usize = 12;
+
+fn placed(n: usize) -> String {
+    if n == 0 { "-".into() } else { n.to_string() }
 }
 
 /// The badge reached, the next step, and what each kind of gun did for its price.
 fn end_screen(g: &Game, news: &[&str]) {
-    let r = end_rect();
+    let r = end_rect(g);
     let x = r.x + r.w * 0.5;
     panel(r);
     let (title, col) = if g.phase == Phase::Won { ("CITY SAVED", GREEN) } else { ("CITY LOST", RED) };
@@ -693,15 +713,15 @@ fn end_screen(g: &Game, news: &[&str]) {
     for (cx, head) in columns.into_iter().zip(["Unit", "Placed", "Kills", "Spent"]) {
         text(head, cx, r.y + 214.0, 17.0, DIM);
     }
-    // shortcut: eight kinds fit; more than that are left out of the table.
-    for (i, (name, n, kills, paid)) in rows.iter().take(8).enumerate() {
+    // shortcut: twelve rows fit a 720 px window; more than that are left out of the table.
+    for (i, (name, n, kills, paid)) in rows.iter().take(END_ROWS).enumerate() {
         let y = r.y + 236.0 + i as f32 * 20.0;
-        for (cx, s) in columns.into_iter().zip([name.to_string(), n.to_string(), kills.to_string(), format!("${paid}")]) {
+        for (cx, s) in columns.into_iter().zip([name.to_string(), placed(*n), kills.to_string(), if *n == 0 { "-".into() } else { format!("${paid}") }]) {
             text(&s, cx, y, 18.0, INK);
         }
     }
-    let y = r.y + 236.0 + rows.len().min(8) as f32 * 20.0 + 6.0;
-    text("Cards, vehicles, officers, die-off", columns[0], y, 17.0, DIM);
+    let y = r.y + 236.0 + rows.len().min(END_ROWS) as f32 * 20.0 + 6.0;
+    text("Cards, die-off, other", columns[0], y, 17.0, DIM);
     text(&other.to_string(), columns[2], y, 17.0, DIM);
     // Under the panel, three names a line.
     if !news.is_empty() {
@@ -1146,7 +1166,8 @@ pub fn draw(app: &App) {
         for (i, (name, n, kills, _)) in kind_totals(g).iter().filter(|row| row.2 > 0).enumerate() {
             let y = r.y + 36.0 + i as f32 * 19.0;
             let kills = kills.to_string();
-            text(&format!("{name} x{n}"), r.x + 8.0, y, 17.0, INK);
+            let name = if *n == 0 { name.to_string() } else { format!("{name} x{n}") };
+            text(&name, r.x + 8.0, y, 17.0, INK);
             text(&kills, w - 10.0 - width(&kills, 17.0), y, 17.0, INK);
         }
     }

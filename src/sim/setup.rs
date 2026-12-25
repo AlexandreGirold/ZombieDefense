@@ -310,6 +310,7 @@ impl Game {
             initial_civs: civs,
             walkable_land,
             kills: 0,
+            tally: [0; 5],
             dirty: true,
             rng: Rng::new(seed),
             specials: Vec::new(),

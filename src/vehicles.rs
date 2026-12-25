@@ -536,6 +536,8 @@ impl Game {
             // Helicopter guns go through shields.
             let damage = if k == VKind::Helicopter { s.damage } else { self.vs_shield(&z, s.damage) };
             self.zombies[t].damage += damage;
+            let hp = self.max_hp(&z);
+            self.tally[3] += (z.damage < hp && z.damage + damage >= hp) as u32;
             self.fx.push(Fx::Shot(v.pos, z.pos));
             if k == VKind::Helicopter && self.ultra() {
                 self.kill_friends(z.pos, 3.0);
@@ -550,6 +552,7 @@ impl Game {
             true
         });
         for i in under {
+            self.tally[3] += (self.zombies[i].damage < self.max_hp(&self.zombies[i])) as u32;
             self.zombies[i].damage = f32::MAX;
         }
     }
@@ -763,6 +766,7 @@ mod tests {
             g.use_card(Card::Vehicle(k), p(60.0, 450.0), p(60.0, 450.0)).unwrap();
             run(&mut g, 20.0);
             assert!(g.kills >= 10, "{}: {} kills", k.name(), g.kills);
+            assert_eq!(g.tally, [0, 0, 0, g.kills, 0], "{}", k.name());
         }
     }
 
@@ -837,6 +841,7 @@ mod tests {
             assert!(spots(&g) == before && g.zombies.iter().all(|z| z.damage == 0.0));
             run(&mut g, 6.0);
             assert!(spots(&g) != before);
+            assert!(g.kills > 0 && g.tally == [0, g.kills, 0, 0, 0]);
         }
     }
 
