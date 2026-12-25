@@ -30,9 +30,10 @@ impl Game {
             quiet.sort_by_key(|s| s.0);
             spots = quiet.into_iter().take(40).map(|s| s.1).collect();
         }
-        // More ground, more hordes, spread over it.
+        // More ground, more hordes, spread over it (all of Paris would take over 300).
+        const MOST_HORDES: usize = 150;
         let km2 = area(&outline) / 1e6;
-        let count = ((km2 * self.tune.outbreaks_per_km2).round() as usize).clamp((self.tune.outbreaks_min as usize).max(1), 40);
+        let count = ((km2 * self.tune.outbreaks_per_km2).round() as usize).clamp((self.tune.outbreaks_min as usize).max(1), MOST_HORDES);
         let count = if small { 1 } else { count };
         let spacing = (area(&outline) / count as f32).sqrt();
         let mut picks: Vec<P> = Vec::new();
@@ -102,8 +103,8 @@ impl Game {
             }
         }
         self.clear_outbreaks();
-        let full = (self.tune.outbreak_size as f32 * self.rules.horde()).round();
-        let size = if self.stage == 1 { (full * FIRST_STAGE_HORDE).ceil() as u32 } else { full as u32 };
+        let each = self.tune.outbreak_size + tuning::HORDE_PER_STAGE * (self.stage as u32 - 1);
+        let size = (each as f32 * self.rules.horde()).round() as u32;
         // Against a player a handful is shot before it can be steered: a small stage's one horde is bigger.
         let floor = if self.horde.is_some() { horde::FEWEST_STARTING / self.outbreaks.len().max(1) as u32 } else { 0 };
         let size = size.max(floor);

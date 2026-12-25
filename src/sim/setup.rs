@@ -38,7 +38,7 @@ pub(super) fn fill_yards(terrain: &mut [Terrain], w: usize) {
 /// People on stage 1, by its area: a tiny map would be lost at once under a big crowd.
 pub fn civ_base(map: &Map) -> usize {
     let km2 = map.stages.first().map_or(map.w * map.h, |s| area(s)) / 1e6;
-    ((60_000.0 * km2) as usize).clamp(10_000, tuning::STAGE_ONE_PEOPLE_MAX)
+    ((90_000.0 * km2) as usize).clamp(15_000, tuning::STAGE_ONE_PEOPLE_MAX)
 }
 
 pub fn starting_cash(civs: usize, tune: &Tuning) -> i32 {
@@ -267,7 +267,7 @@ impl Game {
         let first = land(&mask(1)).max(1) as f64;
         let people = |land: usize| {
             let r = land as f64 / first;
-            (civ_base as f64 * r / (1.0 + (r - 1.0) * (civ_base as f64 / tuning::LATER_PEOPLE_LEVEL).min(1.0))).round() as usize
+            (civ_base as f64 * r / (1.0 + (r - 1.0) * (civ_base as f64 / tuning::LATER_PEOPLE_LEVEL).min(1.0))).round().min(tuning::MOST_PEOPLE as f64) as usize
         };
         let civs = people(land(&play));
         let crowded = |civs: usize| (civs as f32 * rules.crowd()).round() as usize;
@@ -376,8 +376,7 @@ impl Game {
             g.add_landmarks();
         }
         let extra = if rules.has(Mutator::NoZones) { 1.25 } else { 1.0 };
-        let counted = (g.initial_civs as f32 * tuning::SP_PEOPLE_SCALE).round() as usize;
-        g.sp_base = (starting_sp(counted) as f32 * extra).round() as u32 + (rules.veteran >= 1) as u32;
+        g.sp_base = (starting_sp(g.initial_civs) as f32 * extra).round() as u32 + (rules.veteran >= 1) as u32;
         g.sp = g.sp_base + g.tune.skill_points;
         g
     }

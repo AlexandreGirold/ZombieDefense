@@ -22,10 +22,10 @@ fn tuning_applies() {
     assert_eq!((g.cash, g.sp), (cash * 2, 9));
     g.refund_all();
     assert_eq!(g.cash, cash * 2);
-    // Stage 1 opens smaller, so the full size is checked on a later one.
+    // Later stages add to each horde.
     g.stage = 2;
     g.start();
-    assert_eq!(g.zombies.len(), 4 * g.outbreaks.len());
+    assert_eq!(g.zombies.len(), (4 + tuning::HORDE_PER_STAGE as usize) * g.outbreaks.len());
     (g.tune.zombie_speed_min, g.tune.zombie_speed_max) = (5.0, 5.0);
     (g.tune.zombie_hp_delay, g.tune.zombie_hp_per_minute) = (0.0, 6000.0);
     g.step();

@@ -16,7 +16,7 @@ const SWEEP_MOST: usize = 200_000;
 const CROWD: u8 = 4;
 /// How many cells to each side a zombie looks when choosing where to walk in the street.
 const LANE_PROBE: u32 = 6;
-/// Hordes smaller than this are not worth starting threads for.
+/// Crowds smaller than this are not worth starting threads for.
 const THREADS_FROM: usize = 4000;
 /// The share of zombies that roam, and how far (metres) the nearest person must be for them to.
 const ROAMERS: f32 = 0.5;
@@ -190,6 +190,11 @@ impl Game {
         }
     }
 
+    /// How many threads are worth it for a crowd of `n`.
+    pub(super) fn cores(&self, n: usize) -> usize {
+        if cfg!(target_arch = "wasm32") || n < THREADS_FROM { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) }
+    }
+
     /// Every walking zombie takes its step. Each one only reads the world and writes itself, so a big
     /// horde is shared between the processor's cores (a browser has just the one).
     pub(super) fn walk_all(&self, zombies: &mut [Zombie], speeds: &[f32]) {
@@ -201,7 +206,7 @@ impl Game {
                 }
             }
         };
-        let cores = if cfg!(target_arch = "wasm32") || zombies.len() < THREADS_FROM { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) };
+        let cores = self.cores(zombies.len());
         if cores == 1 {
             return walk(0, zombies);
         }

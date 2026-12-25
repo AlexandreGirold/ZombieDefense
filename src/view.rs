@@ -1724,10 +1724,20 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     }
 
     let mut dots = Batch::new(Some(dot_tex));
+    // Far out, tens of thousands of dots land on top of each other: one of a colour per spot is enough.
+    let step = (1.3 * cam.zoom).max(3.0) * 0.4;
+    let wide = (cam.screen.0 / step) as usize + 1;
+    let mut taken = vec![0u32; wide * ((cam.screen.1 / step) as usize + 1)];
     let mut put = |q: P, metres: f32, min_px: f32, color: Color| {
         let s = cam.to_screen(q);
         let d = (metres * cam.zoom).max(min_px);
         if cam.sees(s, d) {
+            let key = u32::from_le_bytes(color.into());
+            if let Some(spot) = taken.get_mut((s.y.max(0.0) / step) as usize * wide + ((s.x.max(0.0) / step) as usize).min(wide - 1)) {
+                if std::mem::replace(spot, key) == key {
+                    return;
+                }
+            }
             dots.dot(s, d, color);
         }
     };
