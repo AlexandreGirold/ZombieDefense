@@ -41,7 +41,7 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
             // A compact zone only needs comfortably more than the 4% that wins.
             let n = if style == 1 || style == 5 { n.min(g.initial_civs / 9) } else { n };
             // The reviewer's zone holds the police station: its officers cost nothing.
-            let police = style == 5 && g.specials.iter().any(|s| s.ability == crate::map::Ability::Police && crate::map::point_in(&sq, s.pos));
+            let police = style == 5 && g.specials.iter().any(|s| s.ability == crate::map::Ability::Police && g.map.buildings[s.building].poly.iter().all(|&v| crate::map::point_in(&sq, v)));
             let n = n + if police { 1_000_000 } else { 0 };
             if best.as_ref().is_none_or(|b| n > b.0) {
                 best = Some((n, sq));
@@ -131,7 +131,7 @@ fn play(map: &str, seed: u64, style: u32, verbose: bool) -> (bool, f32, f32) {
     }
     g.start();
     if verbose {
-        println!("  people {} cash {cash0} left {} sp {sp} zone half {half} inside {inside} units {} hordes {} zombies {} land {:.0} specials {:?}", g.initial_civs, g.cash, g.units.len(), g.outbreaks.len(), g.zombies.len(), g.walkable_land, g.specials.iter().map(|s| s.ability).collect::<Vec<_>>());
+        println!("  people {} cash {cash0} left {} sp {sp} zone half {half} inside {inside} units {} mortars {} police {} hordes {} zombies {} land {:.0} specials {:?}", g.initial_civs, g.cash, g.units.len(), g.units.iter().filter(|u| u.kind == Kind::Mortar).count(), g.specials.iter().filter(|s| s.active && s.ability == crate::map::Ability::Police).count(), g.outbreaks.len(), g.zombies.len(), g.walkable_land, g.specials.iter().map(|s| s.ability).collect::<Vec<_>>());
     }
     let mut breach = 0.0;
     while g.phase == Phase::Battle && g.time < 600.0 {
@@ -167,7 +167,7 @@ fn stage1() {
             let mut wins = 0;
             let mut row = String::new();
             for seed in 1..=n {
-                let (won, saved, breach) = play(map, seed, style, seed == 1 && style == 0);
+                let (won, saved, breach) = play(map, seed, style, seed == 1 && (style == 0 || style == 5));
                 wins += won as u32;
                 row += &format!(" {saved:.0}/{breach:.0}");
                 eprintln!("{map} st{style} seed{seed} won={won} saved={saved:.1} breach={breach:.0}");
