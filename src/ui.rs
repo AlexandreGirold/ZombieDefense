@@ -282,7 +282,7 @@ fn effect(a: Ability) -> [&'static str; 2] {
     match a {
         Ability::Broadcast => ["Calls outside civilians calmly to your", "gates, overriding panic."],
         Ability::RadioTower => ["Units in radius get +50% firing range", "(+25% per extra tower)."],
-        Ability::Police => ["Sends out an officer every 2 s (max 100)", "to guard walls or pursue."],
+        Ability::Police => ["Sends out an officer every 0.5 s (max 200)", "to guard walls or pursue."],
         Ability::Militia => ["When its zone is breached, arms 35% of", "nearby civilians (no longer saved)."],
         Ability::Speed => ["The gun on this roof fires 60% faster.", "Needs no safe zone."],
         Ability::Range => ["The gun on this roof reaches 40% further.", "Needs no safe zone."],

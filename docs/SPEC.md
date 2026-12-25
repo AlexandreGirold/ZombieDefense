@@ -1,5 +1,7 @@
 # Zombie Defense: full brief
 
+> **Balance (2026-12-24):** hunting police left the walls and Paris stage 1 got much harder for the test bot (about 17% saved against 37% guarding). So foot units now fire every 0.25 s, and a police station sends an officer every 0.5 s (was 2 s) up to 200 (was 100). Bot after: about 33% saved.
+
 > **Owner request (2026-12-24):** foot soldiers hunt zombies however far away. Police and paratroopers now start on Pursue (Guard is the choice), militia always hunt, and every foot unit fires every 0.35 s instead of 0.5 s (our number; I found none published for the reference game). Hunters now go for the nearest zombie first and stop about 40 m short, because going past the besiegers made Paris much harder for the test bot.
 
 > **Owner request (2026-12-24):** police on Pursue leave the safe zone and hunt. Officers, paratroopers and Seek & Destroy use gates both ways (zombies still have to break them), close to about 40 m. Police told to Guard again walk back inside.
@@ -204,7 +206,7 @@ Press `C` during planning to open **Classes View**, which color-codes real-world
 | :--- | :--- | :--- | :--- |
 | **Civic** (Blue)<br>*11 types: govt offices, town halls, police stations, schools* | **Broadcast** | Calls calm outside civilians within **600–1,500 m** toward accessible gates at **23.4 m/s** (free once enclosed). | Overrides panic! Requires an open gate in reach or crowds stall outside walls. |
 | **Civic** (Blue) | **Radio Tower** | Increases firing range of planning units in **650–1,625 m** (Battleships included) by **+50%** (**+25%** per extra tower). | Pair with Snipers, Mortars, Howitzers, or Battleships to cover multiple bridges. |
-| **Civic** (Blue) | **Police** | Spawns **1 officer every 2 s** (cap **100**, 85% accuracy) to guard attacked walls, or toggle **Pursue** to hunt map-wide. | Overrun stations stop spawning officers. |
+| **Civic** (Blue) | **Police** | Spawns **1 officer every 0.5 s** (cap **200**, 85% accuracy) to guard attacked walls, or toggle **Pursue** to hunt map-wide. | Overrun stations stop spawning officers. |
 | **Civic** (Blue) | **Militia** | When the zone breaches, arms **35%** of civilians within **250–625 m** as fighters (4 dmg, 70% accuracy). | **Warning:** Armed civilians leave your saved count—avoid on Diamond/Ruby runs! |
 | **Armory** (Pink)<br>*9 types: armories, gun shops, sporting goods* | **Supply** | Boosts reload speed by **+30%** (**+15%** per extra Supply) within **600–1,500 m**. | Planning-phase units only; Turrets never reload. |
 | **Armory** (Pink) | **Command Post** | Boosts fire rate by **+25%** (**+12.5%** per extra Command Post) within **650–1,625 m**. | Planning-phase guns only; battle cards need **Rally**. |

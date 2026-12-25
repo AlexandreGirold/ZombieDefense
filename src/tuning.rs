@@ -108,6 +108,11 @@ pub struct Tuning {
     pub medivac_pickup: f32,
     /// Extra cash for each further battleship.
     pub battleship_step: f32,
+    /// Seconds between a foot soldier's shots: police, militia, paratroopers, Seek & Destroy.
+    pub officer_reload: f32,
+    /// Seconds between officers leaving a police station, and the most it has out.
+    pub police_period: f32,
+    pub police_cap: usize,
     /// Officers per paratrooper level.
     pub para_officers: u32,
     pub para_range: f32,
@@ -186,6 +191,9 @@ impl Default for Tuning {
             transport_arrival: 5.0,
             medivac_pickup: 60.0,
             battleship_step: 550.0,
+            officer_reload: 0.25,
+            police_period: 0.5,
+            police_cap: 200,
             para_officers: 20,
             para_range: 120.0,
             para_damage: 5.0,

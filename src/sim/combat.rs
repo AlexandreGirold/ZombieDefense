@@ -437,8 +437,6 @@ impl Game {
     }
 
     pub(super) fn fire_officers(&mut self) {
-        // Seconds between a foot soldier's shots (0.5 until the owner asked for more).
-        const OFFICER_RELOAD: f32 = 0.35;
         let mut officers = std::mem::take(&mut self.officers);
         // One officer to a cell: the others fan out instead of piling up.
         let mut taken: std::collections::HashSet<usize> = officers.iter().map(|o| self.cell(o.pos)).collect();
@@ -489,7 +487,7 @@ impl Game {
                 }
                 true
             });
-            o.cooldown = OFFICER_RELOAD / self.rallied(o.pos);
+            o.cooldown = self.tune.officer_reload / self.rallied(o.pos);
             // Police hit 85% of the time, militia 70%, paratroopers always.
             if let Some(i) = best.filter(|_| hit >= 1.0 || self.rng.f() < hit) {
                 let z = self.zombies[i];

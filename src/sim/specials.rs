@@ -179,7 +179,7 @@ impl Game {
         for i in 0..self.specials.len() {
             let s = &mut self.specials[i];
             let period = match s.ability {
-                Ability::Police => 2.0,
+                Ability::Police => self.tune.police_period,
                 Ability::Airlift | Ability::Evacuate => 1.0,
                 _ => continue,
             };
@@ -194,7 +194,7 @@ impl Game {
             let (pos, radius, building) = (s.pos, s.radius, s.building);
             if s.ability == Ability::Police {
                 let station = i as u16 + 1;
-                if self.officers.iter().filter(|o| o.station == station).count() < 100 {
+                if self.officers.iter().filter(|o| o.station == station).count() < self.tune.police_cap {
                     if let Some(q) = self.doorstep(building) {
                         self.officers.push(Officer { pos: q, cooldown: 0.5, dead: false, station, medic_used: false });
                     }
