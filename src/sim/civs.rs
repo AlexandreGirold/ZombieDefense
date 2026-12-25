@@ -2,6 +2,8 @@
 
 use super::*;
 
+const CALM_STRIDE: u64 = 4;
+
 impl Game {
     /// Step from `pos` towards `target` (at most `dist` metres), staying on cells allowed by `pass`.
     pub(super) fn advance(&self, pos: P, target: P, dist: f32, pass: impl Fn(usize, usize) -> bool) -> P {
@@ -35,123 +37,151 @@ impl Game {
 
     pub(super) fn move_civs(&mut self) {
         let mut civs = std::mem::take(&mut self.civs);
-        for (i, civ) in civs.iter_mut().enumerate() {
-            let i = i as u64;
-            let c = self.cell(civ.pos);
-            if self.gassed(civ.pos) {
-                continue;
+        let broadcast = self.specials.iter().any(|s| s.active && s.ability == Ability::Broadcast);
+        // Like the zombies, each one only reads the world and writes itself, so a big crowd is shared
+        // between the processor's cores (a browser has just the one).
+        let walk = |first: usize, part: &mut [Civ]| {
+            for (i, civ) in part.iter_mut().enumerate() {
+                self.move_civ(civ, first + i, broadcast);
             }
-            if let Some(q) = self.horde.as_ref().and_then(|h| h.pulled(civ.pos, i)) {
-                civ.goal = 0;
-                civ.pos = self.advance(civ.pos, q, self.tune.civ_calm_speed * 2.0 * DT, |a, b| self.civ_step(a, b));
-                continue;
-            }
-            let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
-            // Looking around is staggered: each one checks every eighth step (0.4 s).
-            if (self.tick + i) % 8 == 0 {
-                if self.scare(civ.pos).is_some() {
-                    // A moment of shock the first time (panic above 4 means not moving yet).
-                    let shock = if civ.panic == 0.0 { civ.off.x.abs() * self.tune.civ_reaction } else { 0.0 };
-                    civ.panic = civ.panic.max(4.0 + shock);
-                } else if civ.panic == 0.0 {
-                    // While calm, `dir` is the way away from danger sensed further off, or nothing.
-                    civ.dir = if sheltered { p(0.0, 0.0) } else { self.wary(civ.pos) };
+        };
+        let cores = self.cores(civs.len());
+        if cores == 1 {
+            walk(0, &mut civs);
+        } else {
+            let share = civs.len().div_ceil(cores);
+            std::thread::scope(|s| {
+                let walk = &walk;
+                for (i, part) in civs.chunks_mut(share).enumerate() {
+                    s.spawn(move || walk(i * share, part));
                 }
-            }
-            civ.panic = (civ.panic - DT).max(0.0);
-            // Their zone is broken into: they make for another, not all at once, and a few the wrong way.
-            let broken = self.inside[c] > 0 && !sheltered && self.to_gate[c] != UNREACHED;
-            if broken && (self.tick + i) % 20 == 0 && nav::noise(i, self.tick / 20) < 0.35 {
-                civ.goal = EVACUATING;
-            }
-            if civ.goal == EVACUATING {
-                if sheltered || self.to_gate[c] == UNREACHED {
-                    civ.goal = 0;
-                } else {
-                    civ.panic = civ.panic.max(4.0);
-                }
-            }
-            let panicked = civ.panic > 0.0;
-            let step = |a: usize, b: usize| self.civ_step(a, b);
-            let mut target = None;
-            // Some are quicker than others: with the default speeds about one in eight can outrun a slow zombie.
-            let mut speed = if panicked { self.tune.civ_panic_speed * (0.85 + 0.26 * civ.off.y.abs()) } else { self.tune.civ_calm_speed };
-            if broken && panicked && nav::noise(i ^ 0x77, self.tick / 60) < 0.08 {
-                self.flee(civ, i, speed);
-                continue;
-            }
-            if self.gate[c] && !self.zones[self.wall_zone[c] as usize].breached {
-                // In the gateway: step through to the nearest ground inside. On a slanted wall the middle
-                // of a gate has no inside neighbour, so people walking cell by cell stuck there.
-                if let Some(q) = self.just_inside(c) {
-                    civ.pos = q;
-                }
-                continue;
-            } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
-                target = self.downhill(c, &self.to_gate, false, step);
-                speed = 23.4;
-            } else if !sheltered && self.to_gate[c] != UNREACHED && panicked {
-                let next = self.downhill(c, &self.to_gate, false, step);
-                // Do not run towards the zombies to reach a gate.
-                let threat = if next.is_some() && civ.goal != TO_GATE { self.scare(civ.pos) } else { None };
-                target = next.filter(|&n| {
-                    threat.map_or(true, |z| {
-                        let q = self.center(n);
-                        (q.x - civ.pos.x) * (z.x - civ.pos.x) + (q.y - civ.pos.y) * (z.y - civ.pos.y) <= 0.0
-                    })
-                });
-            }
-            if target.is_none() && panicked {
-                if civ.panic <= 4.0 && self.flee(civ, i, speed) && !sheltered && self.to_gate[c] != UNREACHED && civ.goal != EVACUATING {
-                    civ.goal = TO_GATE;
-                }
-                continue;
-            }
-            if panicked {
-                // Panic breaks the formation.
-                if civ.goal != EVACUATING && (civ.goal != TO_GATE || sheltered) {
-                    civ.goal = 0;
-                }
-            } else if target.is_none() {
-                if civ.goal == TO_GATE {
-                    civ.goal = 0;
-                }
-                target = self.ordered(civ, c, sheltered);
-                match target {
-                    Some(_) if self.goals.get((civ.goal as usize).wrapping_sub(1)).is_some_and(|g| g.order == Order::Corridor) => speed = self.tune.civ_panic_speed,
-                    Some(_) => {}
-                    None if self.goals.iter().any(|g| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius) => continue,
-                    // A gate close by is worth walking to; everyone else just strolls.
-                    None if !sheltered && self.to_gate[c] <= steps(60.0) => {
-                        // Not if that leads towards the danger.
-                        target = self.downhill(c, &self.to_gate, false, step).filter(|&n| (self.center(n).x - civ.pos.x) * civ.dir.x + (self.center(n).y - civ.pos.y) * civ.dir.y >= 0.0);
-                    }
-                    None => {}
-                }
-                if target.is_none() {
-                    // Newcomers move off into the zone, each to their own depth, so the gate stays free.
-                    if sheltered && self.from_gate[c] < steps(6.0 + 48.0 * civ.off.x.abs()) {
-                        self.settle(civ, i, c, speed);
-                        continue;
-                    }
-                    let next = self.clamp(p(civ.pos.x + civ.dir.x * speed * DT, civ.pos.y + civ.dir.y * speed * DT));
-                    let n = self.cell(next);
-                    if !sheltered && (civ.dir.x != 0.0 || civ.dir.y != 0.0) && (n == c || self.civ_step(c, n)) {
-                        civ.pos = next;
-                    } else {
-                        self.wander(civ, i, speed * 0.7);
-                    }
-                    continue;
-                }
-            }
-            if let Some(n) = target {
-                let mut t = self.center(n);
-                t.x += civ.off.x;
-                t.y += civ.off.y;
-                civ.pos = self.advance(civ.pos, t, speed * DT, step);
-            }
+            });
         }
         self.civs = civs;
+    }
+
+    fn move_civ(&self, civ: &mut Civ, i: usize, broadcast: bool) {
+        let i = i as u64;
+        // The calm with no order only stroll: one step in CALM_STRIDE, that much longer, lets a city's
+        // worth of people cost little. Looking around (every eighth) still falls on their step.
+        let calm = civ.panic == 0.0 && civ.goal == 0 && !(broadcast && self.coverage_by(Ability::Broadcast, civ.pos) > 0);
+        if calm && (self.tick + i) % CALM_STRIDE != 0 {
+            return;
+        }
+        let stride = if calm { CALM_STRIDE as f32 } else { 1.0 };
+        let c = self.cell(civ.pos);
+        if self.gassed(civ.pos) {
+            return;
+        }
+        if let Some(q) = self.horde.as_ref().and_then(|h| h.pulled(civ.pos, i)) {
+            civ.goal = 0;
+            civ.pos = self.advance(civ.pos, q, self.tune.civ_calm_speed * 2.0 * stride * DT, |a, b| self.civ_step(a, b));
+            return;
+        }
+        let sheltered = self.inside[c] > 0 && !self.zones[self.inside[c] as usize - 1].breached;
+        // Looking around is staggered: each one checks every eighth step (0.4 s).
+        if (self.tick + i) % 8 == 0 {
+            if self.scare(civ.pos).is_some() {
+                // A moment of shock the first time (panic above 4 means not moving yet).
+                let shock = if civ.panic == 0.0 { civ.off.x.abs() * self.tune.civ_reaction } else { 0.0 };
+                civ.panic = civ.panic.max(4.0 + shock);
+            } else if civ.panic == 0.0 {
+                // While calm, `dir` is the way away from danger sensed further off, or nothing.
+                civ.dir = if sheltered { p(0.0, 0.0) } else { self.wary(civ.pos) };
+            }
+        }
+        civ.panic = (civ.panic - DT).max(0.0);
+        // Their zone is broken into: they make for another, not all at once, and a few the wrong way.
+        let broken = self.inside[c] > 0 && !sheltered && self.to_gate[c] != UNREACHED;
+        if broken && (self.tick + i) % 20 == 0 && nav::noise(i, self.tick / 20) < 0.35 {
+            civ.goal = EVACUATING;
+        }
+        if civ.goal == EVACUATING {
+            if sheltered || self.to_gate[c] == UNREACHED {
+                civ.goal = 0;
+            } else {
+                civ.panic = civ.panic.max(4.0);
+            }
+        }
+        let panicked = civ.panic > 0.0;
+        let step = |a: usize, b: usize| self.civ_step(a, b);
+        let mut target = None;
+        // Some are quicker than others: with the default speeds about one in eight can outrun a slow zombie.
+        let mut speed = if panicked { self.tune.civ_panic_speed * (0.85 + 0.26 * civ.off.y.abs()) } else { self.tune.civ_calm_speed * stride };
+        if broken && panicked && nav::noise(i ^ 0x77, self.tick / 60) < 0.08 {
+            self.flee(civ, i, speed);
+            return;
+        }
+        if self.gate[c] && !self.zones[self.wall_zone[c] as usize].breached {
+            // In the gateway: step through to the nearest ground inside. On a slanted wall the middle
+            // of a gate has no inside neighbour, so people walking cell by cell stuck there.
+            if let Some(q) = self.just_inside(c) {
+                civ.pos = q;
+            }
+            return;
+        } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
+            target = self.downhill(c, &self.to_gate, false, step);
+            speed = 23.4;
+        } else if !sheltered && self.to_gate[c] != UNREACHED && panicked {
+            let next = self.downhill(c, &self.to_gate, false, step);
+            // Do not run towards the zombies to reach a gate.
+            let threat = if next.is_some() && civ.goal != TO_GATE { self.scare(civ.pos) } else { None };
+            target = next.filter(|&n| {
+                threat.map_or(true, |z| {
+                    let q = self.center(n);
+                    (q.x - civ.pos.x) * (z.x - civ.pos.x) + (q.y - civ.pos.y) * (z.y - civ.pos.y) <= 0.0
+                })
+            });
+        }
+        if target.is_none() && panicked {
+            if civ.panic <= 4.0 && self.flee(civ, i, speed) && !sheltered && self.to_gate[c] != UNREACHED && civ.goal != EVACUATING {
+                civ.goal = TO_GATE;
+            }
+            return;
+        }
+        if panicked {
+            // Panic breaks the formation.
+            if civ.goal != EVACUATING && (civ.goal != TO_GATE || sheltered) {
+                civ.goal = 0;
+            }
+        } else if target.is_none() {
+            if civ.goal == TO_GATE {
+                civ.goal = 0;
+            }
+            target = self.ordered(civ, c, sheltered);
+            match target {
+                Some(_) if self.goals.get((civ.goal as usize).wrapping_sub(1)).is_some_and(|g| g.order == Order::Corridor) => speed = self.tune.civ_panic_speed,
+                Some(_) => {}
+                None if self.goals.iter().any(|g| g.order == Order::Hold && civ.pos.dist(g.from) <= g.radius) => return,
+                // A gate close by is worth walking to; everyone else just strolls.
+                None if !sheltered && self.to_gate[c] <= steps(60.0) => {
+                    // Not if that leads towards the danger.
+                    target = self.downhill(c, &self.to_gate, false, step).filter(|&n| (self.center(n).x - civ.pos.x) * civ.dir.x + (self.center(n).y - civ.pos.y) * civ.dir.y >= 0.0);
+                }
+                None => {}
+            }
+            if target.is_none() {
+                // Newcomers move off into the zone, each to their own depth, so the gate stays free.
+                if sheltered && self.from_gate[c] < steps(6.0 + 48.0 * civ.off.x.abs()) {
+                    self.settle(civ, i, c, speed);
+                    return;
+                }
+                let next = self.clamp(p(civ.pos.x + civ.dir.x * speed * DT, civ.pos.y + civ.dir.y * speed * DT));
+                let n = self.cell(next);
+                if !sheltered && (civ.dir.x != 0.0 || civ.dir.y != 0.0) && (n == c || self.civ_step(c, n)) {
+                    civ.pos = next;
+                } else {
+                    self.wander(civ, i, speed * 0.7);
+                }
+                return;
+            }
+        }
+        if let Some(n) = target {
+            let mut t = self.center(n);
+            t.x += civ.off.x;
+            t.y += civ.off.y;
+            civ.pos = self.advance(civ.pos, t, speed * DT, step);
+        }
     }
 
     /// A step deeper into the zone, in whatever direction that does it.

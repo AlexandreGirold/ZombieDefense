@@ -30,9 +30,10 @@ impl Game {
             quiet.sort_by_key(|s| s.0);
             spots = quiet.into_iter().take(40).map(|s| s.1).collect();
         }
-        // More ground, more hordes, spread over it.
+        // More ground, more hordes, spread over it (all of Paris would take over 300).
+        const MOST_HORDES: usize = 150;
         let km2 = area(&outline) / 1e6;
-        let count = ((km2 * self.tune.outbreaks_per_km2).round() as usize).clamp((self.tune.outbreaks_min as usize).max(1), 40);
+        let count = ((km2 * self.tune.outbreaks_per_km2).round() as usize).clamp((self.tune.outbreaks_min as usize).max(1), MOST_HORDES);
         let count = if small { 1 } else { count };
         let spacing = (area(&outline) / count as f32).sqrt();
         let mut picks: Vec<P> = Vec::new();
