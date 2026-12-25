@@ -55,9 +55,9 @@ pub fn draw(fleet: &Fleet, cam: &Cam, g: &Game, selected: Option<usize>, time: f
             label = format!("{}", v.passengers);
         } else if v.kind != VKind::Bulldozer {
             label = match (v.kind, v.ammo) {
-                (VKind::Helicopter, 0) if v.reloads == 0 => "OUT OF AMMO".into(),
-                (_, 0) => "RELOADING".into(),
-                (VKind::Helicopter, n) => format!("ammo {n}  loads {}", v.reloads),
+                (_, 0) if v.rearm > 0.0 => "RELOADING".into(),
+                (_, 0) => "OUT OF AMMO".into(),
+                (VKind::Helicopter | VKind::Apc, n) => format!("ammo {n}  loads {}", v.reloads),
                 // Its salvos are free; it leaves when its time is up.
                 (VKind::Gunship, _) => String::new(),
                 (_, n) => format!("ammo {n}"),

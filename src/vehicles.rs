@@ -56,6 +56,10 @@ impl Stance {
     }
 }
 
+/// An APC carries three spare loads and takes 5 s to swap one in (the reference game).
+const APC_RELOADS: u32 = 3;
+const APC_RELOAD: f32 = 5.0;
+
 #[derive(Clone)]
 pub struct Vehicle {
     pub kind: VKind,
@@ -66,8 +70,10 @@ pub struct Vehicle {
     pub heading: f32,
     pub aim: Option<f32>,
     pub ammo: u32,
-    /// Spare loads carried (helicopter).
+    /// Spare loads carried (helicopter, APC).
     pub reloads: u32,
+    /// An APC loading at a safe zone: it gets its spare loads back.
+    docked: bool,
     pub passengers: u32,
     /// Not on the map yet, or gone to rearm, while above zero.
     pub away: f32,
@@ -96,7 +102,7 @@ impl Vehicle {
 
 impl Vehicle {
     fn new(kind: VKind, pos: P, ammo: u32) -> Vehicle {
-        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
+        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, docked: false, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
     }
 }
 
@@ -130,6 +136,14 @@ impl Game {
             .min_by(f32::total_cmp)
     }
 
+    fn spare_loads(&self, kind: VKind) -> u32 {
+        match kind {
+            VKind::Helicopter => self.tune.heli_reloads,
+            VKind::Apc => APC_RELOADS,
+            _ => 0,
+        }
+    }
+
     /// Buy a vehicle in battle (the caller takes the skill points).
     pub(super) fn deploy(&mut self, kind: VKind, at: P) -> Result<(), &'static str> {
         let at = if kind.flies() { self.into_stage(at) } else { self.onto_ground(self.clamp(at)) };
@@ -141,7 +155,7 @@ impl Game {
         }
         let s = self.stats(kind);
         let mut v = Vehicle::new(kind, at, s.ammo);
-        v.reloads = if kind == VKind::Helicopter { self.tune.heli_reloads } else { 0 };
+        v.reloads = self.spare_loads(kind);
         v.clock = if kind == VKind::Gunship { self.tune.gunship_station } else { 0.0 };
         v.away = if kind.carries() { self.tune.transport_arrival * self.quick() } else { 0.0 };
         self.vehicles.push(v);
@@ -583,13 +597,18 @@ impl Game {
                     v.rearm -= DT;
                     if v.rearm <= 0.0 {
                         v.ammo = s.ammo;
+                        if std::mem::take(&mut v.docked) {
+                            v.reloads = APC_RELOADS;
+                        }
                     }
                 }
                 self.shoot(v, k);
-                if k == VKind::Helicopter && v.ammo == 0 && v.reloads > 0 && v.rearm <= 0.0 {
+                if matches!(k, VKind::Helicopter | VKind::Apc) && v.ammo == 0 && v.reloads > 0 && v.rearm <= 0.0 {
                     v.reloads -= 1;
-                    v.rearm = self.tune.heli_reload;
+                    v.rearm = if k == VKind::Apc { APC_RELOAD } else { self.tune.heli_reload };
                 }
+                // Out of loads: the APC has to drive home.
+                let dry = k == VKind::Apc && v.ammo == 0 && v.reloads == 0 && (v.rearm <= 0.0 || v.docked);
                 if k == VKind::Battleship {
                     if v.ammo == 0 && v.rearm <= 0.0 {
                         v.rearm = s.rearm / self.bonus(Ability::Supply, v.pos, 0.3, 0.15);
@@ -613,19 +632,19 @@ impl Game {
                     v.pos = p(v.pos.x + (exit.x - v.pos.x) * t, v.pos.y + (exit.y - v.pos.y) * t);
                     if d <= 5.0 {
                         (v.away, v.ammo, v.clock) = (s.rearm, s.ammo, self.tune.gunship_station);
-                        v.reloads = if k == VKind::Helicopter { self.tune.heli_reloads } else { 0 };
+                        v.reloads = self.spare_loads(k);
                         v.think = 0.0;
                     }
                     continue;
                 }
                 let mut hold = false;
-                if k == VKind::Apc && v.ammo == 0 {
+                if dry {
                     if let Some((z, d)) = self.haven(v.pos) {
                         v.goal = self.middle(z);
                         if d <= 30.0 {
                             hold = true;
                             if v.rearm <= 0.0 {
-                                v.rearm = s.rearm;
+                                (v.rearm, v.docked) = (s.rearm, true);
                             }
                         }
                     }
@@ -639,7 +658,7 @@ impl Game {
                 }
                 // Gunners stop once their target is well inside range.
                 let keep = match k {
-                    VKind::Helicopter | VKind::Apc | VKind::Tank if v.stance != Stance::Patrol && !(k == VKind::Apc && v.ammo == 0) && v.goal.dist(v.post) > 1.0 => s.range * 0.6,
+                    VKind::Helicopter | VKind::Apc | VKind::Tank if v.stance != Stance::Patrol && !dry && v.goal.dist(v.post) > 1.0 => s.range * 0.6,
                     _ => 0.0,
                 };
                 // A tank loads where it stands.
@@ -827,11 +846,15 @@ mod tests {
         g.start();
         horde(&mut g, p(560.0, 100.0), 1);
         g.use_card(Card::Vehicle(VKind::Apc), p(200.0, 450.0), p(0.0, 0.0)).unwrap();
+        (g.vehicles[0].ammo, g.vehicles[0].reloads) = (0, 1);
+        run(&mut g, 6.0);
+        assert!(g.vehicles[0].ammo > 0 && g.vehicles[0].pos.x > 155.0, "swaps a spare load where it is");
         g.vehicles[0].ammo = 0;
         run(&mut g, 4.0);
         assert!(g.vehicles[0].pos.x < 155.0 && g.vehicles[0].ammo == 0, "back at the wall, still loading");
         run(&mut g, 10.0);
         assert_eq!(g.vehicles[0].ammo, g.tune.vehicles[VKind::Apc as usize].ammo);
+        assert_eq!(g.vehicles[0].reloads, 3);
     }
 
     #[test]

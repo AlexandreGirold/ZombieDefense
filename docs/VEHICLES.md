@@ -30,8 +30,9 @@ control panel, second page.
 - Ground vehicles appear where you click (bus and medivac after 5 s).
 - GUARD fights within 300 m of its post (helicopter: 560 m first, then 2,400 m). PATROL circles the post at 150 m.
 - Tank and gunship speeds, APC fire rate and magazine, gun ranges of helicopter and gunship, and the 3 s the
-  helicopter takes to swap a load are placeholders. So is its magazine: 250 rounds, 4 loads a sortie
-  (about 30 s with targets all the way), so that it runs dry in a normal battle. The count shows above it.
+  helicopter takes to swap a load are placeholders. So is its magazine: 200 rounds, 4 loads a sortie
+  (about 25 s with targets all the way; the size is from a fan wiki of the reference game). The APC, also from
+  fan wikis: a shot every 0.15 s, 3 spare loads swapped in 5 s, then 10 s in a safe zone; its 100 rounds are ours.
 - The bus and medivac deliver when full or after loading for a while; the bus takes people into the nearest
   intact zone, or off the map if none is left.
 - The tank cannon cannot hit inside 30 m (it still crushes). The gunship only fires into its 390 m circle, which
