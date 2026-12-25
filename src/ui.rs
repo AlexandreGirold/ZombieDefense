@@ -1211,7 +1211,7 @@ pub fn draw(app: &App) {
 /// The red notice above the bottom panel.
 pub(crate) fn message(app: &App) {
     let (w, h) = (screen_width(), screen_height());
-    if let Some((m, when)) = app.message {
+    if let Some((m, when)) = &app.message {
         if get_time() - when < 2.5 {
             let y = h - BOTTOM - 46.0;
             let tw = width(m, 26.0);

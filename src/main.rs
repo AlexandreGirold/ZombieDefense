@@ -151,7 +151,7 @@ pub struct App {
     pub paused: bool,
     pub speed: f32,
     accum: f32,
-    pub message: Option<(&'static str, f64)>,
+    pub message: Option<(std::borrow::Cow<'static, str>, f64)>,
     pub custom_map: bool,
     /// [C]: colour the special buildings by class.
     pub classes: bool,
@@ -396,7 +396,7 @@ impl App {
 
     pub fn say(&mut self, r: Result<(), &'static str>) {
         if let Some(e) = r.err().filter(|e| !e.is_empty()) {
-            self.message = Some((e, get_time()));
+            self.message = Some((e.into(), get_time()));
         }
     }
 
@@ -1016,6 +1016,10 @@ impl App {
             self.tool = Tool::None;
         }
         self.say(r);
+        let left = self.game.lock_left(card);
+        if r.is_err() && left > 0.0 {
+            self.message = Some((format!("Not ready yet: {:.0} s", left.ceil()).into(), get_time()));
+        }
     }
 
     /// The corners that can be dragged now, with their screen places.
@@ -1186,7 +1190,7 @@ impl App {
         if shift && self.hit(Act::Corridor) {
             let _ = self.run(Cmd::Stance(self.vehicle));
             if self.vehicle.is_none() {
-                self.message = Some((if self.game.pursue { "Paratroopers: PURSUE" } else { "Paratroopers: GUARD" }, get_time()));
+                self.message = Some((if self.game.pursue { "Paratroopers: PURSUE" } else { "Paratroopers: GUARD" }.into(), get_time()));
             }
         }
         let tools = [(Act::Zone, Tool::Zone), (Act::Wall, Tool::Wall), (Act::Gate, Tool::Gate), (Act::Corridor, Tool::Corridor), (Act::Hold, Tool::Hold), (Act::Upgrade, Tool::Upgrade), (Act::Refund, Tool::Refund)];
@@ -1455,7 +1459,7 @@ fn main() {
             if get_time() > 2.0 && app.cities.is_none() && app.growth.is_none() && app.game.phase != Phase::Won {
                 let quality = app.auto.judge(app.cam.quality, get_frame_time(), draw);
                 if quality < app.cam.quality {
-                    app.message = Some((["Slow frames: graphics now Low", "Slow frames: graphics now Medium"][quality as usize], get_time()));
+                    app.message = Some((["Slow frames: graphics now Low", "Slow frames: graphics now Medium"][quality as usize].into(), get_time()));
                 }
                 app.cam.quality = quality;
             }
