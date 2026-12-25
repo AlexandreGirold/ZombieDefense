@@ -141,7 +141,7 @@ impl Default for Tuning {
             zombie_hp_max: 30.0,
             bite_wall_dps: 8.0,
             outbreak_size: 200,
-            turn_delay: 1.5,
+            turn_delay: 0.0,
             die_out_count: 100,
             die_out_wait: 60.0,
             show_outbreaks: 0,

@@ -276,7 +276,8 @@ impl Sounds {
         }
         self.breaches = g.breaches.len();
         if g.civs.len() < self.civs && due(self, Clip::Scream, &out) {
-            if let Some(&(_, at)) = g.rising.last() {
+            // The bitten rise at once, so the newest zombie is where it happened.
+            if let Some(at) = g.rising.last().map(|r| r.1).or_else(|| g.zombies.last().map(|z| z.pos)) {
                 out.push((Clip::Scream, at));
             }
         }

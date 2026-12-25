@@ -388,10 +388,7 @@ impl Game {
             g.civs.truncate(civs);
             g.initial_civs = civs;
         }
-        g.init_specials();
-        if rules.has(Mutator::Landmark) {
-            g.add_landmarks();
-        }
+        g.init_specials(rules.has(Mutator::Landmark));
         g.sp_base = points(g.initial_civs);
         g.sp = g.sp_base + g.tune.skill_points;
         g

@@ -171,8 +171,6 @@ impl Horde {
 pub fn versus_tune(t: &mut crate::tuning::Tuning) {
     (t.zombie_speed_min, t.zombie_speed_max) = (3.0, 7.0);
     t.outbreak_size = 8;
-    // A longer lie-down than in single player keeps a packed district from turning at once.
-    t.turn_delay = 14.0;
 }
 
 /// Every two-player city starts with the same number of hordes, whatever its size: with one, a single

@@ -1,34 +1,92 @@
 //! Special buildings and their abilities.
 
 use super::*;
+use crate::map::{point_in, Map};
 
-impl Game {
-    /// At most 2 per 1000 m cell: the largest, then one of another class. For the second, the class
-    /// the map has fewest of goes first, or the small classes (Armory) would all be crowded out.
-    pub(super) fn init_specials(&mut self) {
-        let map = self.map.clone();
-        let mut all = map.specials.clone();
-        all.sort_by(|a, b| map.buildings[b.0].area.total_cmp(&map.buildings[a.0].area));
-        all.retain(|s| self.play[self.cell(map.buildings[s.0].center)]);
-        let cell = |i: usize| ((map.buildings[i].center.x / SPECIAL_CELL) as i32, (map.buildings[i].center.y / SPECIAL_CELL) as i32);
+/// The city's special buildings up to `stage`, by their index in the whole map. They are chosen one stage ring at a
+/// time, inner first, and on a fixed grid: a later stage, a retry or a new game never changes an earlier choice.
+fn city_specials(full: &Map, stage: usize, landmarks: bool) -> Vec<(usize, Ability)> {
+    let ring = |i: usize| full.stages.iter().position(|q| point_in(q, full.buildings[i].center)).unwrap_or(full.stages.len());
+    let area = |i: usize| full.buildings[i].area;
+    // At most 2 per 1000 m cell: the largest, then one of another class. For the second, the class
+    // there are fewest of goes first, or the small classes (Armory) would all be crowded out.
+    let cell = |i: usize| ((full.buildings[i].center.x / SPECIAL_CELL) as i32, (full.buildings[i].center.y / SPECIAL_CELL) as i32);
+    let mut all: Vec<(usize, usize, Ability)> = full.specials.iter().map(|&(i, a)| (ring(i), i, a)).collect();
+    all.sort_by(|a, b| area(b.1).total_cmp(&area(a.1)).then(a.1.cmp(&b.1)));
+    let rings = stage.max(1);
+    let mut picks: Vec<(usize, Ability)> = Vec::new();
+    let mut held = std::collections::HashMap::<(i32, i32), Vec<(usize, Ability)>>::new();
+    let mut count = std::collections::HashMap::<&str, usize>::new();
+    for k in 0..rings {
         let mut cells = std::collections::BTreeMap::<(i32, i32), Vec<(usize, Ability)>>::new();
-        all.iter().for_each(|&s| cells.entry(cell(s.0)).or_default().push(s));
-        let mut count = std::collections::HashMap::<&str, usize>::new();
-        let mut picks: Vec<(usize, Ability)> = cells.values().map(|c| c[0]).collect();
-        picks.iter().for_each(|s| *count.entry(s.1.class()).or_default() += 1);
-        for c in cells.values() {
-            let other = c.iter().filter(|s| s.1.class() != c[0].1.class() && s.0 != c[0].0);
+        all.iter().filter(|s| s.0 == k).for_each(|&(_, i, a)| cells.entry(cell(i)).or_default().push((i, a)));
+        for (key, c) in &cells {
+            let here = held.entry(*key).or_default();
+            if here.is_empty() {
+                here.push(c[0]);
+                picks.push(c[0]);
+                *count.entry(c[0].1.class()).or_default() += 1;
+            }
+        }
+        for (key, c) in &cells {
+            let here = held.entry(*key).or_default();
+            if here.len() != 1 {
+                continue;
+            }
+            let other = c.iter().filter(|s| s.1.class() != here[0].1.class() && s.0 != here[0].0);
             if let Some(&s) = other.min_by_key(|s| count.get(s.1.class()).copied().unwrap_or(0)) {
                 *count.entry(s.1.class()).or_default() += 1;
+                here.push(s);
                 picks.push(s);
             }
         }
-        picks.sort_by(|a, b| map.buildings[b.0].area.total_cmp(&map.buildings[a.0].area));
-        for (building, ability) in picks {
-            let radius = self.special_radius(ability, building);
-            let active = ability == Ability::Explosive || ability.roof();
-            self.specials.push(Special { building, ability, pos: map.buildings[building].center, radius, active, destroyed: false, pursue: true, timer: 0.0 });
+    }
+    if !landmarks {
+        return picks;
+    }
+    // Landmark City: make up to 4 per km², biggest footprints first.
+    let mut big: Vec<(usize, usize)> = (0..full.buildings.len()).map(|i| (ring(i), i)).collect();
+    big.sort_by(|a, b| area(b.1).total_cmp(&area(a.1)).then(a.1.cmp(&b.1)));
+    for k in 0..rings {
+        let land = match full.stages.get(k) {
+            Some(q) => ((0..q.len()).map(|j| q[j].x * q[(j + 1) % q.len()].y - q[(j + 1) % q.len()].x * q[j].y).sum::<f32>() * 0.5).abs(),
+            None => full.w * full.h,
+        };
+        let want = (land / 1e6 * 4.0).round() as usize;
+        // Spread out first; close together only if the stage is too small for that.
+        for apart in [200.0, 0.0] {
+            for &(_, i) in big.iter().filter(|b| b.0 == k) {
+                if picks.len() >= want {
+                    break;
+                }
+                let pos = full.buildings[i].center;
+                if picks.iter().any(|s| s.0 == i || full.buildings[s.0].center.dist(pos) < apart) {
+                    continue;
+                }
+                picks.push((i, Ability::ALL[picks.len() % Ability::ALL.len()]));
+            }
         }
+    }
+    picks
+}
+
+impl Game {
+    /// Put this stage's share of the city's special buildings in the game.
+    pub(super) fn init_specials(&mut self, landmarks: bool) {
+        let map = self.map.clone();
+        let full: &Map = map.full.as_deref().unwrap_or(&map);
+        let picks = city_specials(full, self.stage, landmarks);
+        for i in 0..map.buildings.len() {
+            let id = map.building_id(i) as usize;
+            let Some(&(_, ability)) = picks.iter().find(|s| s.0 == id) else { continue };
+            if !self.play[self.cell(map.buildings[i].center)] {
+                continue;
+            }
+            let radius = self.special_radius(ability, i);
+            let active = ability == Ability::Explosive || ability.roof();
+            self.specials.push(Special { building: i, ability, pos: map.buildings[i].center, radius, active, destroyed: false, pursue: true, timer: 0.0 });
+        }
+        self.specials.sort_by(|a, b| map.buildings[b.building].area.total_cmp(&map.buildings[a.building].area));
     }
 
     /// Area radius (blast radius for Explosive), growing with the stage's land area.
@@ -135,13 +193,20 @@ impl Game {
 
     /// Turns `share` of the people within `radius` into militia; they leave the saved count. Returns how many.
     pub fn arm_civilians(&mut self, at: P, radius: f32, share: f32) -> usize {
-        let near: Vec<usize> = (0..self.civs.len()).filter(|&i| self.civs[i].pos.dist(at) <= radius).collect();
+        let mut near: Vec<usize> = (0..self.civs.len()).filter(|&i| self.civs[i].pos.dist(at) <= radius).collect();
         if near.is_empty() {
             return 0;
         }
         let n = ((near.len() as f32 * share).round() as usize).max(1);
+        // Drawn at random: the list is in place order, so any run of it is one side of the circle.
+        for k in 0..n {
+            let j = k + (self.rng.f() * (near.len() - k) as f32) as usize;
+            near.swap(k, j);
+        }
+        near.truncate(n);
         // From the back, so the indices still to remove stay put.
-        for &i in near.iter().rev().take(n) {
+        near.sort_unstable_by(|a, b| b.cmp(a));
+        for &i in &near {
             let c = self.civs.swap_remove(i);
             self.officers.push(Officer { pos: c.pos, cooldown: 1.0, dead: false, station: loadout::MILITIA, medic_used: false });
         }

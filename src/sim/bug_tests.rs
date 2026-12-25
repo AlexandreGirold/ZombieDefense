@@ -277,3 +277,39 @@ fn explosions_on_one_spot_hurt_a_wall_once_in_ten_seconds() {
     burst(&mut g, 1);
     assert!((g.wall_hp[c] - 0.8 * full).abs() < 1.0, "{} of {full}", g.wall_hp[c]);
 }
+
+#[test]
+fn militia_are_drawn_from_the_whole_circle() {
+    // In place order, as a big city's list is: top of the circle first.
+    let civs = (0..200).map(|i| civ(100.0, 50.0 + i as f32 * 0.5)).collect();
+    let mut g = quiet(test_map(), civs);
+    assert_eq!(g.arm_civilians(p(100.0, 100.0), 150.0, 0.1), 20);
+    assert_eq!((g.civs.len(), g.officers.len()), (180, 20));
+    let top = g.officers.iter().filter(|o| o.pos.y < 100.0).count();
+    assert!((3..=17).contains(&top), "{top} of 20 from the top half");
+}
+
+#[test]
+fn mortars_do_not_fire_as_one() {
+    let mut g = quiet(test_map(), vec![]);
+    g.place(Kind::Mortar, p(115.0, 115.0)).unwrap();
+    g.place(Kind::Mortar, p(115.0, 115.0)).ok();
+    let u = g.units[0].clone();
+    g.units = vec![u.clone(), u];
+    g.start();
+    assert_ne!(g.units[0].cooldown, g.units[1].cooldown);
+}
+
+#[test]
+fn a_citys_special_buildings_are_the_same_at_every_stage() {
+    let city = std::sync::Arc::new(crate::map::Map::parse(include_str!("../../maps/kotka.map")).unwrap());
+    for landmarks in [false, true] {
+        let at = |stage| {
+            let rules = Rules { mutators: if landmarks { 1 << Mutator::Landmark as u8 } else { 0 }, ..Default::default() };
+            let g = Game::build(city.clone(), 500, stage as u64, stage, Tuning::default(), rules);
+            g.specials.iter().map(|s| (g.map.building_id(s.building), s.ability)).collect::<Vec<_>>()
+        };
+        let (a, b) = (at(1), at(2));
+        assert!(!a.is_empty() && a.iter().all(|s| b.contains(s)), "{a:?} not kept in {b:?}");
+    }
+}

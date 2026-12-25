@@ -13,7 +13,7 @@
 
 ## Play-test and reference follow-ups (2026-12-24)
 
-- A bitten person falls and rises 1.5 s later (panel: "Bitten rise after"). Undefended, half the city now lasts about 13 s on Helsinki 1 and 2 (was 4 s) and 26 s on Paris 1 (was 16 s).
+- A bitten person turns at once (owner's rule; the panel's "Bitten rise after" is 0). Undefended, half the city now lasts about 13 s on Helsinki 1 and 2 (was 4 s) and 26 s on Paris 1 (was 16 s).
 - Stage 1 only: each horde is 40% of the horde size.
 - A zombie within twice the panic radius (80 m), seen or not, makes calm people outside zones walk away at calm speed. Burning ground within the panic radius panics them. Orders and Broadcast still come first.
 - People who run into a standing wall while fleeing make for the nearest gate, even past zombies.
@@ -53,7 +53,7 @@
 
 - A garrison has no 3D model, on the roof or in the placement preview: the coloured building is the garrison. Other guns keep their models.
 - A special building counts as enclosed when less than 5% of its outline is outside the zone (ability and live highlight).
-- All hordes appear when the battle starts. Bitten people still rise after 1.5 s.
+- All hordes appear when the battle starts.
 - Stage cash is $800 + $3,000 x people / (people + 15,000): $2,753 at 28,000 people (was $4,907). The three numbers are in the P panel; mutator multipliers apply on top.
 
 ## Difficulty: thinner crowds (2026-12-24)

@@ -21,7 +21,7 @@ fn run(g: &mut Game, secs: f32) {
 }
 
 #[test]
-fn the_bitten_fall_and_rise_later() {
+fn the_bitten_turn_at_once() {
     let mut g = quiet();
     g.civs.push(civ(100.0, 500.0));
     g.initial_civs = 2;
@@ -30,9 +30,7 @@ fn the_bitten_fall_and_rise_later() {
     g.tune.zombie_speed_max = 0.0;
     g.spawn_zombie(p(100.0, 500.0));
     run(&mut g, 0.1);
-    assert_eq!((g.civs.len(), g.zombies.len(), g.rising.len()), (1, 1, 1));
-    run(&mut g, 1.5);
-    assert_eq!((g.zombies.len(), g.rising.len()), (2, 0));
+    assert_eq!((g.civs.len(), g.zombies.len(), g.rising.len()), (1, 2, 0));
 }
 
 #[test]

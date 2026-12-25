@@ -94,6 +94,10 @@ impl Game {
             // Again, in case the control panel changed the table since placing.
             (u.ammo, u.reloads) = (magazine(&self.tune, u.kind, u.level), self.tune.weapons[u.kind as usize].outside);
             u.cooldown = if u.kind.on_roof() && !self.supplied(u.pos) { self.tune.outside_delay } else { 0.0 };
+            // Lobbing guns start out of step, and stay so: they fire at a steady rate from there.
+            if matches!(u.kind, Kind::Mortar | Kind::FireMortar | Kind::GasMortar | Kind::Howitzer | Kind::Mlrs) {
+                u.cooldown += self.rng.range(0.0, 1.5);
+            }
         }
         self.units = units;
         self.delay_ships();

@@ -293,7 +293,7 @@ impl Game {
                         u.cooldown = if u.kind == Kind::Mlrs { salvo as f32 / rate } else { 1.0 / rate };
                         u.ammo -= salvo;
                     }
-                    None => u.cooldown = 0.5,
+                    None => u.cooldown = self.rng.range(0.2, 1.0),
                 },
                 Kind::Mine | Kind::ChemMine => {
                     let mut near = false;

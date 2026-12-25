@@ -183,30 +183,6 @@ impl Game {
         out
     }
 
-    /// Landmark City: make up the special buildings to 4 per km², biggest footprints first.
-    pub(super) fn add_landmarks(&mut self) {
-        let map = self.map.clone();
-        let want = (self.walkable_land / 1e6 * 4.0).round() as usize;
-        let mut big: Vec<usize> = (0..map.buildings.len()).filter(|&i| self.play[self.cell(map.buildings[i].center)]).collect();
-        big.sort_by(|&a, &b| map.buildings[b].area.total_cmp(&map.buildings[a].area));
-        // Spread out first; close together only if the stage is too small for that.
-        for apart in [200.0, 0.0] {
-            for &building in &big {
-                if self.specials.len() >= want {
-                    return;
-                }
-                let pos = map.buildings[building].center;
-                if self.specials.iter().any(|s| s.building == building || s.pos.dist(pos) < apart) {
-                    continue;
-                }
-                let ability = Ability::ALL[self.specials.len() % Ability::ALL.len()];
-                let radius = self.special_radius(ability, building);
-                let active = ability == Ability::Explosive || ability.roof();
-                self.specials.push(Special { building, ability, pos, radius, active, destroyed: false, pursue: true, timer: 0.0 });
-            }
-        }
-    }
-
     pub(super) fn recharge_step(&mut self) {
         if !self.rules.has(Mutator::Recharging) {
             return;
