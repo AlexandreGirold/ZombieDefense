@@ -170,7 +170,7 @@ impl Horde {
 /// half a minute. Numbers from the bot matches in balance.rs.
 pub fn versus_tune(t: &mut crate::tuning::Tuning) {
     (t.zombie_speed_min, t.zombie_speed_max) = (3.0, 7.0);
-    t.outbreak_size = 8;
+    t.outbreak_size = 6;
 }
 
 /// Every two-player city starts with the same number of hordes, whatever its size: with one, a single

@@ -1,16 +1,16 @@
 //! Every number the player can change from the in-game control panel lives here.
 //! The simulation reads them as `self.tune.<field>`.
 
-/// Most people on a first stage: the brief's Paris. The crowd sets how big the horde gets.
-pub const STAGE_ONE_PEOPLE_MAX: usize = 52_981;
+/// Most people on a first stage (crowds and hordes are 22% under the brief's Paris: the owner found it lagging). The crowd sets how big the horde gets.
+pub const STAGE_ONE_PEOPLE_MAX: usize = 41_000;
 /// Most on a first stage over 1 km2.
-pub const OPEN_STAGE_ONE_PEOPLE: usize = 25_000;
-/// What later stages' crowds level off towards: the brief's last Paris stage.
-pub const LATER_PEOPLE_LEVEL: f64 = 215_161.0;
+pub const OPEN_STAGE_ONE_PEOPLE: usize = 20_000;
+/// What later stages' crowds level off towards.
+pub const LATER_PEOPLE_LEVEL: f64 = 168_000.0;
 /// No stage holds more: beyond this the biggest stages of all of Paris stop running smoothly.
-pub const MOST_PEOPLE: usize = 175_000;
+pub const MOST_PEOPLE: usize = 136_000;
 /// Each outbreak is this many zombies bigger per stage after the first (on top of `outbreak_size`).
-pub const HORDE_PER_STAGE: u32 = 40;
+pub const HORDE_PER_STAGE: u32 = 31;
 
 /// One vehicle's numbers. A field a vehicle has no use for stays 0.
 #[derive(Clone, Copy, Debug)]
@@ -140,7 +140,7 @@ impl Default for Tuning {
             zombie_hp_per_minute: 3.0,
             zombie_hp_max: 30.0,
             bite_wall_dps: 8.0,
-            outbreak_size: 200,
+            outbreak_size: 155,
             turn_delay: 0.0,
             die_out_count: 100,
             die_out_wait: 60.0,
