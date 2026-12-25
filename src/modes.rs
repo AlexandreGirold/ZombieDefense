@@ -156,7 +156,7 @@ impl Game {
         }
         self.cash += self.vehicles.split_off(l.vehicles.min(self.vehicles.len())).iter().map(|v| v.paid).sum::<i32>();
         self.cash += self.goals.split_off(l.goals.min(self.goals.len())).iter().map(|g| g.paid).sum::<i32>();
-        self.cash += self.gates.split_off(l.gates.min(self.gates.len())).len() as i32 * GATE_COST;
+        self.cash += self.gates.split_off(l.gates.min(self.gates.len())).iter().map(|g| g.paid).sum::<i32>();
         self.cash += self.zones.split_off(l.zones.min(self.zones.len())).iter().map(|z| z.paid).sum::<i32>();
         self.reprice_zones();
     }

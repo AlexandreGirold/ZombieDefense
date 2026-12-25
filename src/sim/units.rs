@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// How much more each further copy costs.
+fn copy_step(kind: Kind) -> i32 {
+    match kind {
+        Kind::Mortar => 1,
+        Kind::Howitzer => 200,
+        _ => 0,
+    }
+}
+
 impl Game {
     /// The first-stage checklist: a safe zone drawn, a gate in it, a garrison on a roof.
     pub fn starter_ticks(&self) -> [bool; 3] {
@@ -97,9 +106,7 @@ impl Game {
         let base = match kind {
             // By roof area, up to 15 times the smallest.
             Kind::Garrison => (list as f32 + 2.25 * self.map.buildings[building.unwrap()].area.sqrt()).min(15.0 * list as f32).round() as i32,
-            Kind::Mortar => list + copies,
-            Kind::Howitzer => list + 200 * copies,
-            _ => list,
+            _ => list + copy_step(kind) * copies,
         };
         let cost = self.price(kind, pos, base, 0);
         Ok((base, cost, pos, building))
@@ -213,6 +220,10 @@ impl Game {
                 self.spikes[c] = false;
             }
             self.cash += u.paid;
+            // The copies bought after it each become one place cheaper.
+            let step = copy_step(u.kind);
+            self.units[i..].iter_mut().filter(|o| o.kind == u.kind).for_each(|o| o.base -= step);
+            self.reprice_units();
         } else if let Some(i) = self.vehicle_at(at, 75.0) {
             if i < l.vehicles {
                 return Err(LOCKED);

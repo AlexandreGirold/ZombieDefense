@@ -24,7 +24,7 @@ impl Game {
     }
 
     /// The closest cell to `near` that passes, of the first ring around it that has one.
-    fn nearest_cell(&self, around: P, near: P, ok: impl Fn(usize) -> bool) -> Option<P> {
+    pub(super) fn nearest_cell(&self, around: P, near: P, ok: impl Fn(usize) -> bool) -> Option<P> {
         let c = self.cell(around);
         let (x, y) = ((c % self.gw) as isize, (c / self.gw) as isize);
         (0..60).find_map(|r: isize| {
@@ -70,12 +70,14 @@ impl Game {
     pub(super) fn damage_buildings(&mut self, b: &Blast) {
         let held: std::collections::HashSet<usize> = if b.unit.is_some() && !self.ultra() { self.units.iter().filter(|u| !u.dead).filter_map(|u| u.building).collect() } else { Default::default() };
         let mut down = Vec::new();
+        // The house right under the blast, if any: asking all 90,000 polygons took 3 ms a shell.
+        let under = self.building_at[self.cell(b.at)] as usize;
         for (i, house) in self.map.buildings.iter().enumerate() {
-            if self.fallen(i) || held.contains(&i) || house.center.dist(b.at) > b.radius && !point_in(&house.poly, b.at) {
+            if house.center.dist(b.at) > b.radius && under != i + 1 || self.fallen(i) || held.contains(&i) {
                 continue;
             }
             // The nuke (the one blast that reaches into safe zones) falls off to 800 at its edge.
-            self.building_dmg[i] += if b.hits_safe_zones && !point_in(&house.poly, b.at) {
+            self.building_dmg[i] += if b.hits_safe_zones && under != i + 1 {
                 b.structure + (800.0 - b.structure) * (house.center.dist(b.at) / b.radius).min(1.0)
             } else {
                 b.structure
@@ -153,6 +155,8 @@ impl Game {
         let q = |along: f32, side: f32| p(from.x + x * along - y * side, from.y + y * along + x * side);
         let strip = [q(0.0, -half), q(height, -half), q(height, half), q(0.0, half)];
         self.fell(i);
+        // A fuel building goes up whatever brought it down.
+        self.light_fuel(from, 0.0);
         self.strips.push(strip);
         let (gw, gh) = (self.gw, self.gh);
         // Walls, gates and bridges stay standing.
@@ -175,6 +179,10 @@ impl Game {
         let mut officers = std::mem::take(&mut self.officers);
         officers.retain(|o| !crushed(self, o.pos));
         self.officers = officers;
+        let mut rising = std::mem::take(&mut self.rising);
+        rising.retain(|r| !crushed(self, r.1));
+        self.rising = rising;
+        self.rescue_drivers();
         if self.has(Perk::CollapseGas) {
             self.dust(q(height * 0.5, 0.0), DUST.0);
         }

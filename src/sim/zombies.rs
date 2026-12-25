@@ -242,7 +242,7 @@ impl Game {
             if down {
                 self.update_specials();
             }
-            self.light_fuel(&Blast { at: z.pos, radius: 9.0, damage: 0.0, delay: 0.0, hits_safe_zones: false, heavy: false, structure: 0.0, effect: Effect::Damage, by: By::Nobody, unit: None, from: None });
+            self.light_fuel(z.pos, 9.0);
         }
         if broke {
             self.walls_changed();

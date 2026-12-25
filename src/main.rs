@@ -889,7 +889,7 @@ impl App {
 
     /// Advance the battle and effects by `dt` real seconds; returns the sim steps taken.
     pub fn update(&mut self, dt: f32) -> u32 {
-        let mut steps = 0;
+        let (mut steps, vehicles) = (0, self.game.vehicles.len());
         self.sim_time = 0.0;
         if self.versus.is_some() {
             steps = self.versus_steps(dt);
@@ -906,6 +906,10 @@ impl App {
             self.sim_time = macroquad::miniquad::date::now() - start;
             self.trail.alpha = self.accum / DT;
             self.record_result();
+        }
+        // One left for good (downed, or drove off): the numbers after it moved up, so ours may be another's.
+        if self.game.vehicles.len() < vehicles {
+            self.vehicle = None;
         }
         if !self.paused {
             self.effects.retain_mut(|e| {

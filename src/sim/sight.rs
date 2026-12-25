@@ -14,8 +14,12 @@ pub struct Sight {
 }
 
 impl Sight {
-    pub(super) fn new(map: &Map, from: P, own: Option<usize>) -> Sight {
-        let len = (map.w.hypot(map.h) / SIGHT_STEP) as usize + 2;
+    /// Steps along a ray to cover `reach` metres.
+    pub(super) fn steps(map: &Map, reach: f32) -> usize {
+        (reach.min(map.w.hypot(map.h)) / SIGHT_STEP) as usize + 2
+    }
+
+    pub(super) fn new(map: &Map, from: P, own: Option<usize>, len: usize) -> Sight {
         let mut seen = Vec::new();
         if !map.elev.h.is_empty() {
             seen = vec![false; RAYS * len];

@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 /// Cells a driver may look at per path; a longer trip is finished by the next path.
-const SEARCH_CELLS: usize = 80_000;
+const SEARCH_CELLS: usize = 40_000;
 
 /// Battleship length and beam in metres, for placing and for the model.
 pub const HULL: (f32, f32) = (150.0, 18.0);
@@ -90,6 +90,8 @@ pub struct Vehicle {
     /// Way points for drivers, the next one last.
     path: Vec<P>,
     path_to: P,
+    /// The way ends before the goal: from there, look again.
+    cut: bool,
     patrol: f32,
     pub paid: i32,
 }
@@ -104,13 +106,15 @@ impl Vehicle {
 
 impl Vehicle {
     fn new(kind: VKind, pos: P, ammo: u32) -> Vehicle {
-        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, docked: false, gone: false, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), patrol: 0.0, paid: 0 }
+        Vehicle { kind, pos, post: pos, stance: Stance::Guard, heading: 0.0, aim: None, ammo, reloads: 0, docked: false, gone: false, passengers: 0, away: 0.0, rearm: 0.0, cooldown: 0.0, clock: 0.0, goal: pos, think: 0.0, path: Vec::new(), path_to: p(-1e9, 0.0), cut: false, patrol: 0.0, paid: 0 }
     }
 }
 
 impl Game {
     fn stats(&self, kind: VKind) -> crate::tuning::VStats {
-        self.tune.vehicles[kind as usize]
+        let s = self.tune.vehicles[kind as usize];
+        // Loading starts and ends in different steps: a time of 0 from the control panel would never end.
+        crate::tuning::VStats { rearm: s.rearm.max(DT), ..s }
     }
 
     /// People riding right now; they count as saved.
@@ -333,7 +337,9 @@ impl Game {
                 let cost = g + if diagonal { nav::DIAGONAL } else { STRAIGHT };
                 if came.get(&n).map_or(true, |old| cost < old.1) {
                     came.insert(n, (c, cost));
-                    open.push(Reverse((cost + h(n), n)));
+                    // Counting the straight line double heads for the goal instead of looking all round: a fifth
+                    // of the cells, for ways a tenth longer.
+                    open.push(Reverse((cost + 2 * h(n), n)));
                 }
             });
         }
@@ -377,18 +383,23 @@ impl Game {
         z == 0 || self.zones[z - 1].breached
     }
 
-    /// The crowd worth driving to: many people, not too far.
-    fn crowd(&self, from: P, post: P, within: f32) -> Option<P> {
-        let step = (self.civs.len() / 150).max(1);
-        let score = |q: P| self.civs.iter().filter(|c| c.pos.dist(q) < 40.0).count() as f32 / (1.0 + from.dist(q) / 200.0);
-        self.civs
-            .iter()
-            .step_by(step)
-            .map(|c| c.pos)
-            .filter(|&q| q.dist(post) <= within && self.exposed(q))
-            .map(|q| (score(q), q))
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|a| a.1)
+    /// The crowd worth driving to: many people, not too far. Counted by 30 m square in one pass: counting
+    /// everyone again around 150 of them stopped a big city for 45 ms.
+    fn crowd(&self, from: P) -> Option<P> {
+        let (w, h) = self.bucket_dims();
+        let mut squares = vec![(0.0f32, from); w * h];
+        for q in self.civs.iter().map(|c| c.pos).filter(|&q| self.exposed(q)) {
+            let s = &mut squares[self.bucket(q)];
+            *s = (s.0 + 1.0, q);
+        }
+        squares.into_iter().filter(|s| s.0 > 0.0).map(|(n, q)| (n / (1.0 + from.dist(q) / 200.0), q)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|a| a.1)
+    }
+
+    /// Where a driver leaves town: chosen once. The closest edge moves with the driver, so asking for it on
+    /// every step meant a new search every 15 m.
+    fn way_out(&self, v: &Vehicle) -> P {
+        let edge = v.goal.x <= 0.0 || v.goal.y <= 0.0 || v.goal.x >= self.map.w - 0.2 || v.goal.y >= self.map.h - 0.2;
+        if edge { v.goal } else { self.off_map(v.pos) }
     }
 
     fn off_map(&self, from: P) -> P {
@@ -410,7 +421,9 @@ impl Game {
     fn middle(&self, zone: usize) -> P {
         let poly = &self.zones[zone].poly;
         let n = poly.len() as f32;
-        p(poly.iter().map(|q| q.x).sum::<f32>() / n, poly.iter().map(|q| q.y).sum::<f32>() / n)
+        let mid = p(poly.iter().map(|q| q.x).sum::<f32>() / n, poly.iter().map(|q| q.y).sum::<f32>() / n);
+        // The middle of an L or a C lies outside it.
+        self.nearest_cell(mid, mid, |c| self.inside[c] as usize == zone + 1 && self.walkable(c)).unwrap_or(mid)
     }
 
     /// Let riders off on the zone's side of the wall.
@@ -480,8 +493,8 @@ impl Game {
                 }
             } else {
                 // No zone left (or a medivac): out of town, where they are saved for good.
-                v.goal = self.off_map(v.pos);
-                let stuck = bus && v.path.is_empty() && v.path_to.dist(v.goal) < 3.0;
+                v.goal = if bus { self.way_out(v) } else { self.off_map(v.pos) };
+                let stuck = bus && v.path.is_empty() && !v.cut && v.path_to.dist(v.goal) <= 3.0;
                 if v.pos.dist(v.goal) < 20.0 || stuck {
                     self.airlifted += v.passengers;
                     (v.passengers, v.clock) = (0, 0.0);
@@ -493,7 +506,7 @@ impl Game {
         } else if v.think <= 0.0 {
             v.think = 2.0;
             // On GUARD too: the nearest exposed group anywhere on the stage.
-            match self.crowd(v.pos, v.post, f32::MAX) {
+            match self.crowd(v.pos) {
                 Some(q) => v.goal = q,
                 // Nobody left to fetch: leave with what it has.
                 None if v.passengers > 0 => v.clock = s.rearm,
@@ -505,7 +518,11 @@ impl Game {
     fn shoot(&mut self, v: &mut Vehicle, k: VKind) {
         let s = self.stats(k);
         v.cooldown -= DT;
-        if v.cooldown > 0.0 || v.ammo == 0 || v.rearm > 0.0 {
+        if v.ammo == 0 || v.rearm > 0.0 {
+            // Shots do not pile up while it loads.
+            v.cooldown = v.cooldown.max(DT);
+        }
+        if v.cooldown > 0.0 {
             return;
         }
         let ship = k == VKind::Battleship;
@@ -567,6 +584,21 @@ impl Game {
         }
     }
 
+    /// The ground went from under some drivers (a fallen bridge, rubble): they end up on the closest street.
+    pub(super) fn rescue_drivers(&mut self) {
+        for i in 0..self.vehicles.len() {
+            let v = &self.vehicles[i];
+            if v.away > 0.0 || v.kind.flies() || v.kind == VKind::Battleship || self.open_terrain(self.cell(v.pos)) {
+                continue;
+            }
+            if let Some(q) = self.nearest_cell(v.pos, v.pos, |c| self.walkable(c)) {
+                let v = &mut self.vehicles[i];
+                (v.pos, v.path_to) = (q, p(-1e9, 0.0));
+                v.path.clear();
+            }
+        }
+    }
+
     fn crush(&mut self, at: P, radius: f32) {
         let mut under = Vec::new();
         self.zombies_near(at, radius, |i, _| {
@@ -605,7 +637,7 @@ impl Game {
                 self.shoot(v, k);
                 if matches!(k, VKind::Helicopter | VKind::Apc) && v.ammo == 0 && v.reloads > 0 && v.rearm <= 0.0 {
                     v.reloads -= 1;
-                    v.rearm = if k == VKind::Apc { APC_RELOAD } else { self.tune.heli_reload };
+                    v.rearm = if k == VKind::Apc { APC_RELOAD } else { self.tune.heli_reload.max(DT) };
                 }
                 // Out of loads: the APC has to drive home.
                 let dry = k == VKind::Apc && v.ammo == 0 && v.reloads == 0 && (v.rearm <= 0.0 || v.docked);
@@ -640,8 +672,8 @@ impl Game {
                 let mut hold = false;
                 if dry && self.haven(v.pos).is_none() {
                     // No intact zone left to load at: off the map for good, as far as the streets go.
-                    v.goal = self.off_map(v.pos);
-                    v.gone = v.pos.dist(v.goal) <= 30.0 || v.path.is_empty() && v.path_to.dist(v.goal) <= 3.0;
+                    v.goal = self.way_out(v);
+                    v.gone = v.pos.dist(v.goal) <= 30.0 || v.path.is_empty() && !v.cut && v.path_to.dist(v.goal) <= 3.0;
                 } else if dry {
                     if let Some((z, d)) = self.haven(v.pos) {
                         v.goal = self.middle(z);
@@ -680,9 +712,11 @@ impl Game {
                 let r = self.tune.gunship_orbit;
                 to = p(v.goal.x + r * a.cos(), v.goal.y + r * a.sin());
             } else if !k.flies() {
-                if may_path && v.pos.dist(v.goal) > CELL && (v.path_to.dist(v.goal) > 15.0 || v.path.is_empty() && v.path_to.dist(v.goal) > 3.0) {
+                if may_path && v.pos.dist(v.goal) > CELL && (v.path_to.dist(v.goal) > 15.0 || v.path.is_empty() && (v.cut || v.path_to.dist(v.goal) > 3.0)) {
                     v.path = self.drive_path(v.pos, v.goal);
                     v.path_to = v.goal;
+                    // An empty way is not cut: this is as close as it gets.
+                    v.cut = v.path.first().is_some_and(|q| q.dist(v.goal) > 2.0 * CELL);
                     may_path = false;
                 }
                 // A wall or a fallen bridge may have appeared on the way.
@@ -755,6 +789,86 @@ mod tests {
             g.step();
         }
         g.phase = Phase::Battle;
+    }
+
+    /// Stage 4 of Paris is wider than one search.
+    #[test]
+    fn a_driver_gets_to_the_other_end_of_town() {
+        let (map, _) = crate::load_map("paris").unwrap();
+        let mut g = Game::new_stage(map.clone(), crate::sim::civ_base(&map), 1, 4);
+        let far = |g: &Game, way: f32| g.civs.iter().map(|c| c.pos).max_by(|a, b| (way * (a.x + a.y)).total_cmp(&(way * (b.x + b.y)))).unwrap();
+        let (from, to) = (far(&g, -1.0), far(&g, 1.0));
+        g.civs.truncate(1);
+        g.index_zombies();
+        g.vehicles.push(Vehicle::new(VKind::Bulldozer, from, 0));
+        g.order_vehicle(0, to);
+        for _ in 0..(900.0 / DT) as usize {
+            g.run_vehicles();
+        }
+        let left = g.vehicles[0].pos.dist(to);
+        assert!(left < 10.0, "stopped {left:.0} m short of a trip of {:.0} m", from.dist(to));
+    }
+
+    /// A long building stands between a dry APC and the east edge.
+    #[test]
+    fn leaving_town_takes_one_search() {
+        let mut g = Game::new(Map::parse("zmap 1\nname T\nsize 600 600\nB 12 560 60 585 60 585 540 560 540\n").unwrap(), 1, 1);
+        g.index_zombies();
+        g.vehicles.push(Vehicle::new(VKind::Apc, p(500.0, 300.0), 0));
+        let (mut ways, mut last) = (0, g.vehicles[0].path_to);
+        for _ in 0..(120.0 / DT) as usize {
+            g.run_vehicles();
+            let Some(v) = g.vehicles.first() else { break };
+            ways += (v.path_to != last) as usize;
+            last = v.path_to;
+        }
+        assert!(g.vehicles.is_empty() && ways == 1, "{ways} ways worked out");
+    }
+
+    #[test]
+    fn shots_do_not_pile_up_while_a_helicopter_loads() {
+        let mut g = field(&[Card::Vehicle(VKind::Helicopter)], 1);
+        g.time = 20.0;
+        horde(&mut g, p(120.0, 400.0), 800);
+        g.use_card(Card::Vehicle(VKind::Helicopter), p(125.0, 380.0), p(125.0, 380.0)).unwrap();
+        let (mut last, mut most, mut loads) = (g.vehicles[0].ammo, 0, 0);
+        for _ in 0..(60.0 / DT) as usize {
+            g.zombies.iter_mut().for_each(|z| z.damage = -1e9);
+            run(&mut g, DT);
+            let ammo = g.vehicles[0].ammo;
+            if ammo > last {
+                loads += 1;
+                last = g.stats(VKind::Helicopter).ammo;
+            }
+            most = most.max(last - ammo);
+            last = ammo;
+        }
+        assert!(loads > 0 && most <= 5, "{most} rounds in one step after {loads} loads");
+    }
+
+    /// The control panel goes down to 0 seconds.
+    #[test]
+    fn a_reload_time_of_zero_means_at_once() {
+        for k in [VKind::Helicopter, VKind::Tank, VKind::Apc] {
+            let mut g = field(&[Card::Vehicle(k)], 1);
+            g.phase = Phase::Planning;
+            g.cash = 10_000;
+            g.add_wall(vec![p(60.0, 300.0), p(140.0, 300.0), p(140.0, 380.0), p(60.0, 380.0)], true).unwrap();
+            g.phase = Phase::Battle;
+            g.time = 20.0;
+            (g.tune.heli_reload, g.tune.heli_reloads) = (0.0, 100);
+            (g.tune.vehicles[k as usize].rearm, g.tune.vehicles[k as usize].ammo) = (0.0, 2);
+            horde(&mut g, p(120.0, 470.0), 50);
+            g.use_card(Card::Vehicle(k), p(125.0, 395.0), p(125.0, 395.0)).unwrap();
+            let (mut fired, mut last) = (0, g.vehicles[0].ammo);
+            for _ in 0..(60.0 / DT) as usize {
+                g.zombies.iter_mut().for_each(|z| z.damage = -1e9);
+                run(&mut g, DT);
+                fired += last.saturating_sub(g.vehicles[0].ammo);
+                last = g.vehicles[0].ammo;
+            }
+            assert!(fired >= 12, "{}: {fired} rounds in a minute", k.name());
+        }
     }
 
     #[test]

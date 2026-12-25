@@ -324,7 +324,7 @@ pub enum Fx {
 
 /// Behind a lock rather than a `RefCell` so that threads can share the game while zombies walk.
 #[derive(Default)]
-struct SightCache(Mutex<HashMap<[u32; 3], Arc<Sight>>>);
+struct SightCache(Mutex<HashMap<[u32; 4], Arc<Sight>>>);
 
 impl Clone for SightCache {
     fn clone(&self) -> Self {
@@ -588,6 +588,9 @@ mod stage_and_tuning_tests;
 
 #[cfg(test)]
 mod review_tests;
+
+#[cfg(test)]
+mod bug_tests;
 
 #[cfg(test)]
 mod horde_bench;

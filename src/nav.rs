@@ -102,17 +102,17 @@ pub(super) struct Sweep {
 }
 
 impl Game {
-    fn bucket_dims(&self) -> (usize, usize) {
+    pub(super) fn bucket_dims(&self) -> (usize, usize) {
         ((self.map.w / BUCKET) as usize + 1, (self.map.h / BUCKET) as usize + 1)
     }
 
-    fn bucket(&self, q: P) -> usize {
+    pub(super) fn bucket(&self, q: P) -> usize {
         let (w, h) = self.bucket_dims();
         ((q.y / BUCKET) as usize).min(h - 1) * w + ((q.x / BUCKET) as usize).min(w - 1)
     }
 
     /// Can `a` see `b`: no building, water or standing wall in between.
-    fn clear(&self, a: P, b: P) -> bool {
+    pub(super) fn clear(&self, a: P, b: P) -> bool {
         let n = (a.dist(b) / CELL).ceil().max(1.0) as usize;
         (1..n).all(|i| {
             let t = i as f32 / n as f32;
@@ -439,7 +439,7 @@ impl Game {
             }
             // A few glances: a crowd behind a wall is not worth checking one by one.
             looks += 1;
-            seen.is_none() && looks < 6
+            seen.is_none() && looks < 24
         });
         seen
     }

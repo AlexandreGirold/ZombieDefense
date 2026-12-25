@@ -150,9 +150,11 @@ impl Game {
             // of a gate has no inside neighbour, so people walking cell by cell stuck there.
             if let Some(q) = self.just_inside(c) {
                 civ.pos = q;
+                return;
             }
-            return;
-        } else if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
+            // A standalone wall has no inside: they walk on as anywhere else.
+        }
+        if !sheltered && self.to_gate[c] != UNREACHED && self.coverage_by(Ability::Broadcast, civ.pos) > 0 {
             target = self.downhill(c, &self.to_gate, false, step);
             speed = 23.4;
         } else if !sheltered && panicked && self.to_gate[c] <= self.gate_reach(civ.goal) {

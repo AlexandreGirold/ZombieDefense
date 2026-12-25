@@ -179,8 +179,12 @@ impl Game {
     }
 
     pub fn max_hp(&self, z: &Zombie) -> f32 {
-        let thick = self.horde.as_ref().is_some_and(|h| h.has(horde::ZPerk::ThickHide));
-        self.zombie_hp() * self.hp_factor(z.kind) * if thick { 1.3 } else { 1.0 }
+        self.zombie_hp() * self.thick() * self.hp_factor(z.kind)
+    }
+
+    /// What the zombie player's Thick Hide adds.
+    pub(super) fn thick(&self) -> f32 {
+        if self.horde.as_ref().is_some_and(|h| h.has(horde::ZPerk::ThickHide)) { 1.3 } else { 1.0 }
     }
 
     pub(super) fn hp_factor(&self, kind: Mutant) -> f32 {
@@ -336,7 +340,9 @@ impl Game {
             // Cells shared with a standing bridge stay up.
             if !self.bridges.iter().any(|o| !o.down && o.cells.binary_search(&c).is_ok()) {
                 self.terrain[c] = Terrain::Water;
-                self.wall_hp[c] = 0.0;
+                if self.wall_hp[c] > 0.0 {
+                    self.breach(c);
+                }
                 self.spikes[c] = false;
             }
         }
@@ -354,6 +360,7 @@ impl Game {
         let mut officers = std::mem::take(&mut self.officers);
         officers.retain(|o| self.terrain[self.cell(o.pos)] != Terrain::Water);
         self.officers = officers;
+        self.rescue_drivers();
         self.dirty = true;
         self.index_zombies();
     }

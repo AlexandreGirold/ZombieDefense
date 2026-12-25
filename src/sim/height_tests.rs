@@ -22,9 +22,9 @@ fn hills_block_direct_fire_but_buildings_do_not() {
     let mut g = game();
     let (near, over) = (p(100.0, 50.0), p(500.0, 50.0));
     // A 30 m building stands between `near` and x = 250; nothing but the ridge hides `over`.
-    assert!(g.line_of_sight(near, p(240.0, 50.0), None) && g.sight(near, None).sees(p(240.0, 50.0)));
+    assert!(g.line_of_sight(near, p(240.0, 50.0), None) && g.sight(near, None, 600.0).sees(p(240.0, 50.0)));
     assert!(!g.line_of_sight(near, over, None), "ridge between");
-    assert!(!g.sight(near, None).sees(over));
+    assert!(!g.sight(near, None, 600.0).sees(over));
     // Tank shells pick only what the tank sees; arcing fire picks anything.
     g.spawn_zombie(over);
     g.index_zombies();

@@ -753,7 +753,7 @@ fn top_lines(app: &App) -> (String, String, Color) {
         None => (format!("{now:.0}%"), INK),
     };
     // Rounded down, so a loss never reads as meeting the need.
-    let safe = format!("CIVILIANS LEFT {:.0}% (BEHIND WALLS {walls}) - NEED 4% - ZONES {}/{}", g.saved_percent().floor(), g.zone_count(), g.max_zones());
+    let safe = format!("CIVILIANS LEFT {:.0}% (BEHIND WALLS {walls}) - NEED {:.0}% - ZONES {}/{}", g.saved_percent().floor(), if app.versus.is_some() { crate::sim::horde::save_goal(g) } else { 4.0 }, g.zone_count(), g.max_zones());
     (cov, safe, color)
 }
 

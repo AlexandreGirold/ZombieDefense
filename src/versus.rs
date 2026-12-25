@@ -398,6 +398,10 @@ impl App {
             }
             return r;
         };
+        // The other side drops what it cannot read (a wall of more than 64 corners): so must we.
+        if Cmd::decode(&cmd.encode()).as_ref() != Some(&cmd) {
+            return Err("Too many corners for a two-player game");
+        }
         match v.stage {
             Stage::Planning if v.defending() && !v.ready => {
                 v.log.push(cmd.clone());
@@ -677,6 +681,12 @@ impl App {
             return;
         }
         link::close();
+        // No round was set up: the city is still the player's own, plan and all.
+        if std::mem::take(&mut self.round_seed) == 0 {
+            return;
+        }
+        // The match had its own numbers.
+        self.game.tune = Default::default();
         let game = Game::new_stage(self.map.clone(), crate::sim::civ_base(&self.map), crate::SEED, self.game.stage);
         self.restore(game);
     }
@@ -737,6 +747,9 @@ impl App {
             VAct::Next if v.stage == Stage::Over => {
                 if v.seat == 2 {
                     v.out.push("next".into());
+                } else if v.peer_at + 40 < self.game.tick {
+                    // A slower computer has not seen the end yet: the next round would wipe its result.
+                    self.say(Err("Wait: the other player's game is still finishing"));
                 } else {
                     let d = 3 - v.defender;
                     self.new_round(d);
@@ -903,7 +916,7 @@ impl App {
             ]),
             Stage::Planning => top(&[(format!("ROUND {} - {role}: keep {:.0}% alive, then READY", v.round, save_goal(&self.game)), green)]),
             Stage::Battle => {
-                let mut lines = vec![(format!("{}:{:02}   safe {:.0}% (goal {:.0}%)   {role}", left / 60, left % 60, self.game.saved_percent(), save_goal(&self.game)), INK)];
+                let mut lines = vec![(format!("{}:{:02}   safe {:.0}% (goal {:.0}%)   {role}", left / 60, left % 60, self.game.saved_percent().floor(), save_goal(&self.game)), INK)];
                 if let Some(h) = self.game.horde.as_ref().filter(|_| zombie) {
                     lines.push((format!("Brains {}   zombies {}", h.brains, self.game.zombies.len()), gold));
                 }

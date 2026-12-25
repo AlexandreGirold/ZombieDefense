@@ -75,7 +75,7 @@ impl Game {
         let bh = (self.map.h / BUCKET) as usize + 1;
         let (x0, x1) = (((at.x - radius).max(0.0) / BUCKET) as usize, (((at.x + radius) / BUCKET) as usize).min(bw - 1));
         let (y0, y1) = (((at.y - radius).max(0.0) / BUCKET) as usize, (((at.y + radius) / BUCKET) as usize).min(bh - 1));
-        let hp = self.zombie_hp();
+        let hp = self.zombie_hp() * self.thick();
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let b = y * bw + x;
@@ -106,10 +106,12 @@ impl Game {
         })
     }
 
-    /// What a fixed gun sees, worked out once per place.
-    pub fn sight(&self, at: P, own: Option<usize>) -> Arc<Sight> {
-        let key = [at.x.to_bits(), at.y.to_bits(), own.map_or(0, |o| o as u32 + 1)];
-        self.sights.0.lock().unwrap().entry(key).or_insert_with(|| Arc::new(Sight::new(&self.map, at, own))).clone()
+    /// What a fixed gun sees out to `reach`, worked out once per place. Over the whole of a big city it
+    /// would cost 2 ms and half a megabyte a gun.
+    pub fn sight(&self, at: P, own: Option<usize>, reach: f32) -> Arc<Sight> {
+        let len = Sight::steps(&self.map, reach);
+        let key = [at.x.to_bits(), at.y.to_bits(), own.map_or(0, |o| o as u32 + 1), len as u32];
+        self.sights.0.lock().unwrap().entry(key).or_insert_with(|| Arc::new(Sight::new(&self.map, at, own, len))).clone()
     }
 
     /// Is the flat line from a roof gun to `b` free of buildings? Only the rail bolt cares.
@@ -138,7 +140,7 @@ impl Game {
     /// Nearest zombie in the ring [min, max] (and cone) that can be seen.
     pub(super) fn find_target(&self, u: &Unit, min: f32, max: f32, cone: Option<f32>, need_sight: bool) -> Option<usize> {
         // Guns on roofs never move, so their view is kept; vehicles look as they go.
-        let sight = (need_sight && u.building.is_some()).then(|| self.sight(u.pos, u.building));
+        let sight = (need_sight && u.building.is_some()).then(|| self.sight(u.pos, u.building, max));
         // Search close first so dense hordes do not cost a full-range scan.
         // Snipers look over their whole cone at once: any mutant beats a nearer plain zombie.
         let sniper = u.kind == Kind::Sniper;
@@ -149,8 +151,9 @@ impl Game {
                 let z = self.zombies[i].pos;
                 let key = if sniper && self.zombies[i].kind == Mutant::Plain { d + 1e7 } else { d };
                 if d >= min && key < found[7].0 && cone.map_or(true, |half| angle_between((z.y - u.pos.y).atan2(z.x - u.pos.x), u.aim) <= half)
-                    // Checked here, or eight zombies behind a house would hide the one in the street.
+                    // Checked here, or eight zombies behind a house or a hill would hide the one in the street.
                     && (u.kind != Kind::Railgun || self.bolt_clear(u.pos, z, u.building))
+                    && sight.as_ref().map_or(true, |s| s.sees(z))
                 {
                     found[7] = (key, i);
                     found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -159,7 +162,7 @@ impl Game {
             });
             for &(_, i) in found.iter().filter(|f| f.1 != usize::MAX) {
                 let z = self.zombies[i].pos;
-                if !need_sight || sight.as_ref().map_or_else(|| self.line_of_sight(u.pos, z, None), |s| s.sees(z)) {
+                if !need_sight || sight.is_some() || self.line_of_sight(u.pos, z, None) {
                     return Some(i);
                 }
             }
@@ -191,7 +194,11 @@ impl Game {
                 continue;
             }
             u.cooldown -= DT;
-            if u.cooldown > 0.0 || self.horde.as_ref().is_some_and(|h| h.jammed(u.pos)) {
+            if self.horde.as_ref().is_some_and(|h| h.jammed(u.pos)) {
+                // Shots do not pile up while it is jammed.
+                u.cooldown = u.cooldown.max(DT);
+            }
+            if u.cooldown > 0.0 {
                 continue;
             }
             if u.ammo == 0 {
@@ -296,7 +303,7 @@ impl Game {
         let d = u.pos.dist(target).max(0.1);
         let at = |l: f32| p(u.pos.x + (target.x - u.pos.x) * l / d, u.pos.y + (target.y - u.pos.y) * l / d);
         let own = (self.inside[self.cell(u.pos)] as usize).checked_sub(1);
-        let sight = self.sight(u.pos, u.building);
+        let sight = self.sight(u.pos, u.building, range);
         let mut len = 0.0;
         while len + STEP <= range {
             let q = at(len + STEP);
@@ -562,7 +569,7 @@ impl Game {
                 self.hazards.push(Hazard { at: b.at, radius: b.radius, left, effect: b.effect, wild: b.automatic(), by: b.by });
                 if matches!(b.effect, Effect::Fire(..)) {
                     self.ignite(b.at, b.radius);
-                    self.light_fuel(&b);
+                    self.light_fuel(b.at, b.radius);
                 }
                 continue;
             }
@@ -600,17 +607,17 @@ impl Game {
                     self.wear_held(&b);
                 }
             }
-            self.light_fuel(&b);
+            self.light_fuel(b.at, b.radius);
         }
     }
 
     /// Fuel buildings touched by a blast or fire go up half a second later, zone or no zone.
-    pub(super) fn light_fuel(&mut self, b: &Blast) {
+    pub(super) fn light_fuel(&mut self, at: P, radius: f32) {
         let w = self.tune.weapons[tuning::FUEL];
         let gas = self.has(Perk::CollapseGas);
         for s in &mut self.specials {
             let poly = &self.map.buildings[s.building].poly;
-            if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, b.at) || Self::edges(poly, true).any(|(p, q)| segment_dist(b.at, p, q) <= b.radius)) {
+            if s.ability == Ability::Explosive && !s.destroyed && (point_in(poly, at) || Self::edges(poly, true).any(|(p, q)| segment_dist(at, p, q) <= radius)) {
                 (s.destroyed, s.active) = (true, false);
                 if gas {
                     self.hazards.push(Hazard { by: By::Nobody, wild: false, at: s.pos, radius: s.radius, left: 8.0, effect: Effect::Gas(8.0) });

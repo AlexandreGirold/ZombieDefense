@@ -1306,7 +1306,7 @@ pub fn seen(g: &Game, u: &Unit, lo: f32, hi: f32) -> Seen {
     let size = (hi / 150.0).max(RANGE_CELL);
     let first = |v: f32| ((v - hi).max(0.0) / size) as usize;
     let last = |v: f32, edge: f32| ((v + hi).min(edge) / size).ceil() as usize;
-    let sight = g.sight(u.pos, u.building);
+    let sight = g.sight(u.pos, u.building, hi);
     let mut runs: Vec<(f32, f32, f32)> = Vec::new();
     for y in first(u.pos.y)..last(u.pos.y, g.map.h) {
         for x in first(u.pos.x)..last(u.pos.x, g.map.w) {
