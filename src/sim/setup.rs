@@ -40,7 +40,7 @@ pub fn civ_base(map: &Map) -> usize {
     let km2 = map.stages.first().map_or(map.w * map.h, |s| area(s)) / 1e6;
     // A wide open first stage (Kotka's, 2 km2) is far harder to hold than a district of the same crowd.
     let most = if km2 > 1.0 { tuning::OPEN_STAGE_ONE_PEOPLE } else { tuning::STAGE_ONE_PEOPLE_MAX };
-    ((90_000.0 * km2) as usize).clamp(15_000, most)
+    ((70_000.0 * km2) as usize).clamp(12_000, most)
 }
 
 pub fn starting_cash(civs: usize, tune: &Tuning) -> i32 {

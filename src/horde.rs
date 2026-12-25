@@ -11,11 +11,11 @@ pub const ROUND_SECONDS: f32 = 300.0;
 pub fn save_goal(g: &Game) -> f32 {
     let name = g.map.name.to_ascii_lowercase();
     let goals = if name.starts_with("helsinki") {
-        [59.0, 22.0, 5.0]
+        [66.0, 31.0, 40.0]
     } else if name.starts_with("kotka") {
-        [94.0; 3]
+        [93.0; 3]
     } else {
-        [10.0, 85.0, 97.0]
+        [26.0, 93.0, 98.0]
     };
     goals[(g.stage - 1).min(2)]
 }
@@ -176,7 +176,7 @@ impl Horde {
 pub fn versus_tune(t: &mut crate::tuning::Tuning) {
     // Slow: the bitten turn at once, and faster zombies take a city before the defender can act.
     (t.zombie_speed_min, t.zombie_speed_max) = (1.0, 2.5);
-    t.outbreak_size = 8;
+    t.outbreak_size = 6;
 }
 
 /// Every two-player city starts with the same number of hordes, whatever its size: with one, a single
@@ -365,9 +365,9 @@ mod tests {
             versus_hordes(&mut g, 7);
             assert_eq!(g.outbreaks.len(), 3, "{name}");
             let want = match name {
-                "helsinki" => 59.0,
-                "kotka" => 94.0,
-                _ => 10.0,
+                "helsinki" => 66.0,
+                "kotka" => 93.0,
+                _ => 26.0,
             };
             assert_eq!(save_goal(&g), want, "{name}");
         }

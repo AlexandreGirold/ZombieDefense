@@ -5,8 +5,8 @@ One player defends with the normal tools. The other runs the zombies.
 ## Winning
 - A round is 5 minutes. The zombies win as soon as the share of people safe or alive falls below the goal;
   the defender wins if the clock runs out above it, or the horde is wiped out.
-- The goal depends on the city and stage (1 / 2 / 3 and later): Paris 10, 85, 97%; Helsinki 59, 22, 5%;
-  Kotka 94%.
+- The goal depends on the city and stage (1 / 2 / 3 and later): Paris 26, 93, 98%; Helsinki 66, 31, 40%;
+  Kotka 93%.
 - Every city starts with 3 hordes in this mode, whatever its size.
 - Two rounds, sides swapped. More rounds won takes the match. At one each, the higher share saved by a
   defence that held wins; if both defences fell, the one that lasted longer. A lost or slow connection
@@ -24,7 +24,7 @@ One player defends with the normal tools. The other runs the zombies.
 - Every mutation and power shows a ring to both players for 3 s before it takes effect.
 
 ## Pacing
-Against a player the zombies are slow (1 to 2.5 m/s), the bitten turn at once, hordes start small (8, at
+Against a player the zombies are slow (1 to 2.5 m/s), the bitten turn at once, hordes start small (6, at
 least 40 in total). The control panel, pause, speed, retry and the next stage are off.
 
 The goals come from bot matches (`CARD=11 cargo test --release balance -- --ignored --nocapture`, a
