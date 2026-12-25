@@ -483,7 +483,19 @@ impl Game {
         }
     }
 
+    /// Does a standing wall or closed gate lie between the two points?
+    fn walled_off(&self, a: P, b: P) -> bool {
+        let n = (a.dist(b) / CELL).ceil() as u32;
+        (1..n).any(|i| {
+            let t = i as f32 / n as f32;
+            self.wall_hp[self.cell(p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))] > 0.0
+        })
+    }
+
     pub(super) fn fire_officers(&mut self) {
+        // How close a zombie gets before a foot soldier backs away, and how fast they step back.
+        const RETREAT_FROM: f32 = 25.0;
+        const RETREAT_SPEED: f32 = 4.0;
         let mut officers = std::mem::take(&mut self.officers);
         // One officer to a cell: the others fan out instead of piling up.
         let mut taken: std::collections::HashSet<usize> = officers.iter().map(|o| self.cell(o.pos)).collect();
@@ -509,7 +521,28 @@ impl Game {
             };
             // Only hunters and those coming home go through gates.
             let pass = |b: usize| if hunts || called_in { self.officer_open(b) } else { self.walkable(b) };
-            if field.len() > c && field[c] != UNREACHED && field[c] > stop {
+            // A zombie that can get at them comes first: back away from the nearest one, still firing.
+            let mut threat: Option<(f32, P)> = None;
+            self.zombies_near(o.pos, RETREAT_FROM, |i, d| {
+                if threat.is_none_or(|t| d < t.0) && !self.walled_off(o.pos, self.zombies[i].pos) {
+                    threat = Some((d, self.zombies[i].pos));
+                }
+                true
+            });
+            if let Some((mut far, z)) = threat {
+                // The next cell that is furthest from it, which also takes them round corners.
+                let mut to = None;
+                self.neighbors(c, |_, b| pass(b) && !taken.contains(&b), |n| {
+                    let d = self.center(n).dist(z);
+                    if d > far {
+                        (far, to) = (d, Some(n));
+                    }
+                });
+                if let Some(n) = to {
+                    taken.insert(n);
+                    o.pos = self.advance(o.pos, self.center(n), RETREAT_SPEED * DT, |_, b| pass(b));
+                }
+            } else if field.len() > c && field[c] != UNREACHED && field[c] > stop {
                 // Coming home they file past each other, or the first one in would plug the gate.
                 if let Some(n) = self.downhill(c, field, false, |_, b| pass(b) && (called_in || !taken.contains(&b))) {
                     taken.insert(n);

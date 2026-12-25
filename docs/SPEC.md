@@ -2,6 +2,8 @@
 
 > **Balance (2026-12-24):** hunting police left the walls and Paris stage 1 got much harder for the test bot (about 17% saved against 37% guarding). Foot units fire every 0.25 s, the fastest that stays near the reference game (about 1.1 s) and the owner's "a bit faster". The bot still wins Paris 1 in 11 runs of 12, with fewer saved than at 0.1 s. A police station keeps the owner's 1 officer every 2 s, up to 100.
 
+> **Owner request (2026-12-25):** police, paratroopers and militia back away slowly while firing as zombies get closer (our numbers: from 25 m, at 4 m/s; a zombie behind a standing wall does not move them).
+
 > **Owner request (2026-12-24):** foot soldiers hunt zombies however far away. Police and paratroopers now start on Pursue (Guard is the choice), militia always hunt, and every foot unit fires every 0.35 s instead of 0.5 s (our number; I found none published for the reference game). Hunters now go for the nearest zombie first and stop about 40 m short, because going past the besiegers made Paris much harder for the test bot.
 
 > **Owner request (2026-12-24):** police on Pursue leave the safe zone and hunt. Officers, paratroopers and Seek & Destroy use gates both ways (zombies still have to break them), close to about 40 m. Police told to Guard again walk back inside.

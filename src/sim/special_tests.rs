@@ -230,6 +230,23 @@ fn pursuing_police_leave_by_the_gate_and_kill_far_from_the_zone() {
 }
 
 #[test]
+fn foot_soldiers_back_away_slowly_and_keep_firing() {
+    let mut g = game(Ability::Police);
+    g.outbreaks.clear();
+    g.officers.push(Officer { pos: p(400.0, 400.0), cooldown: 0.0, dead: false, station: 0, medic_used: false });
+    g.spawn_zombie(p(415.0, 400.0));
+    // Too tough to drop, so it stays a threat.
+    (g.zombies[0].stun, g.zombies[0].damage) = (1e9, -1000.0);
+    g.index_zombies();
+    for _ in 0..(1.0 / DT) as usize {
+        g.fire_officers();
+    }
+    let x = g.officers[0].pos.x;
+    assert!((394.0..398.0).contains(&x), "{x}");
+    assert!(g.zombies[0].damage > -1000.0);
+}
+
+#[test]
 fn police_send_officers_who_walk_to_the_attacked_wall() {
     let mut g = game(Ability::Police);
     enclose(&mut g);
