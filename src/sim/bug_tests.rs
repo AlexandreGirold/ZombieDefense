@@ -27,7 +27,6 @@ fn run(g: &mut Game, seconds: f32) {
         (g.stalled, g.phase) = (0.0, Phase::Battle);
         g.step();
     }
-    println!("{open} looks with a zombie in the open, {missed} saw nothing: {:.1}%", 100.0 * missed as f32 / open.max(1) as f32);
 }
 
 /// cargo test big_battle -- --ignored --nocapture
@@ -232,6 +231,7 @@ fn overlooked() {
             missed += (any && g.scare(c.pos).is_none()) as u32;
         }
     }
+    println!("{open} looks with a zombie in the open, {missed} saw nothing: {:.1}%", 100.0 * missed as f32 / open.max(1) as f32);
 }
 
 #[test]
