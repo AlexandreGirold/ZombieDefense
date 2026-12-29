@@ -60,7 +60,6 @@ fn big_battle() {
         }
         let all = steps.iter().map(|s| s.0).sum::<f32>() / steps.len() as f32;
         steps.sort_by(|a, b| b.0.total_cmp(&a.0));
-        println!("stage {stage}, {} guns: {all:.0} ms a step, the slowest {}", g.units.len(), steps.iter().take(5).map(|s| format!("{:.0} ms at {:.2} s", s.0, s.1)).collect::<Vec<_>>().join(", "));
     }
 }
 
@@ -231,7 +230,6 @@ fn overlooked() {
             missed += (any && g.scare(c.pos).is_none()) as u32;
         }
     }
-    println!("{open} looks with a zombie in the open, {missed} saw nothing: {:.1}%", 100.0 * missed as f32 / open.max(1) as f32);
 }
 
 #[test]
@@ -330,4 +328,22 @@ fn a_step_done_in_parts_ends_like_a_whole_one() {
         (g.time, g.civs.len(), g.zombies.iter().map(|z| (z.pos.x, z.pos.y)).collect::<Vec<_>>())
     };
     assert_eq!(run(false), run(true));
+}
+
+#[test]
+fn the_long_steps_of_a_huge_horde_do_not_jump_a_wall() {
+    let mut g = quiet(test_map(), vec![civ(115.0, 115.0)]);
+    g.add_wall(vec![p(80.0, 80.0), p(150.0, 80.0), p(150.0, 150.0), p(80.0, 150.0)], true).unwrap();
+    g.start();
+    g.spawn_zombie(p(115.0, 170.0));
+    g.step();
+    let zombie = g.zombies[0];
+    // Every stride from 4 to 12 m, from every distance just short of the wall.
+    for speed in (80..=240).step_by(5) {
+        for k in 0..200 {
+            let mut z = Zombie { pos: p(115.0, 153.5 + k as f32 * 0.1), dir: p(0.0, -1.0), lock: 0.0, ..zombie };
+            g.lurch(&mut z, k, &g.prey, speed as f32);
+            assert_eq!(g.inside[g.cell(z.pos)], 0, "from {} at {speed} m/s", 153.5 + k as f32 * 0.1);
+        }
+    }
 }

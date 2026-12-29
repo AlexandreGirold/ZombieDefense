@@ -324,8 +324,7 @@ impl Game {
         let next = p(z.pos.x + z.dir.x * step, z.pos.y + z.dir.y * step);
         let n = self.cell(next);
         // A long step must not jump a wall.
-        let half = self.cell(p(z.pos.x + z.dir.x * step * 0.5, z.pos.y + z.dir.y * step * 0.5));
-        if (n == c || self.walkable(n)) && (step <= CELL || half == c || self.walkable(half)) {
+        if (n == c || self.walkable(n)) && (step <= CELL || self.clear(z.pos, next)) {
             z.pos = self.clamp(next);
         } else {
             z.dir = want;
