@@ -409,8 +409,13 @@ impl Game {
         Ok(c)
     }
 
+    /// The zone whose wall is under `at`.
+    pub(super) fn zone_on_wall(&self, at: P) -> Option<usize> {
+        self.gate_cells(at).first().map(|&c| self.wall_zone[c] as usize)
+    }
+
+    /// As above, or the zone `at` is inside of.
     pub(super) fn zone_at_wall(&self, at: P) -> Option<usize> {
-        let near = self.gate_cells(at).first().map(|&c| self.wall_zone[c] as usize);
-        near.or_else(|| (self.inside[self.cell(at)] as usize).checked_sub(1))
+        self.zone_on_wall(at).or_else(|| (self.inside[self.cell(at)] as usize).checked_sub(1))
     }
 }

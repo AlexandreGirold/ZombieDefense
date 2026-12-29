@@ -149,6 +149,9 @@ pub struct App {
     pub paused: bool,
     pub speed: f32,
     accum: f32,
+    /// The longest a lost city of this stage had lasted before this try; `longest` keeps them for this visit.
+    pub best_time: Option<f32>,
+    longest: std::collections::HashMap<(String, usize), f32>,
     /// Steps owed to the battle clock, and whether the last one took more than a frame.
     due: u32,
     spread: bool,
@@ -344,6 +347,8 @@ impl App {
             paused: false,
             speed: 1.0,
             accum: 0.0,
+            best_time: None,
+            longest: Default::default(),
             due: 0,
             spread: false,
             message: None,
@@ -785,6 +790,11 @@ impl App {
     fn record_result(&mut self) {
         let Some(city) = self.city_id().filter(|_| matches!(self.game.phase, Phase::Won | Phase::Lost)) else { return };
         let (won, adaptive) = (self.game.phase == Phase::Won, self.game.rules.mode == Mode::Adaptive);
+        let longest = self.longest.entry((self.game.map.name.clone(), self.game.stage)).or_insert(0.0);
+        self.best_time = Some(*longest).filter(|&t| t > 0.0 && !won);
+        if !won {
+            *longest = longest.max(self.game.time);
+        }
         if adaptive {
             self.progress.settle(city, won);
         }
@@ -1090,6 +1100,7 @@ impl App {
         let mouse = [MouseButton::Left, MouseButton::Right, MouseButton::Middle].into_iter().any(|b| is_mouse_button_pressed(b) || is_mouse_button_released(b));
         if self.game.mid_step() && (mouse || !get_keys_pressed().is_empty()) {
             self.game.step();
+            self.record_result();
         }
         let planning = self.game.phase == Phase::Planning;
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);

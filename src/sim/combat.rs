@@ -446,6 +446,10 @@ impl Game {
                 }
             }
             By::Tally(row) => self.tally[row] += kills,
+            By::Vehicle(k) => {
+                self.tally[3] += kills;
+                self.vehicle_kills[k as usize] += kills;
+            }
             By::Nobody => {}
         }
     }

@@ -258,6 +258,8 @@ enum Event {
 }
 
 pub struct Versus {
+    /// When "Leave two players" was last clicked.
+    leaving: f64,
     /// 1 or 2, 0 until the server says.
     pub seat: u8,
     pub peer: bool,
@@ -292,7 +294,7 @@ const MAX_LEAD: u64 = 200;
 
 impl Versus {
     fn new() -> Versus {
-        Versus { seat: 0, peer: false, stage: Stage::Lobby, round: 0, defender: 1, ready: false, peer_ready: false, log: Vec::new(), peer_plan: Vec::new(), perks: Vec::new(), spots: Vec::new(), peer_zplan: Default::default(), queue: VecDeque::new(), out: Vec::new(), results: Vec::new(), tool: ZTool::Rally, drag: None, desync: false, peer_at: 0, quiet: 0.0 }
+        Versus { leaving: -10.0, seat: 0, peer: false, stage: Stage::Lobby, round: 0, defender: 1, ready: false, peer_ready: false, log: Vec::new(), peer_plan: Vec::new(), perks: Vec::new(), spots: Vec::new(), peer_zplan: Default::default(), queue: VecDeque::new(), out: Vec::new(), results: Vec::new(), tool: ZTool::Rally, drag: None, desync: false, peer_at: 0, quiet: 0.0 }
     }
 
     pub fn defending(&self) -> bool {
@@ -705,8 +707,13 @@ impl App {
             }
             return;
         }
+        // Asked twice: one stray click must not end the match.
         if a == VAct::Leave {
-            return self.leave_versus();
+            match &mut self.versus {
+                Some(v) if get_time() - v.leaving >= 3.0 => v.leaving = get_time(),
+                _ => self.leave_versus(),
+            }
+            return;
         }
         let Some(v) = &mut self.versus else { return };
         match a {
@@ -976,7 +983,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
         return out;
     }
     let act = Action::Versus;
-    let leave = button(320.0, 134.0, 170.0, 22.0, "Leave two players", "", act(VAct::Leave), false);
+    let leave = button(204.0, 4.0, 160.0, 24.0, if get_time() - v.leaving < 3.0 { "Click again: leave" } else { "Leave two players" }, "", act(VAct::Leave), false);
     match v.stage {
         Stage::Lobby => {
             if v.seat == 1 && v.peer {

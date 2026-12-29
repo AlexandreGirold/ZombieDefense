@@ -262,6 +262,15 @@ impl Game {
     pub(super) fn breach(&mut self, c: usize) {
         let at = self.center(c);
         self.breaches.push(at);
+        if let Some(z) = self.zones.get(self.wall_zone[c] as usize).filter(|_| self.fell.is_none()) {
+            let n = z.poly.len().max(1) as f32;
+            let (x, y) = z.poly.iter().fold((0.0, 0.0), |a, q| (a.0 + q.x / n, a.1 + q.y / n));
+            let side = match (at.x - x, at.y - y) {
+                (dx, dy) if dx.abs() > dy.abs() => if dx > 0.0 { "East" } else { "West" },
+                (_, dy) => if dy > 0.0 { "South" } else { "North" },
+            };
+            self.fell = Some((self.time, side, self.gate[c]));
+        }
         self.wall_hp[c] = 0.0;
         self.gate[c] = false;
         for z in [self.wall_zone[c], self.wall_zone2[c]] {

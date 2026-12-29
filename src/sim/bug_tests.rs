@@ -349,3 +349,16 @@ fn the_long_steps_of_a_huge_horde_do_not_jump_a_wall() {
         }
     }
 }
+
+#[test]
+fn refund_takes_a_zone_only_by_its_wall_and_a_fallen_wall_is_named() {
+    let mut g = quiet(test_map(), vec![civ(115.0, 115.0)]);
+    g.add_wall(vec![p(40.0, 40.0), p(200.0, 40.0), p(200.0, 200.0), p(40.0, 200.0)], true).unwrap();
+    assert!(g.refund(p(60.0, 60.0)).is_err() && g.zones.len() == 1);
+    g.start();
+    g.breach(g.cell(p(40.0, 120.0)));
+    assert_eq!(g.fell.map(|f| (f.1, f.2)), Some(("West", false)));
+    g.phase = Phase::Planning;
+    g.refund(p(40.0, 120.0)).unwrap();
+    assert!(g.zones.is_empty());
+}

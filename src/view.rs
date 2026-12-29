@@ -836,6 +836,21 @@ pub fn disc(cam: &Cam, at: P, radius: f32, color: Color) {
     draw_poly(s.x, s.y, 48, radius * cam.zoom, 0.0, color);
 }
 
+/// Thin and ragged, so the crowd under a fire stays visible.
+fn flames(cam: &Cam, at: P, radius: f32, time: f32) {
+    let s = cam.to_screen(at);
+    let rim = |i: usize| {
+        let a = i as f32 / 24.0 * std::f32::consts::TAU;
+        let r = radius * cam.zoom * (0.85 + 0.15 * ((i % 24) as f32 * 2.7 + time * 6.0 + at.x).sin() + if i % 2 == 0 { 0.08 } else { -0.08 });
+        s + vec2(a.cos(), a.sin()) * r
+    };
+    for i in 0..24 {
+        draw_triangle(s, rim(i), rim(i + 1), Color::new(1.0, 0.45, 0.05, 0.14));
+        let (a, b) = (rim(i), rim(i + 1));
+        draw_line(a.x, a.y, b.x, b.y, 1.5, Color::new(1.0, 0.6, 0.1, 0.45));
+    }
+}
+
 /// Translucent red area: strikes and outbreaks.
 pub fn danger(cam: &Cam, at: P, radius: f32) {
     disc(cam, at, radius, Color::new(1.0, 0.1, 0.12, 0.22));
@@ -1532,6 +1547,10 @@ fn layer(cam: &Cam, g: &Game, city: &Texture2D, view: u8, show_ranges: bool, h: 
                 }
                 continue;
             }
+            // With many guns the circles are a tangle; the shading already shows the reach.
+            if cam.quality > 0 && g.units.len() > 15 {
+                continue;
+            }
             circle(cam, u.pos, hi, 1.0, thin);
             if lo > 0.0 {
                 circle(cam, u.pos, lo, 1.0, thin);
@@ -1877,7 +1896,10 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
     // Lingering fire, gas and cure clouds.
     for h in &g.hazards {
         let col = match h.effect {
-            Cloud::Fire(..) => Color::new(1.0, 0.45, 0.05, 0.3),
+            Cloud::Fire(..) => {
+                flames(cam, h.at, h.radius, time as f32);
+                continue;
+            }
             Cloud::Gas(_) => Color::new(0.55, 0.9, 0.3, 0.2),
             Cloud::Cure(_) => Color::new(0.85, 0.85, 0.8, 0.35),
             Cloud::Damage => continue,

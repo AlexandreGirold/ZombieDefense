@@ -249,7 +249,7 @@ impl Game {
                 return Err(LOCKED);
             }
             self.cash += self.goals.remove(i).paid;
-        } else if let Some(z) = self.zone_at_wall(at) {
+        } else if let Some(z) = self.zone_on_wall(at) {
             if z < l.zones {
                 return Err(LOCKED);
             }

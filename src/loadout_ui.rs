@@ -185,7 +185,7 @@ fn card(app: &App, item: Item, r: Rect, tint: Color, key: &str) {
     // Perks have no line at the bottom, so their text may use the room.
     let owned = owned_line(app, item);
     let foot = if owned.is_empty() { 6.0 } else { 22.0 };
-    wrapped(&item.about().replace("{stance}", &app.keys.label(Act::Corridor)), r.x + 6.0, r.y + 56.0, r.w - 12.0, r.y + r.h - foot, 15.0, DIM);
+    wrapped(&item.about().replace("{stance}", &app.keys.label(Act::Corridor)), r.x + 6.0, r.y + 56.0, r.w - 12.0, r.y + r.h - foot, 15.0, Color::new(0.8, 0.82, 0.88, 1.0));
     let mut color = INK;
     if let Item::Card(c) = item {
         if app.open(item) && app.game.level(c) < MAX_LEVEL && app.game.card_cost(c) > app.game.sp {

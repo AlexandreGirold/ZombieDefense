@@ -553,7 +553,7 @@ impl Game {
                 let flight = v.pos.dist(at) / speed.max(1.0) + 0.1 * n as f32;
                 // Ultra Hardcore: the gunship no longer spares walls.
                 let heavy = k == VKind::Gunship && self.ultra();
-                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy, structure: if ship || heavy { s.damage } else { 0.0 }, effect: Effect::Damage, by: By::Tally(3), unit: None, from: Some((v.pos, flight)) });
+                self.blasts.push(Blast { at, radius: s.blast, damage: s.damage, delay: flight, hits_safe_zones: false, heavy, structure: if ship || heavy { s.damage } else { 0.0 }, effect: Effect::Damage, by: By::Vehicle(k), unit: None, from: Some((v.pos, flight)) });
             }
             if k != VKind::Gunship {
                 v.ammo -= 1;
@@ -576,7 +576,7 @@ impl Game {
             let damage = if k == VKind::Helicopter { s.damage } else { self.vs_shield(&z, s.damage) };
             self.zombies[t].damage += damage;
             let hp = self.max_hp(&z);
-            self.tally[3] += (z.damage < hp && z.damage + damage >= hp) as u32;
+            self.credit(By::Vehicle(k), (z.damage < hp && z.damage + damage >= hp) as u32);
             self.fx.push(Fx::Shot(v.pos, z.pos));
             if k == VKind::Helicopter && self.ultra() {
                 self.kill_friends(z.pos, 3.0);
@@ -599,14 +599,14 @@ impl Game {
         }
     }
 
-    fn crush(&mut self, at: P, radius: f32) {
+    fn crush(&mut self, k: VKind, at: P, radius: f32) {
         let mut under = Vec::new();
         self.zombies_near(at, radius, |i, _| {
             under.push(i);
             true
         });
         for i in under {
-            self.tally[3] += (self.zombies[i].damage < self.max_hp(&self.zombies[i])) as u32;
+            self.credit(By::Vehicle(k), (self.zombies[i].damage < self.max_hp(&self.zombies[i])) as u32);
             self.zombies[i].damage = f32::MAX;
         }
     }
@@ -737,7 +737,7 @@ impl Game {
                     let t = (step / d).min(1.0);
                     v.pos = p(v.pos.x + (to.x - v.pos.x) * t, v.pos.y + (to.y - v.pos.y) * t);
                     if matches!(k, VKind::Tank | VKind::Bulldozer) {
-                        self.crush(v.pos, self.tune.crush_radius);
+                        self.crush(v.kind, v.pos, self.tune.crush_radius);
                     }
                 }
                 step -= d.max(0.01);
@@ -913,7 +913,7 @@ mod tests {
             g.use_card(Card::Vehicle(k), p(60.0, 450.0), p(60.0, 450.0)).unwrap();
             run(&mut g, 20.0);
             assert!(g.kills >= 10, "{}: {} kills", k.name(), g.kills);
-            assert_eq!(g.tally[3], g.kills, "{}", k.name());
+            assert_eq!((g.tally[3], g.vehicle_kills[k as usize]), (g.kills, g.kills), "{}", k.name());
         }
     }
 

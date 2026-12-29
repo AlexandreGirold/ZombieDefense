@@ -353,7 +353,8 @@ fn unit_rect(app: &App, i: usize) -> Rect {
 
 /// One (name, placed, kills, spent) row per kind of gun or trap, plus one per other source that
 /// has killed (nothing placed or spent), most kills first.
-fn kind_totals(g: &Game) -> Vec<(&'static str, usize, u32, i32)> {
+/// `split`: a row for each kind of vehicle, for the end screen.
+fn kind_totals(g: &Game, split: bool) -> Vec<(&'static str, usize, u32, i32)> {
     let mut rows: Vec<(&str, usize, u32, i32)> = Vec::new();
     for u in &g.units {
         match rows.iter_mut().find(|row| row.0 == u.kind.name()) {
@@ -361,9 +362,11 @@ fn kind_totals(g: &Game) -> Vec<(&'static str, usize, u32, i32)> {
             None => rows.push((u.kind.name(), 1, u.kills, u.paid)),
         }
     }
-    for (name, &kills) in TALLY.iter().zip(&g.tally).filter(|(_, &k)| k > 0) {
+    let vehicles = crate::sim::VKind::CARDS.iter().chain([&crate::sim::VKind::Battleship]).map(|&v| (v.name(), g.vehicle_kills[v as usize]));
+    let tally = TALLY.iter().copied().zip(g.tally).filter(|row| !(split && row.0 == "Vehicles"));
+    for (name, kills) in tally.chain(vehicles.filter(|_| split)).filter(|row| row.1 > 0) {
         // Seek & Destroy crews count with their garrisons.
-        match rows.iter_mut().find(|row| row.0 == *name) {
+        match rows.iter_mut().find(|row| row.0 == name) {
             Some(row) => row.2 += kills,
             None => rows.push((name, 0, kills, 0)),
         }
@@ -374,7 +377,7 @@ fn kind_totals(g: &Game) -> Vec<(&'static str, usize, u32, i32)> {
 
 /// The kill totals box, under the stats.
 fn totals_rect(g: &Game) -> Rect {
-    let rows = kind_totals(g).iter().filter(|row| row.2 > 0).count();
+    let rows = kind_totals(g, false).iter().filter(|row| row.2 > 0).count();
     Rect::new(screen_width() - 200.0, 156.0, 200.0, 24.0 + rows as f32 * 19.0)
 }
 
@@ -384,7 +387,7 @@ fn gate_rect(app: &App) -> Rect {
 }
 
 fn list_shown(app: &App) -> bool {
-    app.game.phase == Phase::Battle && app.selected.is_none() && kind_totals(&app.game).iter().any(|row| row.2 > 0)
+    app.game.phase == Phase::Battle && app.selected.is_none() && kind_totals(&app.game, false).iter().any(|row| row.2 > 0)
 }
 
 fn selection(app: &App) {
@@ -401,7 +404,7 @@ fn selection(app: &App) {
     }
     zones.extend(drawn);
     let zones: Vec<&[P]> = zones.iter().map(|z| &z[..]).collect();
-    for (i, at, out) in view::enclosure(&app.cam, g, &zones) {
+    for (i, at, out) in view::enclosure(&app.cam, g, &zones).into_iter().filter(|_| g.phase == Phase::Planning) {
         let under = g.building_under(app.cam.to_world(app.mouse)) == Some(g.specials[i].building);
         let at = app.cam.to_screen(at);
         if app.cam.zoom < 0.5 && !under && at.distance(app.mouse) > 30.0 {
@@ -568,8 +571,12 @@ pub fn buttons(app: &App) -> Vec<Button> {
                     _ => format!("x{}{}", g.uses_left(c), g.recharge_in(c).map_or(String::new(), |t| format!(" +{t:.0}s"))),
                 }, a, on));
             }
-            if g.units.iter().any(|u| matches!(u.kind, Kind::C4 | Kind::Napalm) && !u.dead) {
-                out.push(button(12.0, h - 86.0, 170.0, 34.0, k(Act::Detonate, "Detonate"), "", Action::Detonate, false));
+            let has = |k: Kind| g.units.iter().any(|u| u.kind == k && !u.dead);
+            if has(Kind::C4) || has(Kind::Napalm) {
+                // Napalm goes off at once; C4 alone is not armed yet.
+                let left = g.tune.weapons[Kind::C4 as usize].reload - g.time;
+                let wait = if left > 0.0 && !has(Kind::Napalm) { format!("in {:.0}s", left.ceil()) } else { String::new() };
+                out.push(button(12.0, h - 86.0, 170.0, 34.0, k(Act::Detonate, "Detonate"), wait, Action::Detonate, false));
             }
             let x = w - 132.0;
             out.push(button(x, h - 218.0, 120.0, 26.0, k(Act::Classes, "Classes"), "", Action::Classes, app.classes));
@@ -582,7 +589,7 @@ pub fn buttons(app: &App) -> Vec<Button> {
             out.push(button(x - 108.0, h - 46.0, 100.0, 34.0, k(Act::Retry, if g.rules.mode.wipes() { "Restart" } else { "Retry" }), "", Action::Retry, false));
         }
         Phase::Won | Phase::Lost => {
-            let y = end_rect(g).y + 440.0 + end_extra(g);
+            let y = end_rect(g).y + 460.0 + end_extra(g);
             if g.rules.mode.wipes() {
                 out.push(button(w * 0.5 - 210.0, y, 420.0, 40.0, k(Act::Retry, "Restart run at stage 1"), "", Action::Retry, true));
             } else {
@@ -636,7 +643,7 @@ fn ticks_shown(app: &App) -> bool {
 }
 
 fn ticks_rect() -> Rect {
-    Rect::new(8.0, 164.0, 250.0, 112.0)
+    Rect::new(8.0, 164.0, 340.0, 112.0)
 }
 
 /// The first stage, step by step.
@@ -646,7 +653,7 @@ fn ticks(app: &App) {
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, GOLD);
     text("How to start", r.x + 10.0, r.y + 20.0, 19.0, GOLD);
     let [zone, gate, gun] = app.game.starter_ticks();
-    let steps = [(zone, "Draw a safe zone", Act::Zone), (gate, "Add a gate to its wall", Act::Gate), (gun, "Put a garrison on a roof", Act::Slot1), (false, "Press Ready", Act::Ready)];
+    let steps = [(zone, "Draw a safe zone", Act::Zone), (gate, "Add a gate: lets people in, a weak spot", Act::Gate), (gun, "Put a garrison on a roof", Act::Slot1), (false, "Press Ready", Act::Ready)];
     for (i, (done, what, a)) in steps.into_iter().enumerate() {
         let y = r.y + 42.0 + i as f32 * 20.0;
         draw_rectangle_lines(r.x + 10.0, y - 11.0, 12.0, 12.0, 1.0, INK);
@@ -659,11 +666,11 @@ fn ticks(app: &App) {
 
 /// Room for the table rows beyond the first eight.
 fn end_extra(g: &Game) -> f32 {
-    kind_totals(g).len().min(END_ROWS).saturating_sub(8) as f32 * 20.0
+    kind_totals(g, true).len().min(END_ROWS).saturating_sub(8) as f32 * 20.0
 }
 
 fn end_rect(g: &Game) -> Rect {
-    let h = 580.0 + end_extra(g);
+    let h = 600.0 + end_extra(g);
     Rect::new(screen_width() * 0.5 - 260.0, (screen_height() * 0.5 - h * 0.5).max(0.0), 520.0, h)
 }
 
@@ -674,7 +681,23 @@ fn placed(n: usize) -> String {
 }
 
 /// The badge reached, the next step, and what each kind of gun did for its price.
-fn end_screen(g: &Game, news: &[&str]) {
+/// What decided it, and how long the city lasted against the longest try before.
+fn why(g: &Game, best: Option<f32>) -> String {
+    let clock = |t: f32| format!("{}:{:02}", t as u32 / 60, t as u32 % 60);
+    let lost = g.phase == Phase::Lost;
+    let mut line = match g.fell {
+        Some((t, side, gate)) => format!("{side} {} fell at {}", if gate { "gate" } else { "wall" }, clock(t)),
+        None if g.zones.is_empty() => "No safe zone was drawn".into(),
+        None if lost => "Walls held: too few people inside".into(),
+        None => "No wall fell".into(),
+    };
+    if let Some(best) = best.filter(|_| lost) {
+        line += &if g.time > best { "  -  your longest try yet".into() } else { format!("  -  longest try {}", clock(best)) };
+    }
+    line
+}
+
+fn end_screen(g: &Game, news: &[&str], best: Option<f32>) {
     let r = end_rect(g);
     let x = r.x + r.w * 0.5;
     panel(r);
@@ -698,20 +721,21 @@ fn end_screen(g: &Game, news: &[&str]) {
     centered(&step, x, r.y + 156.0, 18.0, GOLD);
     let saved = g.civs.len() + (g.airlifted + g.riding()) as usize;
     centered(&format!("{saved} of {} people saved   {} zombies killed   {}:{:02}", g.initial_civs, g.kills, g.time as u32 / 60, g.time as u32 % 60), x, r.y + 182.0, 18.0, DIM);
-    let rows = kind_totals(g);
+    centered(&why(g, best), x, r.y + 204.0, 18.0, INK);
+    let rows = kind_totals(g, true);
     let other = g.kills.saturating_sub(rows.iter().map(|row| row.2).sum());
     let columns = [r.x + 40.0, r.x + 260.0, r.x + 340.0, r.x + 430.0];
     for (cx, head) in columns.into_iter().zip(["Unit", "Placed", "Kills", "Spent"]) {
-        text(head, cx, r.y + 214.0, 17.0, DIM);
+        text(head, cx, r.y + 234.0, 17.0, DIM);
     }
     // shortcut: twelve rows fit a 720 px window; more than that are left out of the table.
     for (i, (name, n, kills, paid)) in rows.iter().take(END_ROWS).enumerate() {
-        let y = r.y + 236.0 + i as f32 * 20.0;
+        let y = r.y + 256.0 + i as f32 * 20.0;
         for (cx, s) in columns.into_iter().zip([name.to_string(), placed(*n), kills.to_string(), if *n == 0 { "-".into() } else { format!("${paid}") }]) {
             text(&s, cx, y, 18.0, INK);
         }
     }
-    let y = r.y + 236.0 + rows.len().min(END_ROWS) as f32 * 20.0 + 6.0;
+    let y = r.y + 256.0 + rows.len().min(END_ROWS) as f32 * 20.0 + 6.0;
     text("Cards, die-off, other", columns[0], y, 17.0, DIM);
     text(&other.to_string(), columns[2], y, 17.0, DIM);
     // Under the panel, three names a line.
@@ -836,6 +860,9 @@ fn ghost(app: &App) {
         Tool::Place(kind) if app.quote(kind, at) == Err("") => {}
         Tool::Ship if g.quote_ship(at) == Err("") => {}
         Tool::Place(kind) => {
+            if kind == Kind::C4 {
+                strike_warning(&mut tips, (g.strike_risk(at, g.tune.weapons[Kind::C4 as usize].radius).0, false));
+            }
             let q = app.quote(kind, at);
             let (pos, building) = g.quote_unit(kind, at).map_or((at, None), |q| (q.2, q.3));
             let ghost = Unit { kind, pos, building, level: 0, base: 0, paid: 0, aim: aim_at(g, pos), ammo: 0, reloads: 0, cooldown: 0.0, fuse: None, dead: false, kills: 0 };
@@ -1086,7 +1113,9 @@ pub fn draw(app: &App) {
     let heights = &g.map.elev.credit;
     let credit = format!("Map data (c) OpenStreetMap contributors{}{heights}", if heights.is_empty() { "" } else { " | Heights: " });
     let size = measure_text(&credit, None, 14, 1.0);
-    let (x, y) = ((w - size.width) * 0.5, view::TOP + 52.0);
+    // Bottom right, clear of the field: above the planning and two-player bars.
+    let low = if g.phase == Phase::Planning || app.versus.is_some() { BOTTOM } else { 0.0 };
+    let (x, y) = (w - size.width - 8.0, h - low - 6.0);
     draw_rectangle(x - 4.0, y - 12.0, size.width + 8.0, 16.0, Color::new(0.0, 0.0, 0.0, 0.6));
     text(&credit, x, y, 14.0, DIM);
 
@@ -1154,7 +1183,7 @@ pub fn draw(app: &App) {
     }
 
     if matches!(g.phase, Phase::Won | Phase::Lost) {
-        end_screen(g, &app.news);
+        end_screen(g, &app.news, app.best_time);
     }
     if ticks_shown(app) {
         ticks(app);
@@ -1163,7 +1192,7 @@ pub fn draw(app: &App) {
         let r = totals_rect(g);
         panel(r);
         text("Kills by type", r.x + 8.0, r.y + 17.0, 17.0, DIM);
-        for (i, (name, n, kills, _)) in kind_totals(g).iter().filter(|row| row.2 > 0).enumerate() {
+        for (i, (name, n, kills, _)) in kind_totals(g, false).iter().filter(|row| row.2 > 0).enumerate() {
             let y = r.y + 36.0 + i as f32 * 19.0;
             let kills = kills.to_string();
             let name = if *n == 0 { name.to_string() } else { format!("{name} x{n}") };
@@ -1224,7 +1253,7 @@ pub(crate) fn draw_button(app: &App, b: &Button) {
     let g = &app.game;
     let r = b.rect;
     let ready = b.action == Action::Ready;
-    let blocked = ready && (!app.points.is_empty() || g.cash < 0);
+    let blocked = ready && (!app.points.is_empty() || g.cash < 0) || b.action == Action::Detonate && !b.note.is_empty();
     let fill = if blocked {
         Color::new(0.11, 0.11, 0.15, 0.96)
     } else if ready {

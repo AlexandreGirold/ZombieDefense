@@ -215,6 +215,7 @@ pub enum By {
     Unit(usize),
     /// A row of `TALLY`.
     Tally(usize),
+    Vehicle(VKind),
 }
 
 #[derive(Clone)]
@@ -360,6 +361,8 @@ pub struct Game {
     pub zones: Vec<Zone>,
     /// Wall and gate cells that have been chewed or blown through.
     pub breaches: Vec<P>,
+    /// The first wall or gate to go: when, which side of its zone, and whether it was a gate.
+    pub fell: Option<(f32, &'static str, bool)>,
     pub gates: Vec<Gate>,
     pub goals: Vec<Goal>,
     pub units: Vec<Unit>,
@@ -407,6 +410,8 @@ pub struct Game {
     pub kills: u32,
     /// Kills not credited to a unit, in `TALLY` order.
     pub tally: [u32; TALLY.len()],
+    /// The "Vehicles" row of `tally`, by kind.
+    pub vehicle_kills: [u32; 8],
     /// Set whenever walls or terrain change, so the renderer can refresh.
     pub dirty: bool,
     pub rng: Rng,
