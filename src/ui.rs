@@ -643,7 +643,7 @@ fn ticks_shown(app: &App) -> bool {
 }
 
 fn ticks_rect() -> Rect {
-    Rect::new(8.0, 164.0, 340.0, 112.0)
+    Rect::new(8.0, 164.0, 360.0, 112.0)
 }
 
 /// The first stage, step by step.
@@ -1112,12 +1112,14 @@ pub fn draw(app: &App) {
 
     let heights = &g.map.elev.credit;
     let credit = format!("Map data (c) OpenStreetMap contributors{}{heights}", if heights.is_empty() { "" } else { " | Heights: " });
-    let size = measure_text(&credit, None, 14, 1.0);
+    // In battle it goes under the buttons of the bottom row, so it is smaller there.
+    let under = g.phase != Phase::Planning && app.versus.is_none();
+    let font = if under { 12.0 } else { 14.0 };
+    let size = measure_text(&credit, None, font as u16, 1.0);
     // Bottom right, clear of the field: above the planning and two-player bars.
-    let low = if g.phase == Phase::Planning || app.versus.is_some() { BOTTOM } else { 0.0 };
-    let (x, y) = (w - size.width - 8.0, h - low - 6.0);
-    draw_rectangle(x - 4.0, y - 12.0, size.width + 8.0, 16.0, Color::new(0.0, 0.0, 0.0, 0.6));
-    text(&credit, x, y, 14.0, DIM);
+    let (x, y) = (w - size.width - 8.0, h - if under { 3.0 } else { BOTTOM + 6.0 });
+    draw_rectangle(x - 4.0, y - font + 3.0, size.width + 8.0, font, Color::new(0.0, 0.0, 0.0, 0.6));
+    text(&credit, x, y, font, DIM);
 
     let lines = top_lines(app);
     panel(top_center(w, &lines));

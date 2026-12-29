@@ -281,7 +281,7 @@ pub struct Blast {
     pub structure: f32,
     pub effect: Effect,
     unit: Option<usize>,
-    by: By,
+    pub by: By,
     /// Launch point and flight time of a vehicle's shell, for drawing.
     pub from: Option<(P, f32)>,
 }

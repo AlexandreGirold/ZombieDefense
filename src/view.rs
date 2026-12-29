@@ -1,7 +1,7 @@
 //! World drawing. The city is rasterised once on the CPU; everything that moves is cheap quads and lines.
 
 use crate::map::{fill_line, fill_poly, p, Ability, Map, Terrain, CELL, P};
-use crate::sim::{Effect as Cloud, Fx, Game, Kind, Mutant, Order, Phase, Unit, VKind, PIT_RADIUS, PIT_TIME};
+use crate::sim::{By, Hazard, Effect as Cloud, Fx, Game, Kind, Mutant, Order, Phase, Unit, VKind, PIT_RADIUS, PIT_TIME, CLUSTER_RADIUS};
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use crate::models::{Fleet, Model, Pose};
 use macroquad::models::Vertex;
@@ -837,7 +837,7 @@ pub fn disc(cam: &Cam, at: P, radius: f32, color: Color) {
 }
 
 /// Thin and ragged, so the crowd under a fire stays visible.
-fn flames(cam: &Cam, at: P, radius: f32, time: f32) {
+fn flames(cam: &Cam, at: P, radius: f32, time: f32, crowded: bool) {
     let s = cam.to_screen(at);
     let rim = |i: usize| {
         let a = i as f32 / 24.0 * std::f32::consts::TAU;
@@ -845,9 +845,11 @@ fn flames(cam: &Cam, at: P, radius: f32, time: f32) {
         s + vec2(a.cos(), a.sin()) * r
     };
     for i in 0..24 {
-        draw_triangle(s, rim(i), rim(i + 1), Color::new(1.0, 0.45, 0.05, 0.14));
         let (a, b) = (rim(i), rim(i + 1));
-        draw_line(a.x, a.y, b.x, b.y, 1.5, Color::new(1.0, 0.6, 0.1, 0.45));
+        draw_triangle(s, a, b, Color::new(1.0, 0.45, 0.05, if crowded { 0.09 } else { 0.14 }));
+        if !crowded {
+            draw_line(a.x, a.y, b.x, b.y, 1.5, Color::new(1.0, 0.6, 0.1, 0.45));
+        }
     }
 }
 
@@ -1894,10 +1896,13 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
         draw_text(&label, s.x - m.width * 0.5, s.y + 10.0, 32.0, WHITE);
     }
     // Lingering fire, gas and cure clouds.
+    let fire = |h: &&Hazard| matches!(h.effect, Cloud::Fire(..));
     for h in &g.hazards {
         let col = match h.effect {
             Cloud::Fire(..) => {
-                flames(cam, h.at, h.radius, time as f32);
+                // A bomb's many fires pile up: each of those is drawn far thinner, and without an edge.
+                let crowded = g.hazards.iter().filter(fire).any(|o| o.at != h.at && o.at.dist(h.at) < h.radius + o.radius);
+                flames(cam, h.at, h.radius, time as f32, crowded);
                 continue;
             }
             Cloud::Gas(_) => Color::new(0.55, 0.9, 0.3, 0.2),
@@ -1906,7 +1911,16 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
         };
         disc(cam, h.at, h.radius, col);
     }
+    // A bomb card's many landing marks make one solid red blot: one circle for the whole strike instead.
+    let mut strikes: Vec<(P, Vec<P>)> = Vec::new();
     for b in &g.blasts {
+        if b.delay > 0.0 && matches!(b.by, By::Tally(7 | 8)) {
+            match strikes.iter_mut().find(|s| s.0.dist(b.at) <= 2.0 * CLUSTER_RADIUS) {
+                Some(s) => s.1.push(b.at),
+                None => strikes.push((b.at, vec![b.at])),
+            }
+            continue;
+        }
         let flight = b.from.or_else(|| g.shell_origin(b).map(|o| (o, o.dist(b.at) / g.tune.mortar_shell_speed.max(1.0))));
         let Some((from, total)) = flight.filter(|_| b.delay > 0.0) else {
             danger(cam, b.at, b.radius);
@@ -1922,6 +1936,11 @@ pub fn world(cam: &Cam, g: &Game, fleet: &Fleet, city: &Texture2D, view: u8, sho
         let (head, tail) = (at(t), at((t - 0.05).max(0.0)));
         draw_line(tail.x, tail.y, head.x, head.y, 2.0, Color::new(1.0, 0.8, 0.5, 0.7));
         draw_circle(head.x, head.y, (1.2 * cam.zoom).clamp(2.5, 7.0), WHITE);
+    }
+    for (_, at) in &strikes {
+        let n = at.len() as f32;
+        let (x, y) = at.iter().fold((0.0, 0.0), |a, q| (a.0 + q.x / n, a.1 + q.y / n));
+        danger(cam, p(x, y), CLUSTER_RADIUS);
     }
     // Outbreak places are secret until the battle starts, unless the control panel says otherwise.
     if (g.phase == Phase::Planning && g.tune.show_outbreaks == 1) || (g.phase == Phase::Battle && g.time < 6.0) {
