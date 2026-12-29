@@ -27,6 +27,7 @@ fn run(g: &mut Game, seconds: f32) {
         (g.stalled, g.phase) = (0.0, Phase::Battle);
         g.step();
     }
+    println!("{open} looks with a zombie in the open, {missed} saw nothing: {:.1}%", 100.0 * missed as f32 / open.max(1) as f32);
 }
 
 /// cargo test big_battle -- --ignored --nocapture
@@ -60,6 +61,7 @@ fn big_battle() {
         }
         let all = steps.iter().map(|s| s.0).sum::<f32>() / steps.len() as f32;
         steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!("stage {stage}, {} guns: {all:.0} ms a step, the slowest {}", g.units.len(), steps.iter().take(5).map(|s| format!("{:.0} ms at {:.2} s", s.0, s.1)).collect::<Vec<_>>().join(", "));
     }
 }
 
